@@ -26,7 +26,9 @@ Public API:
 
 import math
 
-from shapely.geometry import Polygon as SPoly, Point as SPoint
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Polygon as SPoly, Point as SPoint
 from shapely.ops import unary_union
 
 from packages.floorplan_core.topo_signature import (
@@ -37,6 +39,8 @@ from packages.floorplan_core.topo_signature import (
     TRANSIT,
     DAYLIGHT_NEEDING,
     WINDOW_MIN_WIDTH_M,   # shared with the raycast that drops narrower contacts
+    boundary_eps,
+    contact_runs,
 )
 # topo_signature's import (above) already put the fitting-prototype schema
 # module on sys.path — reuse it rather than re-deriving mm sizing rules here.
@@ -212,6 +216,11 @@ def _build_ctx(plan, room_edges, requirements, target_boundary=None, spec=None):
         "target_boundary": target_boundary,
         "spec": spec,
         "mm": mm,
+        # optional plan key `internal_windows` (windows on internal walls, written by the
+        # action-experiment edit tools): room pairs whose shared wall carries a window
+        "internal_window_pairs": {frozenset(str(x) for x in w["pair"])
+                                  for w in (plan.get("internal_windows") or [])
+                                  if len(w.get("pair") or []) == 2},
     }
     ctx["components"] = _open_plan_components(ctx)
     return ctx
@@ -430,108 +439,233 @@ def check_entrance_valid(ctx):
             "margin": 0.0 if ok else -1.0, "detail": detail}
 
 
+# ── light intakes (shared by daylight D26 and room depth D25) ───────────────────
+
+_LIVING_LABELS = {"living", "living_room", "dining"}
+
+
+def _conn_passes(e):
+    """Door or open connection on an edge (separation / wall_type authoritative,
+    else connection 1 or 2, else open: True). A wall (0) does not pass light."""
+    t = e.get("separation") or e.get("wall_type")
+    if t in ("wall", "door", "open"):
+        return t in ("door", "open")
+    return e.get("connection") in (1, 2) or e.get("open") is True
+
+
+def _window_pairs(ctx):
+    """Room pairs (frozenset of str ids) that a light-passing opening joins: a door
+    or open edge, or an internal window (plan key `internal_windows`, entries with a
+    `pair`, as written by the action-experiment edit tools)."""
+    if "_light_pairs" in ctx:
+        return ctx["_light_pairs"]
+    pairs = set()
+    for e in ctx["plan"].get("edges") or []:
+        if e.get("u") is not None and e.get("v") is not None and _conn_passes(e):
+            pairs.add(frozenset((str(e["u"]), str(e["v"]))))
+    ctx["_light_pairs"] = pairs
+    return pairs
+
+
+def _internal_window_pairs(ctx):
+    return ctx.get("internal_window_pairs") or set()
+
+
+def _own_segments(ctx):
+    """Own window segments per room, metres: {rid: [((x1, y1), (x2, y2)), ...]}.
+    Rule 1a: contact runs of the room polygon on target-boundary edges that
+    room_edges lists as external for the room, each run >= WINDOW_MIN_WIDTH_M.
+    Needs ctx['target_boundary']."""
+    if "_own_segs" in ctx:
+        return ctx["_own_segs"]
+    k = ctx["mm"] / 1000.0
+    tb = [tuple(p) for p in ctx["target_boundary"]]
+    eps = boundary_eps(tb)
+    n = len(tb)
+    out = {}
+    for rid, poly in ctx["poly_by_id"].items():
+        ext = {e["target_edge_index"] % n for e in _external_edges(ctx, rid)
+               if e.get("target_edge_index") is not None
+               and e.get("width_m", 0) >= WINDOW_MIN_WIDTH_M}
+        segs = []
+        if ext:
+            for i, ivs in contact_runs(poly, tb, eps).items():
+                if i % n not in ext:
+                    continue
+                (px, py), (qx, qy) = tb[i], tb[(i + 1) % n]
+                L = math.hypot(qx - px, qy - py)
+                if L == 0:
+                    continue
+                ux, uy = (qx - px) / L, (qy - py) / L
+                for lo, hi in ivs:
+                    if (hi - lo) * k >= WINDOW_MIN_WIDTH_M - 1e-9:
+                        segs.append((((px + lo * ux) * k, (py + lo * uy) * k),
+                                     ((px + hi * ux) * k, (py + hi * uy) * k)))
+        out[rid] = segs
+    ctx["_own_segs"] = out
+    return out
+
+
+def _balcony_intakes(ctx):
+    """Rule 1b: {R: [segment ((x1, y1), (x2, y2)) metres]} — the wall a habitable
+    room R shares (> 0.05 m) with a balcony B, when B has an external contact
+    >= WINDOW_MIN_WIDTH_M on an external-type edge AND R-B is joined by a door or
+    open edge OR an internal window is on that pair. Needs no target_boundary."""
+    if "_balcony_ink" in ctx:
+        return ctx["_balcony_ink"]
+    k = ctx["mm"] / 1000.0
+    lab = ctx["label_by_id"]
+    pairs = _window_pairs(ctx) | _internal_window_pairs(ctx)
+    polys = {}
+    for r, p in ctx["poly_by_id"].items():
+        try:
+            polys[r] = SPoly([(x * k, y * k) for x, y in p]).buffer(0)
+        except Exception:
+            continue
+    bal = [b for b in polys if lab.get(b) == "balcony"
+           and any(e.get("width_m", 0) >= WINDOW_MIN_WIDTH_M for e in _external_edges(ctx, b))]
+    out = {}
+    for R, rp in polys.items():
+        if lab.get(R) not in HABITABLE:
+            continue
+        for B in bal:
+            if frozenset((str(R), str(B))) not in pairs:
+                continue
+            sh = rp.boundary.intersection(polys[B].boundary)
+            for g in getattr(sh, "geoms", [sh]):
+                if g.geom_type == "LineString" and g.length > 0.05:
+                    c = list(g.coords)
+                    out.setdefault(R, []).append((c[0], c[-1]))
+    ctx["_balcony_ink"] = out
+    return out
+
+
 # ── daylight (hard, D26) — per open-plan component ──────────────────────────────
 
 def check_daylight(ctx):
-    """D26: every habitable room has a window in an external wall. Judged per
-    open-plan component — a lit living room lights an open kitchen in the same
-    component. Borrowed light through a *door* (a non-open edge) does not count:
-    such rooms are separate components and need their own window. margin = the
-    worst component's widest external contact minus the min window width (m)."""
+    """D26: every habitable room has a light intake. Judged per open-plan component:
+    a room passes when it, or a room in its open-plan component, has an intake.
+    Intakes (decided 2026-11-16): (a) an external contact >= WINDOW_MIN_WIDTH_M
+    (0.8 m) on an external-type edge; (b) the shared wall with a balcony that has
+    such an external contact, when the room-balcony connection is a door or open
+    edge, or the plan has an internal window on that pair (plan key
+    `internal_windows`). Borrowed light through a *door* between other rooms does
+    not count: such rooms are separate components. margin = the worst component's
+    widest intake (external contact or balcony wall) minus the min width (m).
+    2,000 RPlan source plans (curation c1, 2026-11-16): failing plans 130 with
+    external contacts only, 74 with the balcony intake."""
+    ink = _balcony_intakes(ctx)
     failing, details, worst = [], [], None
     for comp in ctx["components"]:
         habitable = [r for r in comp if ctx["label_by_id"].get(r) in HABITABLE]
         if not habitable:
             continue
-        best_w = max(
-            (ed.get("width_m", 0.0) for r in comp for ed in _external_edges(ctx, r)),
-            default=0.0)
-        m = best_w - WINDOW_MIN_WIDTH_M
+        bw = max((ed.get("width_m", 0.0) for r in comp for ed in _external_edges(ctx, r)),
+                 default=0.0)
+        iw = max((math.hypot(s[0][0] - s[1][0], s[0][1] - s[1][1])
+                  for r in comp for s in ink.get(r, [])), default=0.0)
+        lit = bw >= WINDOW_MIN_WIDTH_M or iw > 0
+        m = (max(bw, iw) if lit else bw) - WINDOW_MIN_WIDTH_M
         worst = m if worst is None else min(worst, m)
-        if best_w < WINDOW_MIN_WIDTH_M:
+        if not lit:
             failing.extend(habitable)
-            details.append(f"{_nms(ctx, comp)} — no external window ≥ {WINDOW_MIN_WIDTH_M} m")
+            details.append(f"{_nms(ctx, comp)} — no external window ≥ {WINDOW_MIN_WIDTH_M} m "
+                           f"and no balcony intake")
     ok = not failing
-    detail = "every habitable room (or its open-plan component) has an external window" \
+    detail = "every habitable room (or its open-plan component) has a light intake" \
         if ok else "; ".join(details)
     return {"ok": ok, "failing_rooms": failing,
             "margin": 0.0 if worst is None else worst, "detail": detail}
 
 
-# ── room depth (hard, D25) — per open-plan component ────────────────────────────
+# ── room depth (hard, D25) — per room, or per open-plan component ───────────────
+
+def _depth_units(ctx):
+    """Judged units for D25: dict(rooms, judged, windows [segments], intakes_only).
+    A habitable room with its own intake (external contact or balcony wall) is
+    judged alone. Habitable rooms of an open-plan component with no own intake are
+    judged on the merged component polygon with all the component's intakes. A
+    component with no intake gives no unit (daylight owns it)."""
+    segs = _own_segments(ctx)
+    ink = _balcony_intakes(ctx)
+    lab = ctx["label_by_id"]
+    units = []
+    for comp in ctx["components"]:
+        hab = [r for r in comp if lab.get(r) in HABITABLE]
+        if not hab:
+            continue
+        done = set()
+        for r in hab:
+            w = list(segs.get(r, [])) + list(ink.get(r, []))
+            if w:
+                units.append({"rooms": {r}, "judged": [r], "windows": w})
+                done.add(r)
+        waiting = [r for r in hab if r not in done]
+        if waiting:
+            w = [s for r in comp for s in list(segs.get(r, [])) + list(ink.get(r, []))]
+            if w:
+                units.append({"rooms": set(comp), "judged": waiting, "windows": w})
+    return units
+
+
+def _unit_depth(ctx, u):
+    """(limit m, uncovered area m2, max distance m) for a judged unit. Every point of
+    the unit polygon must lie within the limit of its nearest intake segment
+    (distance to the segment). max distance: vertices plus a 0.1 m grid."""
+    k = ctx["mm"] / 1000.0
+    labs = {ctx["label_by_id"].get(r) for r in u["rooms"]}
+    ldk = "kitchen" in labs and bool(labs & _LIVING_LABELS) and len(u["rooms"]) > 1
+    limit = (DEPTH_OPENPLAN_LDK_MM if ldk else DEPTH_SINGLE_MM) / 1000.0
+    poly = unary_union([SPoly([(x * k, y * k) for x, y in ctx["poly_by_id"][r]]).buffer(0)
+                        for r in u["rooms"] if r in ctx["poly_by_id"]])
+    tg = [LineString(s) for s in u["windows"]]
+    cover = unary_union([g.buffer(limit, 64) for g in tg])
+    unc = poly.difference(cover).area
+    minx, miny, maxx, maxy = poly.bounds
+    xs = np.arange(minx + 0.05, maxx, 0.1)
+    ys = np.arange(miny + 0.05, maxy, 0.1)
+    X, Y = np.meshgrid(xs, ys)
+    X, Y = X.ravel(), Y.ravel()
+    inside = shapely.contains_xy(poly, X, Y)
+    pts = [np.column_stack([X[inside], Y[inside]])]
+    for g in getattr(poly, "geoms", [poly]):
+        pts.append(np.array(list(g.exterior.coords)))
+    P = np.vstack(pts)
+    sp = shapely.points(P)
+    d = np.min([shapely.distance(g, sp) for g in tg], axis=0) if len(P) else np.array([0.0])
+    return limit, unc, float(d.max())
+
 
 def check_room_depth(ctx):
-    """D25: single-aspect habitable room depth ≤ 2.5 × ceiling height (6.75 m at a
-    2.7 m ceiling); an open-plan living+dining+kitchen component may reach 9 m.
-    Judged WALL BY WALL on the merged component outline: a wall OPPOSES a window
-    when the two are parallel and face each other (inward normals antiparallel,
-    the wall on the room side of the window). A wall's depth = the perpendicular
-    distance to its nearest opposing window; the component passes when every wall
-    that opposes a window is within the limit (one near window is enough — several
-    windows are several checks, not one). Walls opposing no window carry no depth
-    claim. Windows = external contacts ≥ WINDOW_MIN_WIDTH_M. One-window rules
-    failed both ways: the largest arc_frac picked a 1.0 m notch, the nearest
-    window measured sideways from a step in the facade. margin = limit − the
-    worst wall's depth (mm)."""
+    """D25: habitable room depth <= 2.5 x ceiling height (6.75 m at 2.7 m); 9 m
+    only for an open-plan component that holds a kitchen and a living or dining
+    room. Rule (decided 2026-11-16): every point of the judged polygon lies within
+    the limit of its NEAREST light intake, measured to the intake segment (not its
+    midpoint); uncovered area up to 0.01 m2 is tolerated. Intakes: external
+    contacts >= 0.8 m on external-type edges, and the shared wall with a lit
+    balcony (see check_daylight; internal windows count). A habitable room with its
+    own intake is judged alone; one without is judged with its open-plan component
+    (merged polygon, the component's intakes). Rooms with no intake are skipped
+    (daylight owns them); non-habitable rooms are not judged. Replaces the
+    wall-by-wall rule, which failed L-shaped and multi-aspect rooms and measured
+    from hallway arm walls. margin = limit - the largest distance from a point of
+    the judged polygon to its nearest intake (mm; vertices plus a 0.1 m grid).
+    2,000 RPlan source plans (curation c1, 2026-11-16): failing plans 1001 with the
+    wall-by-wall rule, 32 with this rule."""
     boundary = ctx["target_boundary"]
-    mm = ctx["mm"]
     if not boundary or len(boundary) < 3:
         return {"ok": True, "failing_rooms": [], "margin": 0.0,
                 "detail": "no target_boundary supplied — skipped", "skipped": True}
-    n = len(boundary)
-    bpoly = SPoly(boundary)
-    if not bpoly.is_valid:
-        bpoly = bpoly.buffer(0)
     failing, details, worst = [], [], None
-    for comp in ctx["components"]:
-        habitable = [r for r in comp if ctx["label_by_id"].get(r) in HABITABLE]
-        if not habitable:
-            continue
-        win_idx = {ed["target_edge_index"] % n for r in comp for ed in _external_edges(ctx, r)
-                   if ed.get("target_edge_index") is not None
-                   and ed.get("width_m", 0.0) >= WINDOW_MIN_WIDTH_M}
-        if not win_idx:
-            continue  # unlit — the daylight sensor owns this failure
-        polys = [SPoly(ctx["poly_by_id"][r]) for r in comp if r in ctx["poly_by_id"]]
-        if not polys:
-            continue
-        merged = unary_union(polys)
-        windows = []    # (point on window line, inward unit normal)
-        for t in win_idx:
-            a, b = boundary[t], boundary[(t + 1) % n]
-            nrm = _inward_normal(bpoly, a, b)
-            if nrm:
-                windows.append((a, nrm))
-        depth_mm = 0.0
-        for g in getattr(merged, "geoms", [merged]):
-            ring = list(g.exterior.coords)
-            for k in range(len(ring) - 1):
-                a, b = ring[k], ring[k + 1]
-                wn = _inward_normal(g, a, b)
-                if not wn:
-                    continue
-                mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
-                # a wall on a window line IS a window wall: it is lit, so it is not
-                # held to a window across the room (dual aspect)
-                if any(wn[0] * nx + wn[1] * ny > 0.99
-                       and abs((mx - p[0]) * nx + (my - p[1]) * ny) < 1e-6
-                       for p, (nx, ny) in windows):
-                    continue
-                ds = [(mx - p[0]) * nx + (my - p[1]) * ny
-                      for p, (nx, ny) in windows
-                      if wn[0] * nx + wn[1] * ny < -0.99]       # facing each other
-                ds = [d for d in ds if d > 1e-9]                # wall on the room side
-                if ds:
-                    depth_mm = max(depth_mm, min(ds) * mm)
-        labels = {ctx["label_by_id"].get(r) for r in comp}
-        is_ldk = ("kitchen" in labels) and bool(labels & {"living", "living_room", "dining"})
-        limit = DEPTH_OPENPLAN_LDK_MM if is_ldk else DEPTH_SINGLE_MM
-        m = limit - depth_mm
+    for u in _depth_units(ctx):
+        limit, unc, maxd = _unit_depth(ctx, u)
+        m = (limit - maxd) * 1000.0
         worst = m if worst is None else min(worst, m)
-        if depth_mm > limit:
-            failing.extend(habitable)
-            details.append(f"{_nms(ctx, comp)} — a wall is {round(depth_mm)}mm from its "
-                           f"nearest opposing window > limit {round(limit)}mm")
+        if unc > 0.01:
+            failing.extend(u["judged"])
+            details.append(f"{_nms(ctx, u['judged'])} — {unc:.2f} m² lies beyond "
+                           f"{round(limit * 1000)}mm of its nearest intake "
+                           f"(farthest point {round(maxd * 1000)}mm)")
     ok = not failing
     detail = "all habitable rooms within the depth limit" if ok else "; ".join(details)
     return {"ok": ok, "failing_rooms": failing,
