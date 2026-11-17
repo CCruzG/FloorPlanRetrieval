@@ -199,7 +199,7 @@ This writes `data/index/browser/index.bin` (float32 binary, plans × 63) and `da
 
 ## Floor plan JSON schema
 
-Plans use schema version **2.1.0** with normalised `[0, 1]` coordinates (1 unit = 18 m).
+Plans use schema version **2.1.0** with normalised `[0, 1]` coordinates (pixel / 256 of the RPLAN image; 1 unit = 18 m). The reference is `../rplan-data-extraction/SCHEMA.md`, next to the converter that writes these records; it wins where this section differs.
 
 > **Query boundary vs. stored plans** — The browser sends the user-drawn boundary to the server in the same `[x, y, direction, is_door_vertex]` vertex format, but `direction` and `is_door_vertex` are always `0` (the server strips them immediately and uses only the `[x, y]` pairs). The query entrance is sent as a single point `[x, y]` rather than a bounding box. Neither the query boundary nor the entrance are persisted as a JSON file; only retrieved/adapted plans use the full schema below.
 
@@ -230,7 +230,7 @@ Each vertex is `[x, y, direction, is_door_vertex]`:
 | Field | Description |
 |---|---|
 | `x`, `y` | Normalised `[0, 1]` coordinates |
-| `direction` | Outward-facing cardinal direction of the following edge: `0`=left, `1`=right, `2`=down, `3`=up |
+| `direction` | Direction of travel along the edge that starts at this vertex: `0`=right, `1`=down, `2`=left, `3`=up |
 | `is_door_vertex` | `1` if this vertex is part of the main entrance opening, `0` otherwise |
 
 ### `rooms`
@@ -240,14 +240,14 @@ Each room object has:
 | Field | Description |
 |---|---|
 | `id` | Unique string identifier (e.g. `"r_0"`) |
-| `type` | Integer room-type label (raw dataset value) |
-| `source_type` | Normalised room type used by the retrieval pipeline (see table below) |
+| `type` | Project room type, 0–9 (see `SCHEMA.md`) |
+| `source_type` | Original RPLAN category, 0–12 (table below) |
 | `label` | Human-readable label string |
 | `polygon` | List of `[x, y]` vertices defining the room footprint (normalised coords) |
 | `bbox` | Axis-aligned bounding box `[x_min, y_min, x_max, y_max]` |
 | `bbox_interior` | Slightly inset bounding box (excludes shared walls) |
 
-**`source_type` values:**
+**`source_type` values (RPLAN categories):**
 
 | Value | Room type |
 |---|---|
@@ -271,10 +271,10 @@ Each edge object has:
 | Field | Description |
 |---|---|
 | `u`, `v` | Room IDs of the two connected rooms |
-| `relation` | Spatial relation of v relative to u (integer, see table below) |
+| `relation` | Where u's centre lies relative to v's box (integer, see table below) |
 | `connection` | `0` = shared wall, `1` = door connection |
 
-`relation` values (direction of v from u):
+`relation` values (position of u relative to v):
 
 | Value | Name |
 |---|---|

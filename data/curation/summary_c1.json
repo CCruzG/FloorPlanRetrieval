@@ -2,9 +2,9 @@
   "rules": "c1",
   "reject_walk_in": false,
   "data": "/Users/camilo/Documents/Work_FBI/Artefacts/project-44/data/RPlan-dataset-json",
-  "plans": 80791,
+  "plans": 80788,
   "excluded": 3481,
-  "kept": 77310,
+  "kept": 77307,
   "reasons": {
     "no_access:bathroom": 1128,
     "no_access:bedroom": 907,
@@ -20,8 +20,8 @@
   },
   "by_config": {
     "2B1b": {
-      "plans": 46435,
-      "kept": 45225,
+      "plans": 46433,
+      "kept": 45223,
       "excluded": 1210,
       "excluded_ensuite_only": 177
     },
@@ -32,8 +32,8 @@
       "excluded_ensuite_only": 83
     },
     "3B2b": {
-      "plans": 9222,
-      "kept": 8665,
+      "plans": 9221,
+      "kept": 8664,
       "excluded": 557
     },
     "2B2b": {

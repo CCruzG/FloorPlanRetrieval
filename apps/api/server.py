@@ -66,7 +66,7 @@ TOTAL_DIM = SHAPE_DIM + ENT_DIM + ROOM_DIM      # 64 (canonical: 48 + 5 + 11)
 # Canonical retrieval corpus (2026-08-10 decision — see docs/pipeline-architecture.md
 # "Cross-cutting concerns" / artefacts.md's Retrieval prototype entry). Lives in
 # Artefacts, shared with fitting-prototype and retrieval-prototype, not duplicated
-# into this repo's own data/ — 80,791 plans.
+# into this repo's own data/ — 80,788 plans (three duplicate files removed 2026-11-17).
 RPLAN_DATASET_DIR = Path(
     "/Users/camilo/Documents/Work_FBI/Artefacts/project-44/data/RPlan-dataset-json"
 )
