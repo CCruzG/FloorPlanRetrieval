@@ -29,13 +29,15 @@ _ALLOWED = {
 }
 
 # Generator options used for every unit in a first pass (the app defaults, with the
-# source grid and node expansion on; step-0 core placement off).
+# source grid and node expansion on; step-0 core placement off; realiser "relative" from
+# 2026-11-18, "grid" is the generator's own).
 DEFAULT_OPTIONS = {
     "area_lift": True,
     "core_block": True,
     "core_placement": False,
     "expand_nodes": True,
     "source_grid": True,
+    "realiser": "relative",
 }
 TOPN = 5
 

@@ -39,7 +39,7 @@ WORKERS, DET_TIME = 1, 1.0
 E2E_API_PORT, E2E_WEB_PORT = 5012, 5183
 ORDER = ["unit", "selftest", "moves", "determinism", "placement", "round_trip_dev", "e2e"]
 SLOW = {"placement", "round_trip_dev", "e2e"}
-ENV = {**os.environ, "PYTHONHASHSEED": "0"}
+ENV = {**os.environ, "PYTHONHASHSEED": "0", "REALISER": "grid"}   # gates pin the grid realiser (2026-11-18)
 
 
 def sh(args, cwd=REPO, env=None, timeout=3600):

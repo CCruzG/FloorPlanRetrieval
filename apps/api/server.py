@@ -1175,7 +1175,8 @@ def topo_check_route():
 
 def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=None,
                     swap=None, mm_per_unit=None, area_lift=True, core_block=True, core_placement=False, connections=None, precedence=None,
-                    node_pos=None, expand_nodes=None, source_grid=False):
+                    node_pos=None, expand_nodes=None, source_grid=False,
+                    realiser=None, t_override=None):
     """
     Build the Spec from `fp`, thread boundary_demands, apply an optional swap and
     optional SetConnection edits, run the Stage-0 generator, re-derive room_edges
@@ -1187,9 +1188,18 @@ def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=
     with SetConnectionMove().apply(spec, edit) — after boundary_demands and after
     swap, before generate(spec) (moves.py: "a move edits only the Spec").
 
-    Returns {spec, plan, resolved_types, room_edges, sensors, connections_applied}.
-    Raises ValueError for an invalid connection type — the caller maps this to 400.
+    realiser : "grid" or "relative"; else env REALISER, else "relative" (2026-11-18). "relative":
+    expand_nodes defaults to True, walls are attached right after fit (spec_walls), `t_override`
+    ({wall id: t}) and node-level `node_pos` are applied, and the relative realiser runs.
+    Precedence edits are written to the Spec but the relative realiser ignores them (warning).
+    "grid" is the generator's own realiser, unchanged.
+
+    Returns {spec, plan, resolved_types, room_edges, sensors, connections_applied, realiser, warnings}.
+    Raises ValueError for an invalid connection type or realiser — the caller maps this to 400.
     """
+    realiser = realiser or os.environ.get("REALISER") or "relative"
+    if realiser not in ("grid", "relative"):
+        raise ValueError(f"realiser must be 'grid' or 'relative', got {realiser!r}")
     from packages.floorplan_core.generate import (
         generate, reassign, SCALE as _PLAN_SCALE,
     )
@@ -1203,11 +1213,13 @@ def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=
     # primary; doors on the node they open onto). Request flag wins, else env
     # NODE_GENERATE (default "0" = off). An already expanded plan passes through.
     if expand_nodes is None:
-        expand_nodes = os.environ.get("NODE_GENERATE", "0") == "1"
+        expand_nodes = (True if realiser == "relative"
+                        else os.environ.get("NODE_GENERATE", "0") == "1")
     if expand_nodes and not fp.get("node_graph_expanded"):
         from packages.floorplan_core.node_graph import build_node_graph, expand_plan
         fp = expand_plan(fp, build_node_graph(fp))
         node_pos = None   # node positions are re-derived for the expanded rooms
+    moved_pos = node_pos  # relative: applied to the Spec after the fit
 
     # The frontend does not send mm_per_unit; without it the solver drops every
     # min_edge to 0. Default to the plan scale (boundary units -> mm).
@@ -1235,8 +1247,16 @@ def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=
     # input, re-derive pos and boundary_demands from the topology layer.
     spec = fit(
         describe(fp), boundary, edge_types=resolved_types, entrance=drawn_entrance,
-        mm_per_unit=mm_per_unit, node_pos=node_pos or topo.get("node_pos", {}), topo=topo,
+        mm_per_unit=mm_per_unit,
+        node_pos=(topo.get("node_pos", {}) if realiser == "relative"
+                  else node_pos or topo.get("node_pos", {})),
+        topo=topo,
     )
+    source_rooms = map_rooms_to_target(fp, boundary, entrance_point, topo.get("mirror", False))
+    if realiser == "relative":
+        # walls straight after fit: t is measured at the fitted (topology) node positions
+        from packages.floorplan_core.spec_walls import prepare_relative
+        spec = prepare_relative(spec, source_rooms, boundary, t_override, moved_pos)
     # Generator switches: step-0 core placement (False/None/""/"off" -> off;
     # True/"greedy" -> greedy place_cores; "cpsat"/"cpsat_dim" -> CP-SAT, passed
     # through as-is), step-3 core block and min_area lift toggles, and cpsat_dim's
@@ -1244,9 +1264,8 @@ def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=
     # by the SAME display transform node_pos uses (topo["mirror"]).
     options = build_options(
         core_placement=core_placement, core_block=core_block, area_lift=area_lift,
-        source_rooms=map_rooms_to_target(fp, boundary, entrance_point,
-                                         topo.get("mirror", False)),
-        source_grid=source_grid,
+        source_rooms=source_rooms, source_grid=source_grid,
+        **({"realiser": "relative"} if realiser == "relative" else {}),
     )
     if swap and len(swap) == 2:
         # The retrieved graph selects rooms; an expanded plan's ids are nodes.
@@ -1268,6 +1287,9 @@ def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=
     # Stage-2: the session's SetPrecedence edits ([{winner, loser}]), in order —
     # generate() step 2c realises them.
     from packages.floorplan_core.moves import SetPrecedenceMove
+    warnings = []
+    if realiser == "relative" and precedence:
+        warnings.append("precedence ignored by relative realiser")
     for edit in precedence or []:
         if not edit.get("winner") or not edit.get("loser"):
             raise ValueError("precedence edit needs winner and loser")
@@ -1290,14 +1312,15 @@ def _generate_plan(fp, boundary, entrance_point, typed_edges=None, requirements=
         "spec": spec, "options": options, "plan": plan, "resolved_types": resolved_types,
         "room_edges": gen_room_edges, "sensors": sensors,
         "connections_applied": connections_applied,
+        "realiser": realiser, "warnings": warnings,
     }
 
 
 def _parse_generate_body(body):
     """Shared request-field extraction + validation for /generate and
     /moves/propose (identical bodies). Returns (fp, boundary, entrance_point,
-    typed_edges, requirements, swap, mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos)
-    or (None, error_response) on a validation failure."""
+    typed_edges, requirements, swap, mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos,
+    realiser, t_override) or (None, error_response) on a validation failure."""
     fp = body.get("fp")
     boundary = body.get("boundary")
     entrance_point = body.get("entrance_point")
@@ -1311,7 +1334,13 @@ def _parse_generate_body(body):
     connections = body.get("connections")
     precedence = body.get("precedence")
     node_pos = body.get("node_pos")
+    realiser = body.get("realiser") or None
+    t_override = body.get("t_override")
 
+    if realiser is not None and realiser not in ("grid", "relative"):
+        return None, (jsonify({"error": "realiser must be 'grid' or 'relative'"}), 400)
+    if t_override is not None and not isinstance(t_override, dict):
+        return None, (jsonify({"error": "t_override must be an object {wall id: t}"}), 400)
     if not isinstance(fp, dict) or not fp.get("rooms"):
         return None, (jsonify({"error": "missing or invalid 'fp' (must have rooms)"}), 400)
     if not isinstance(boundary, list) or len(boundary) < 3:
@@ -1320,7 +1349,8 @@ def _parse_generate_body(body):
         return None, (jsonify({"error": "missing entrance_point"}), 400)
 
     return (fp, boundary, entrance_point, typed_edges, requirements, swap,
-            mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos), None
+            mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos,
+            realiser, t_override), None
 
 
 # ── /generate endpoint (Stage 0 — node-driven geometric solver) ───────────────
@@ -1369,7 +1399,8 @@ def generate_route():
     if err:
         return err
     (fp, boundary, entrance_point, typed_edges, requirements, swap,
-     mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos) = parsed
+     mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos,
+     realiser, t_override) = parsed
 
     try:
         gen = _generate_plan(
@@ -1377,6 +1408,7 @@ def generate_route():
             requirements=requirements, swap=swap, mm_per_unit=mm_per_unit,
             area_lift=area_lift, core_block=core_block, core_placement=core_placement, connections=connections, precedence=precedence, node_pos=node_pos,
             expand_nodes=body.get("expand_nodes"), source_grid=body.get("source_grid") or False,
+            realiser=realiser, t_override=t_override,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -1387,6 +1419,9 @@ def generate_route():
     plan, spec = gen["plan"], gen["spec"]
     report = plan["report"]
     report["connections_applied"] = gen["connections_applied"]
+    report["realiser"] = gen["realiser"]
+    if gen["warnings"]:
+        report["warnings"] = gen["warnings"]
 
     return jsonify({
         "status": "ok",
@@ -1402,6 +1437,252 @@ def generate_route():
         "report": report,
         "sensors": gen["sensors"],
     })
+
+
+# ── /relative_grid endpoint (test view, 2026-11-17) ───────────────────────────
+
+@app.route("/relative_grid", methods=["POST"])
+def relative_grid_route():
+    """
+    Relative-grid test view (ARCHITECTURE.md "Grid test tab"). Same body as /generate;
+    builds the Spec and `source_rooms` the way _generate_plan does, then returns
+    relative_grid.build_relative_grid over the Spec's nodes and adjacencies.
+    Body adds `expand_nodes` (default true): expand the plan to its node graph first.
+    Response: {status, nodes, lines, pairs, boundary, extent, rooms, edges, expand_nodes}
+    where `rooms` = [{id, label, polygon}] are the source room polygons in the target
+    frame. Nothing is generated; no existing route is touched.
+    """
+    try:
+        body = request.get_json(force=True, silent=True) or {}
+    except Exception:
+        return jsonify({"error": "invalid JSON body"}), 400
+    parsed, err = _parse_generate_body(body)
+    if err:
+        return err
+    fp, boundary, entrance_point, typed_edges, requirements = parsed[:5]
+    mm_per_unit = parsed[6]
+    try:
+        from packages.floorplan_core.generate import SCALE as _PLAN_SCALE
+        from packages.floorplan_core.spec import describe, fit
+        from packages.floorplan_core.topo_signature import map_rooms_to_target
+        from packages.floorplan_core.relative_grid import build_relative_grid
+        boundary = [[p[0], p[1]] for p in boundary]
+        # expand_nodes (default true): node-level graph, as _generate_plan with expand_nodes on.
+        expand = body.get("expand_nodes")
+        expand = True if expand is None else bool(expand)
+        node_pos_in = body.get("node_pos")
+        if expand and not fp.get("node_graph_expanded"):
+            from packages.floorplan_core.node_graph import build_node_graph, expand_plan
+            fp = expand_plan(fp, build_node_graph(fp))
+            node_pos_in = None
+        resolved_types = default_edge_types(boundary, entrance_point)
+        for e in typed_edges or []:
+            i = e.get("edge_index")
+            if i is not None and 0 <= i < len(boundary) and e.get("type"):
+                resolved_types[i] = e["type"]
+        topo = topological_fitness(
+            fp, target_boundary=boundary, target_edge_types=resolved_types,
+            entrance_point=entrance_point, requirements=requirements)
+        drawn_entrance = [entrance_point[0], entrance_point[1], entrance_point[0], entrance_point[1]]
+        spec = fit(describe(fp), boundary, edge_types=resolved_types, entrance=drawn_entrance,
+                   mm_per_unit=mm_per_unit or float(_PLAN_SCALE),
+                   node_pos=node_pos_in or topo.get("node_pos", {}), topo=topo)
+        source_rooms = map_rooms_to_target(fp, boundary, entrance_point, topo.get("mirror", False))
+        rg = build_relative_grid(spec["nodes"], source_rooms, spec["adjacencies"], boundary)
+    except Exception as exc:
+        logger.exception("relative_grid failed")
+        return jsonify({"error": str(exc)}), 500
+    labels = {str(n["id"]): n.get("label") for n in spec["nodes"]}
+    rooms = [{"id": k, "label": labels.get(k), "polygon": v} for k, v in source_rooms.items()]
+    return jsonify({"status": "ok", **rg, "rooms": rooms, "edges": spec["adjacencies"],
+                    "expand_nodes": expand})
+
+
+@app.route("/relative_grid/generate", methods=["POST"])
+def relative_grid_generate_route():
+    """
+    Phase A2 (ARCHITECTURE.md "Grid test tab"). Body: as /relative_grid plus `node_pos`
+    ({node id: [x, y]}, node-level, the moved positions) and `mode` ("line" | "pair").
+    Builds the Spec, source_rooms and options as _generate_plan does (source_grid, expand_nodes,
+    area_lift, core_block on; core_placement off), builds the relative grid, places the lines for
+    the moved nodes, remaps source_rooms through the line map, sets the Spec node positions to the
+    moved ones, generates, scores the sensors, and checks where the generated walls landed.
+    Response: {status, rooms, feasible, report, sensors, landing, remap, warnings, placed}.
+    status "remap_error" (HTTP 200) with rooms null when the placed lines invert order.
+    A copy of _generate_plan's steps; _generate_plan itself is untouched.
+    """
+    try:
+        body = request.get_json(force=True, silent=True) or {}
+    except Exception:
+        return jsonify({"error": "invalid JSON body"}), 400
+    parsed, err = _parse_generate_body(body)
+    if err:
+        return err
+    fp, boundary, entrance_point, typed_edges, requirements = parsed[:5]
+    mm_per_unit = parsed[6]
+    mode = body.get("mode") or "line"
+    if mode not in ("line", "pair"):
+        return jsonify({"error": "mode must be 'line' or 'pair'"}), 400
+    realiser = body.get("realiser") or "grid"
+    if realiser not in ("grid", "relative"):
+        return jsonify({"error": "realiser must be 'grid' or 'relative'"}), 400
+    moved = {str(k): v for k, v in (body.get("node_pos") or {}).items()}
+    t_override = {str(k): float(v) for k, v in (body.get("t_override") or {}).items()}
+    try:
+        from packages.floorplan_core.generate import generate, SCALE as _PLAN_SCALE
+        from packages.floorplan_core.spec import build_options, describe, fit
+        from packages.floorplan_core.topo_signature import exact_room_edges, map_rooms_to_target
+        from packages.floorplan_core.topo_sensors import run_sensors as _run_sensors
+        from packages.floorplan_core.relative_grid import (
+            build_relative_grid, place_lines, remap_source_rooms, line_landing)
+        boundary = [[p[0], p[1]] for p in boundary]
+        mm = float(mm_per_unit or _PLAN_SCALE)
+        expand = body.get("expand_nodes")
+        expand = True if expand is None else bool(expand)
+        if expand and not fp.get("node_graph_expanded"):
+            from packages.floorplan_core.node_graph import build_node_graph, expand_plan
+            fp = expand_plan(fp, build_node_graph(fp))
+        resolved_types = default_edge_types(boundary, entrance_point)
+        for e in typed_edges or []:
+            i = e.get("edge_index")
+            if i is not None and 0 <= i < len(boundary) and e.get("type"):
+                resolved_types[i] = e["type"]
+        topo = topological_fitness(
+            fp, target_boundary=boundary, target_edge_types=resolved_types,
+            entrance_point=entrance_point, requirements=requirements)
+        drawn_entrance = [entrance_point[0], entrance_point[1], entrance_point[0], entrance_point[1]]
+        spec = fit(describe(fp), boundary, edge_types=resolved_types, entrance=drawn_entrance,
+                   mm_per_unit=mm, node_pos=topo.get("node_pos", {}), topo=topo)
+        source_rooms = map_rooms_to_target(fp, boundary, entrance_point, topo.get("mirror", False))
+        rg = build_relative_grid(spec["nodes"], source_rooms, spec["adjacencies"], boundary)
+        placed = place_lines(rg, moved, mode, t_override)
+        if realiser == "relative":
+            # procedural realiser: walls on the Spec (t measured at the source node positions),
+            # then the moved node positions and the t overrides; no remap, no solve
+            from packages.floorplan_core.spec_walls import prepare_relative
+            spec = prepare_relative(spec, source_rooms, boundary, t_override, moved)
+            remap = {"ok": True, "error": None, "moved": {"x": [], "y": []}}
+            options = build_options(core_placement=False, core_block=True, area_lift=True,
+                                    realiser="relative")
+        else:
+            new_rooms, remap = remap_source_rooms(rg, placed, source_rooms)
+            if new_rooms is None:
+                return jsonify({"status": "remap_error", "rooms": None, "remap": remap,
+                                "warnings": placed["warnings"]})
+            options = build_options(core_placement=False, core_block=True, area_lift=True,
+                                    source_rooms=new_rooms, source_grid=True)
+        if realiser != "relative":
+            for n in spec["nodes"]:
+                if str(n["id"]) in moved:
+                    n["pos"] = [float(moved[str(n["id"])][0]), float(moved[str(n["id"])][1])]
+        plan = generate(spec, options)
+        gen_room_edges = exact_room_edges(plan, boundary, resolved_types)
+        sensors = _run_sensors(plan, gen_room_edges, requirements=requirements,
+                               target_boundary=boundary, spec=spec, layer="geometry")
+        landing = line_landing(rg, placed, plan, tol_mm=50.0, mm_per_unit=mm)
+    except Exception as exc:
+        logger.exception("relative_grid/generate failed")
+        return jsonify({"error": str(exc)}), 500
+    labels = {str(n["id"]): n.get("label") for n in spec["nodes"]}
+    rooms = [{"id": r["id"], "label": r.get("type") or labels.get(str(r["id"])), "polygon": r["polygon"]}
+             for r in plan["rooms"]]
+    rep = plan.get("report", {})
+    contacts = rep.get("boundary_contacts") or {}
+    recon = rep.get("edge_reconciliation") or {}
+    return jsonify({
+        "status": "ok", "realiser": realiser, "rooms": rooms, "feasible": plan.get("feasible"),
+        "report": {"unmet": contacts.get("unmet", []),
+                   "dropped_connections": recon.get("dropped_connections", []),
+                   "dropped_rooms": rep.get("dropped_rooms", []),
+                   "min_sizes_met": rep.get("min_sizes_met"), "coverage": rep.get("coverage")},
+        "sensors": {"summary": sensors["summary"],
+                    "failing": [{"sensor": c["sensor"], "kind": c["kind"],
+                                 "failing_rooms": c.get("failing_rooms"), "detail": c.get("detail")}
+                                for c in sensors["checks"] if not c["ok"]]},
+        "landing": landing, "remap": remap, "warnings": placed["warnings"],
+        "placed": {"lines": placed["lines"], "segments": placed["segments"]},
+    })
+
+
+@app.route("/relative_grid/sensors", methods=["POST"])
+def relative_grid_sensors_route():
+    """
+    Live sensors on the grid test tab's cell regions (ARCHITECTURE.md "Grid test tab").
+    Body: boundary, entrance_point, typed_edges, requirements, mm_per_unit (optional), expand_nodes
+    (accepted, unused: the regions are already node-level), regions {node id: polygon}, adjacencies
+    (the Spec's [{u, v, connection}]) and labels {node id: label}. Builds a plan in the generator's
+    output shape (one room per node id, type = label, edges = adjacencies whose two regions share a
+    wall, entrance = the drawn entrance) and runs run_sensors at layer "geometry" as _generate_plan
+    does. Nodes are not merged into source rooms: /generate passes node-level rooms and
+    check_min_room_size groups the "r_2/..." ids itself.
+    Response: {status, summary, rooms: {node id: {ok, failing: [...], checks: [...]}}, missing}.
+    Each check row: {sensor, kind, ok (for this room), margin, text}; `failing` = rows with ok false.
+    """
+    try:
+        body = request.get_json(force=True, silent=True) or {}
+    except Exception:
+        return jsonify({"error": "invalid JSON body"}), 400
+    boundary = body.get("boundary")
+    entrance_point = body.get("entrance_point")
+    regions = body.get("regions")
+    if not boundary or not entrance_point or not isinstance(regions, dict):
+        return jsonify({"error": "boundary, entrance_point and regions are required"}), 400
+    try:
+        import re
+        from shapely.geometry import Polygon as _SPoly
+        from packages.floorplan_core.generate import SCALE as _PLAN_SCALE
+        from packages.floorplan_core.topo_signature import exact_room_edges
+        from packages.floorplan_core.topo_sensors import run_sensors as _run_sensors
+        boundary = [[p[0], p[1]] for p in boundary]
+        mm = float(body.get("mm_per_unit") or _PLAN_SCALE)
+        labels = {str(k): v for k, v in (body.get("labels") or {}).items()}
+        polys = {str(k): [[float(q[0]), float(q[1])] for q in v]
+                 for k, v in regions.items() if v and len(v) >= 3}
+        shp = {k: _SPoly(v).buffer(0) for k, v in polys.items()}
+        edges = []
+        for e in body.get("adjacencies") or []:
+            u, v = str(e.get("u")), str(e.get("v"))
+            if u not in shp or v not in shp:
+                continue
+            if shp[u].boundary.intersection(shp[v].boundary).length <= 1e-7:
+                continue                      # the regions no longer share a wall
+            edges.append({"u": u, "v": v, "connection": e.get("connection")})
+        rooms = [{"id": k, "polygon": polys[k], "type": labels.get(k) or "room"} for k in polys]
+        ent = [entrance_point[0], entrance_point[1], entrance_point[0], entrance_point[1]]
+        plan = {"rooms": rooms, "edges": edges, "entrance": ent, "node_pos": {}}
+        resolved_types = default_edge_types(boundary, entrance_point)
+        for e in body.get("typed_edges") or []:
+            i = e.get("edge_index")
+            if i is not None and 0 <= i < len(boundary) and e.get("type"):
+                resolved_types[i] = e["type"]
+        room_edges = exact_room_edges(plan, boundary, resolved_types)
+        spec = {"mm_per_unit": mm, "boundary": boundary, "entrance": ent}
+        res = _run_sensors(plan, room_edges, requirements=body.get("requirements"),
+                           target_boundary=boundary, spec=spec, layer="geometry")
+    except Exception as exc:
+        logger.exception("relative_grid/sensors failed")
+        return jsonify({"error": str(exc)}), 500
+
+    def _text(c, rid):
+        """The parts of a check's detail that name this room; the whole detail when none does."""
+        pat = re.compile(r"(?<![\w/])" + re.escape(rid) + r"(?![\w/])")
+        parts = [p.strip() for p in re.split(r"; | · ", c.get("detail") or "") if pat.search(p)]
+        return "; ".join(parts) if parts else (c.get("detail") or "")
+
+    out = {}
+    for rid in polys:
+        rows = []
+        for c in res["checks"]:
+            bad = rid in [str(x) for x in (c.get("failing_rooms") or [])]
+            rows.append({"sensor": c["sensor"], "kind": c["kind"], "ok": not bad,
+                         "margin": c.get("margin"), "text": _text(c, rid) if bad else (c.get("detail") or "")})
+        fails = [r for r in rows if not r["ok"]]
+        out[rid] = {"ok": not fails, "failing": fails, "checks": rows}
+    return jsonify({"status": "ok", "summary": res["summary"], "rooms": out,
+                    "global_failing": [{"sensor": c["sensor"], "kind": c["kind"], "margin": c.get("margin"),
+                                        "detail": c.get("detail"), "failing_rooms": c.get("failing_rooms")}
+                                       for c in res["checks"] if not c["ok"]],
+                    "edges_kept": len(edges)})
 
 
 # ── /moves/propose endpoint (Stage 2 — the Act layer) ─────────────────────────
@@ -1436,7 +1717,8 @@ def moves_propose_route():
     if err:
         return err
     (fp, boundary, entrance_point, typed_edges, requirements, swap,
-     mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos) = parsed
+     mm_per_unit, area_lift, core_block, core_placement, connections, precedence, node_pos,
+     realiser, t_override) = parsed
 
     try:
         gen = _generate_plan(
@@ -1444,6 +1726,7 @@ def moves_propose_route():
             requirements=requirements, swap=swap, mm_per_unit=mm_per_unit,
             area_lift=area_lift, core_block=core_block, core_placement=core_placement, connections=connections, precedence=precedence, node_pos=node_pos,
             expand_nodes=body.get("expand_nodes"), source_grid=body.get("source_grid") or False,
+            realiser=realiser, t_override=t_override,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -1659,6 +1942,8 @@ def compose_plate_route():
     if opts is not None and not isinstance(opts, dict):
         return jsonify({"error": "options must be an object"}), 400
     allowed = {k: v for k, v in (opts or {}).items() if k in compose.DEFAULT_OPTIONS}
+    if allowed.get("realiser") not in (None, "grid", "relative"):
+        return jsonify({"error": "options.realiser must be 'grid' or 'relative'"}), 400
 
     def retrieve(boundary, entrance, typed_edges, requirements, topn):
         node_graphs = _node_graphs() if os.environ.get("NODE_DAYLIGHT", "1") == "1" else None

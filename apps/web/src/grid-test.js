@@ -1,0 +1,780 @@
+// Grid test tab (2026-11-17). Test view only: draws the relative grid of a retrieved plan
+// and recomputes line positions in the browser while nodes are dragged.
+// `placeLines` is the JS port of packages/floorplan_core/relative_grid.py `place_lines`;
+// keep the two in step (see ARCHITECTURE.md "Grid test tab"). The server builds the grid
+// (POST /relative_grid); the browser only places lines.
+import { postJsonWithTimeout } from './retrieval.js';
+
+const LIB_KEY = 'fp_boundary_library';   // same key as boundary-editor.js
+
+const AX = (a) => (a === 'x' ? 0 : 1);
+
+// ── placement (port of place_lines) ─────────────────────────────────────────
+export function placeLines(rg, nodePos, mode, tOverride) {
+  if (mode !== 'line' && mode !== 'pair') throw new Error("mode must be 'line' or 'pair'");
+  const base = {};
+  for (const n of rg.nodes) base[n.id] = n.pos;
+  const cur = { ...base };
+  for (const [k, v] of Object.entries(nodePos || {})) if (k in base) cur[k] = [Number(v[0]), Number(v[1])];
+  const walls = {}, owner = {};
+  for (const p of rg.pairs) for (const w of p.walls) { walls[w.id] = w; owner[w.id] = p; }
+  const ov = tOverride || {};
+  const disp = (w) => {
+    const p = owner[w.id], a = AX(w.axis);
+    if (Object.prototype.hasOwnProperty.call(ov, w.id)) {   // override: wall at u + t' (v - u), current nodes
+      const u = cur[p.u][a], v = cur[p.v][a];
+      return (u + Number(ov[w.id]) * (v - u)) - w.coord;
+    }
+    const du = cur[p.u][a] - base[p.u][a];
+    const dv = cur[p.v][a] - base[p.v][a];
+    return (1 - w.t) * du + w.t * dv;
+  };
+  const lines = [];
+  const segPos = {};
+  for (const ln of rg.lines) {
+    const movers = ln.walls.map((i) => walls[i]).filter((w) => !w.degenerate);
+    const d = {};
+    for (const w of movers) d[w.id] = disp(w);
+    const meanD = (movers.length && !ln.fixed) ? movers.reduce((s, w) => s + d[w.id], 0) / movers.length : 0;
+    const coord = ln.coordinate + meanD;
+    for (const wid of ln.walls) {
+      const w = walls[wid];
+      if (mode === 'line') segPos[wid] = coord;
+      else if (ln.fixed || w.degenerate) segPos[wid] = w.coord;
+      else segPos[wid] = w.coord + d[wid];
+    }
+    lines.push({ id: ln.id, axis: ln.axis, coordinate: coord, fixed: ln.fixed, walls: ln.walls.slice(), violation: false });
+  }
+  const segments = [];
+  for (const p of rg.pairs) for (const w of p.walls) {
+    segments.push({ wall: w.id, pair: p.id, line: w.line, axis: w.axis, coordinate: segPos[w.id], a0: w.a0, a1: w.a1,
+      degenerate: w.degenerate, violation: false });
+  }
+  const warnings = [];
+  const src = {};
+  for (const ln of rg.lines) src[ln.id] = ln.coordinate;
+  for (const axis of ['x', 'y']) {
+    const al = lines.filter((l) => l.axis === axis).sort((a, b) => src[a.id] - src[b.id]);
+    if (mode === 'line') {
+      for (let i = 0; i + 1 < al.length; i++) {
+        const a = al[i], b = al[i + 1];
+        if (a.coordinate > b.coordinate) {
+          a.violation = b.violation = true;
+          warnings.push(`${axis}-line ${a.id} passes ${axis}-line ${b.id}`);
+        }
+      }
+    } else {
+      const segs = segments.filter((s) => s.axis === axis);
+      const lmap = {};
+      for (const l of al) lmap[l.id] = l;
+      for (let i = 0; i < segs.length; i++) {
+        for (let j = i + 1; j < segs.length; j++) {
+          const s = segs[i], r = segs[j];
+          if (s.line === r.line) continue;
+          if (Math.min(s.a1, r.a1) - Math.max(s.a0, r.a0) <= 0) continue;
+          const [lo, hi] = src[s.line] < src[r.line] ? [s, r] : [r, s];
+          if (lo.coordinate > hi.coordinate) {
+            lo.violation = hi.violation = true;
+            lmap[lo.line].violation = lmap[hi.line].violation = true;
+            const w = `${axis}-line ${lo.line} passes ${axis}-line ${hi.line}`;
+            if (!warnings.includes(w)) warnings.push(w);
+          }
+        }
+      }
+    }
+  }
+  return { mode, lines, segments, warnings };
+}
+
+
+// ── cells (live regions) ────────────────────────────────────────────────────
+// Grid = placed line coordinates on each axis + the boundary's vertex coordinates. Cells = rectangles
+// between consecutive coordinates whose centre lies inside the boundary. Assignment as the generator's
+// step 2: each node first takes the cell containing it, every other cell goes to the nearest node
+// (node position to cell centre, Euclidean). Ties: lower node id (ids sorted as strings).
+const CELL_EPS = 1e-9;
+function dedupeSorted(vs) {
+  const a = vs.slice().sort((p, q) => p - q), out = [];
+  for (const v of a) if (!out.length || v - out[out.length - 1] > CELL_EPS) out.push(v);
+  return out;
+}
+function pointInPoly(poly, x, y) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+export function computeCells(boundary, lines, nodes, pos) {
+  const xs = dedupeSorted([...lines.filter((l) => l.axis === 'x').map((l) => l.coordinate), ...boundary.map((p) => p[0])]);
+  const ys = dedupeSorted([...lines.filter((l) => l.axis === 'y').map((l) => l.coordinate), ...boundary.map((p) => p[1])]);
+  const nx = xs.length - 1, ny = ys.length - 1;
+  const ids = nodes.map((n) => n.id).sort();
+  const owner = new Int32Array(Math.max(nx * ny, 0)).fill(-2);          // -2 outside, -1 not yet assigned
+  const cx = (i) => (xs[i] + xs[i + 1]) / 2, cy = (j) => (ys[j] + ys[j + 1]) / 2;
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) if (pointInPoly(boundary, cx(i), cy(j))) owner[i * ny + j] = -1;
+  const cellOf = (x, y) => {
+    let ci = -1, cj = -1;
+    for (let i = 0; i < nx; i++) if (x >= xs[i] && x < xs[i + 1]) { ci = i; break; }
+    for (let j = 0; j < ny; j++) if (y >= ys[j] && y < ys[j + 1]) { cj = j; break; }
+    return ci < 0 || cj < 0 ? -1 : ci * ny + cj;
+  };
+  ids.forEach((id, k) => {                                              // seed: the cell containing the node
+    const p = pos[id]; if (!p) return;
+    const c = cellOf(p[0], p[1]);
+    if (c >= 0 && owner[c] === -1) owner[c] = k;
+  });
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {            // fill: nearest node
+    if (owner[i * ny + j] !== -1) continue;
+    let best = -1, bd = Infinity;
+    ids.forEach((id, k) => {
+      const p = pos[id]; if (!p) return;
+      const d = (p[0] - cx(i)) ** 2 + (p[1] - cy(j)) ** 2;
+      if (d < bd) { bd = d; best = k; }
+    });
+    owner[i * ny + j] = best;
+  }
+  const at = (i, j) => (i < 0 || j < 0 || i >= nx || j >= ny ? -2 : owner[i * ny + j]);
+  const regions = {};
+  const nv = ny + 1;                                                    // vertex index = i * nv + j
+  ids.forEach((id, k) => {
+    const next = new Map();
+    const add = (a, b) => { if (!next.has(a)) next.set(a, []); next.get(a).push(b); };
+    const cellsOf = [];
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+      if (owner[i * ny + j] !== k) continue;
+      cellsOf.push([i, j]);
+      const A = i * nv + j, B = (i + 1) * nv + j, C = (i + 1) * nv + j + 1, D = i * nv + j + 1;
+      if (at(i, j - 1) !== k) add(A, B);
+      if (at(i + 1, j) !== k) add(B, C);
+      if (at(i, j + 1) !== k) add(C, D);
+      if (at(i - 1, j) !== k) add(D, A);
+    }
+    if (!cellsOf.length) return;
+    const loops = [];
+    for (const [start] of next) {
+      while (next.get(start) && next.get(start).length) {
+        const loop = [start];
+        let cur = next.get(start).pop();
+        while (cur !== start) {
+          loop.push(cur);
+          const outs = next.get(cur);
+          if (!outs || !outs.length) break;
+          cur = outs.pop();
+        }
+        loops.push(loop);
+      }
+    }
+    const xyOf = (v) => [xs[Math.floor(v / nv)], ys[v % nv]];
+    const clean = loops.map((lp) => {
+      const horiz = (u, w) => Math.floor(u / nv) !== Math.floor(w / nv);   // i changes: horizontal step
+      const keep = lp.filter((v, q) => horiz(lp[(q + lp.length - 1) % lp.length], v) !== horiz(v, lp[(q + 1) % lp.length]));
+      return keep.map(xyOf);
+    });
+    const area = (pl) => { let a = 0; for (let q = 0; q < pl.length; q++) { const [x1, y1] = pl[q], [x2, y2] = pl[(q + 1) % pl.length]; a += x1 * y2 - x2 * y1; } return a / 2; };
+    const outer = clean.reduce((b, c) => (b === null || Math.abs(area(c)) > Math.abs(area(b)) ? c : b), null);
+    let sx = 0, sy = 0, sa = 0;
+    for (const [i, j] of cellsOf) { const a = (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]); sx += a * cx(i); sy += a * cy(j); sa += a; }
+    let centre = [cx(cellsOf[0][0]), cy(cellsOf[0][1])], bdist = Infinity;
+    for (const [i, j] of cellsOf) { const d = (cx(i) - sx / sa) ** 2 + (cy(j) - sy / sa) ** 2; if (d < bdist) { bdist = d; centre = [cx(i), cy(j)]; } }
+    regions[id] = { loops: clean, poly: outer, centre, cells: cellsOf.length, area: sa };
+  });
+  return { xs, ys, nx, ny, owner, ids, regions,
+    roomAt(x, y) { const c = cellOf(x, y); return c >= 0 && owner[c] >= 0 ? ids[owner[c]] : null; } };
+}
+
+// ── view ────────────────────────────────────────────────────────────────────
+const ROOM_FILL = {
+  kitchen: '#f59e0b', livingroom: '#3b82f6', living: '#3b82f6', dining: '#06b6d4',
+  masterbedroom: '#a855f7', master_bedroom: '#a855f7', bedroom: '#8b5cf6', bathroom: '#14b8a6',
+  hallway: '#94a3b8', circulation: '#94a3b8', balcony: '#84cc16', study: '#ec4899', storage: '#78716c',
+  laundry: '#f97316', entrance: '#eab308',
+};
+const fillFor = (label) => ROOM_FILL[String(label || '').toLowerCase().replace(/[\s-]/g, '')] || '#64748b';
+
+function libLoad() {
+  try { return JSON.parse(localStorage.getItem(LIB_KEY) || '[]'); } catch { return []; }
+}
+
+export function initGridTest({ getAppState }) {
+  const el = (id) => document.getElementById(id);
+  const panel = el('panel-gridtest');
+  if (!panel) return { onShow() {} };
+  const canvas = el('gt-canvas');
+  const ctx = canvas.getContext('2d');
+  const S = {
+    boundary: null,     // [[x, y], ...]
+    entrance: null,     // [x, y]
+    edgeTypes: [],
+    req: { bedrooms: 2, bathrooms: 1 },
+    plans: [],
+    rank: 0,
+    rg: null, rooms: [], edges: [], expand: true,
+    pos: {},            // current node positions
+    mode: 'line',
+    placed: null,
+    drag: null,
+    hover: null,        // {kind:'line'|'seg', id}
+    gen: null,          // last /relative_grid/generate response
+    genSeq: 0,          // request counter: only the newest response is applied
+    genBusy: false,
+    view: null,
+    tOv: {},            // {wall id: t'} overrides (feature 3)
+    sel: null,          // selected graph edge {u, v, pair: pair id | null}
+    cells: null,        // computeCells result for the current placement
+    sensors: null,      // last /relative_grid/sensors response
+    senSeq: 0,          // request counter: only the newest response is applied
+    senTimer: null,
+    senBusy: false,
+    hoverRoom: null,
+  };
+
+  const status = (msg, cls) => { const s = el('gt-status'); s.textContent = msg; s.className = cls || ''; };
+
+  // boundary sources
+  function refreshLibrary() {
+    const sel = el('gt-lib');
+    const lib = libLoad();
+    sel.innerHTML = `<option value="">${lib.length ? 'library…' : 'library empty'}</option>` + lib.map((e, i) => `<option value="${i}">${e.name}</option>`).join('');
+  }
+  function setBoundary(vertices, entrance, edgeTypes, req, label) {
+    S.boundary = vertices.map(({ x, y }) => [x, y]);
+    S.entrance = entrance ? [entrance.x, entrance.y] : defaultEntrance(S.boundary);
+    S.edgeTypes = Array.isArray(edgeTypes) ? edgeTypes.slice() : [];
+    if (req) S.req = { bedrooms: req.bedrooms ?? 2, bathrooms: req.bathrooms ?? 1 };
+    S.plans = []; S.rg = null; S.rank = 0;
+    el('gt-rank').innerHTML = '';
+    el('gt-bdry-info').textContent = `${label} · ${S.boundary.length} vertices${entrance ? '' : ' · entrance defaulted to edge 0 midpoint'}`;
+    el('gt-retrieve').disabled = false;
+    status('boundary set · press retrieve');
+    fitView(); draw();
+  }
+  function defaultEntrance(b) {
+    return [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2];
+  }
+  el('gt-lib').onchange = (e) => {
+    const entry = libLoad()[Number(e.target.value)];
+    if (entry) setBoundary(entry.vertices, entry.entrance, entry.edgeTypes, entry.requirements, `library: ${entry.name}`);
+  };
+  // adopt the app's current boundary (left-panel library load or Unit-tab drawing)
+  function adoptAppBoundary(label, quiet) {
+    const a = getAppState();
+    if (!a.closed || a.boundary.length < 3) {
+      if (!quiet) status('draw and close a boundary in the Unit tab first', 'warn');
+      return false;
+    }
+    S.req = { bedrooms: a.req.bedrooms, bathrooms: a.req.bathrooms };
+    setBoundary(a.boundary, a.entrance, a.edgeTypes, a.req, label);
+    return true;
+  }
+  el('gt-use-drawn').onclick = () => adoptAppBoundary('drawn in Unit tab');
+
+  // retrieve + grid
+  el('gt-retrieve').onclick = async () => {
+    if (!S.boundary) return;
+    const a = getAppState();
+    const typed = [];
+    S.edgeTypes.forEach((t, i) => { if (t) typed.push({ edge_index: i, type: t }); });
+    status('retrieving…', 'warn');
+    try {
+      const { data } = await postJsonWithTimeout('/retrieve', {
+        boundary: S.boundary.map(([x, y]) => [x, y, 0, 0]),
+        entrance_point: S.entrance, requirements: S.req, topn: 10,
+        shape_w: a.params.shape_w, ent_w: a.params.ent_w, room_w: a.params.room_w, typed_edges: typed,
+      }, { timeoutMs: 30000 });
+      if (data.error) throw new Error(data.error);
+      S.plans = data.plans || [];
+      el('gt-rank').innerHTML = S.plans.map((p, i) => `<option value="${i}">rank ${i + 1} · ${p.id}</option>`).join('');
+      if (!S.plans.length) { status('no plans returned', 'warn'); return; }
+      await loadRank(0);
+    } catch (err) { console.error('grid test retrieve failed', err); status(`retrieve failed (${err.message})`, 'err'); }
+  };
+  el('gt-rank').onchange = (e) => loadRank(Number(e.target.value));
+  el('gt-expand').onchange = (e) => { S.expand = e.target.checked; if (S.plans.length) loadRank(S.rank); };
+
+  async function loadRank(i) {
+    S.rank = i;
+    const typed = [];
+    S.edgeTypes.forEach((t, k) => { if (t) typed.push({ edge_index: k, type: t }); });
+    status('building relative grid…', 'warn');
+    try {
+      const { data } = await postJsonWithTimeout('/relative_grid', {
+        fp: S.plans[i], boundary: S.boundary, entrance_point: S.entrance,
+        typed_edges: typed, requirements: S.req, expand_nodes: S.expand,
+      }, { timeoutMs: 30000 });
+      if (data.error) throw new Error(data.error);
+      S.rg = data; S.rooms = data.rooms || []; S.edges = data.edges || [];
+      S.tOv = {}; S.sel = null; S.sensors = null; renderT();
+      resetNodes();
+      const allWalls = data.pairs.flatMap((p) => p.walls);
+      const nd = allWalls.filter((w) => w.degenerate).length;
+      const multi = data.pairs.filter((p) => p.walls.length >= 2).length;
+      status(`rank ${i + 1}: ${data.nodes.length} nodes, ${data.pairs.length} pairs (pairs with 2+ walls: ${multi}), ${allWalls.length} walls (${nd} degenerate), ${data.lines.length} lines`, 'ok');
+    } catch (err) { console.error('relative_grid failed', err); status(`relative grid failed (${err.message})`, 'err'); }
+  }
+
+  function resetNodes() {
+    if (!S.rg) return;
+    S.pos = {};
+    for (const n of S.rg.nodes) S.pos[n.id] = [n.pos[0], n.pos[1]];
+    S.hover = null;
+    S.gen = null; S.genSeq++; showGen();
+    el('gt-generate').disabled = false;
+    replace(); fitView(); draw();
+  }
+  el('gt-reset').onclick = resetNodes;
+  document.querySelectorAll('input[name="gt-mode"]').forEach((r) => {
+    r.onchange = () => { if (r.checked) { S.mode = r.value; replace(); draw(); } };
+  });
+
+  function replace() {
+    S.placed = S.rg ? placeLines(S.rg, S.pos, S.mode, S.tOv) : null;
+    S.cells = S.rg ? computeCells(S.boundary, S.placed.lines, S.rg.nodes, S.pos) : null;
+    scheduleSensors();
+    const w = el('gt-warn');
+    w.textContent = S.placed && S.placed.warnings.length ? 'order warning: ' + S.placed.warnings.join('; ') : '';
+  }
+
+  // view transform
+  function fitView() {
+    const r = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(r.width * dpr)); canvas.height = Math.max(1, Math.floor(r.height * dpr));
+    canvas.style.width = r.width + 'px'; canvas.style.height = r.height + 'px';
+    S.dpr = dpr; S.cw = r.width; S.ch = r.height;
+    if (!S.boundary) return;
+    const xs = S.boundary.map((p) => p[0]), ys = S.boundary.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const pad = 50;
+    const k = Math.min((S.cw - 2 * pad) / Math.max(x1 - x0, 1e-9), (S.ch - 2 * pad) / Math.max(y1 - y0, 1e-9));
+    S.view = { k, ox: (S.cw - k * (x1 - x0)) / 2 - k * x0, oy: (S.ch - k * (y1 - y0)) / 2 - k * y0, x0, x1, y0, y1 };
+  }
+  const W2S = (x, y) => [S.view.k * x + S.view.ox, S.view.k * y + S.view.oy];
+  const S2W = (sx, sy) => [(sx - S.view.ox) / S.view.k, (sy - S.view.oy) / S.view.k];
+
+  // drawing
+  function draw() {
+    ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+    ctx.clearRect(0, 0, S.cw, S.ch);
+    if (!S.view) {
+      ctx.fillStyle = '#94a3b8'; ctx.font = '13px monospace'; ctx.textAlign = 'center';
+      const msg = libLoad().length
+        ? 'pick a boundary from the library dropdown (or use the one drawn in the Unit tab), then press retrieve'
+        : 'boundary library is empty: import boundary_library.json in the Unit tab sidebar, or draw a boundary there';
+      ctx.fillText(msg, S.cw / 2, S.ch / 2);
+      return;
+    }
+    const poly = (pts) => { pts.forEach(([x, y], i) => { const [sx, sy] = W2S(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath(); };
+    // cells: live regions, filled in the node's room colour; region outline thicker
+    if (S.cells && el('gt-showcells').checked) {
+      const label = Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label]));
+      S.cells.ids.forEach((id) => {
+        const reg = S.cells.regions[id]; if (!reg) return;
+        const path = new Path2D();
+        for (const lp of reg.loops) {
+          lp.forEach(([x, y], q) => { const [sx, sy] = W2S(x, y); if (q) path.lineTo(sx, sy); else path.moveTo(sx, sy); });
+          path.closePath();
+        }
+        ctx.globalAlpha = 0.42; ctx.fillStyle = fillFor(label[id]); ctx.fill(path, 'evenodd');
+        ctx.globalAlpha = 1; ctx.strokeStyle = fillFor(label[id]); ctx.lineWidth = S.hoverRoom === id ? 4.5 : 3; ctx.stroke(path);
+      });
+    }
+    // source rooms (option)
+    if (el('gt-showsrc').checked) for (const r of S.rooms) {
+      ctx.beginPath(); poly(r.polygon);
+      ctx.globalAlpha = 0.14; ctx.fillStyle = fillFor(r.label); ctx.fill();
+      ctx.globalAlpha = 0.35; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    // boundary
+    ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
+    if (S.entrance) { const [ex, ey] = W2S(...S.entrance); ctx.fillStyle = '#eab308'; ctx.fillRect(ex - 4, ey - 4, 8, 8); }
+    if (!S.rg || !S.placed) return;
+    const { x0, x1, y0, y1 } = S.view;
+    // source positions (faint reference)
+    ctx.setLineDash([2, 4]); ctx.strokeStyle = 'rgba(148,163,184,.35)'; ctx.lineWidth = 1;
+    for (const ln of S.rg.lines) {
+      ctx.beginPath();
+      if (ln.axis === 'x') { const [a, b] = W2S(ln.coordinate, y0), [, d] = W2S(ln.coordinate, y1); ctx.moveTo(a, b); ctx.lineTo(a, d); }
+      else { const [a, b] = W2S(x0, ln.coordinate), [c] = W2S(x1, ln.coordinate); ctx.moveTo(a, b); ctx.lineTo(c, b); }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // grid lines or segments
+    const hv = S.hover;
+    const colour = (violation, fixed) => (violation ? '#ef4444' : fixed ? '#64748b' : '#38bdf8');
+    if (S.mode === 'line') {
+      for (const ln of S.placed.lines) {
+        ctx.beginPath(); ctx.strokeStyle = colour(ln.violation, ln.fixed);
+        ctx.lineWidth = hv && hv.id === ln.id ? 3.5 : 1.8; ctx.setLineDash(ln.fixed ? [6, 4] : []);
+        if (ln.axis === 'x') { const [a, b] = W2S(ln.coordinate, y0), [, d] = W2S(ln.coordinate, y1); ctx.moveTo(a, b); ctx.lineTo(a, d); }
+        else { const [a, b] = W2S(x0, ln.coordinate), [c] = W2S(x1, ln.coordinate); ctx.moveTo(a, b); ctx.lineTo(c, b); }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    } else {
+      for (const ln of S.placed.lines) {          // fixed lines stay drawn as context
+        if (!ln.fixed) continue;
+        ctx.beginPath(); ctx.strokeStyle = colour(ln.violation, true); ctx.lineWidth = 1; ctx.setLineDash([6, 4]);
+        if (ln.axis === 'x') { const [a, b] = W2S(ln.coordinate, y0), [, d] = W2S(ln.coordinate, y1); ctx.moveTo(a, b); ctx.lineTo(a, d); }
+        else { const [a, b] = W2S(x0, ln.coordinate), [c] = W2S(x1, ln.coordinate); ctx.moveTo(a, b); ctx.lineTo(c, b); }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      for (const s of S.placed.segments) {
+        ctx.beginPath(); ctx.strokeStyle = colour(s.violation, false);
+        ctx.lineWidth = hv && hv.id === s.wall ? 5 : 3.2; ctx.setLineDash(s.degenerate ? [3, 3] : []);
+        if (s.axis === 'x') { const [a, b] = W2S(s.coordinate, s.a0), [, d] = W2S(s.coordinate, s.a1); ctx.moveTo(a, b); ctx.lineTo(a, d); }
+        else { const [a, b] = W2S(s.a0, s.coordinate), [c, d] = W2S(s.a1, s.coordinate); ctx.moveTo(a, b); ctx.lineTo(c, d); }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    // generated rooms (outlines)
+    if (S.gen && S.gen.rooms && el('gt-showgen').checked) {
+      ctx.lineWidth = 1.6; ctx.strokeStyle = '#fb923c';
+      for (const r of S.gen.rooms) { ctx.beginPath(); poly(r.polygon); ctx.stroke(); }
+      ctx.font = '9px monospace'; ctx.fillStyle = '#fdba74'; ctx.textAlign = 'center';
+      for (const r of S.gen.rooms) {
+        const xs = r.polygon.map((q) => q[0]), ys = r.polygon.map((q) => q[1]);
+        const [cx, cy] = W2S((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2);
+        ctx.fillText(String(r.id), cx, cy + 3);
+      }
+      ctx.textAlign = 'left';
+    }
+    // adjacency edges
+    for (const e of S.edges) {
+      const u = S.pos[e.u], v = S.pos[e.v];
+      if (!u || !v) continue;
+      const [ax, ay] = W2S(...u), [bx, by] = W2S(...v);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+      if (e.connection === 1) { ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2.2; ctx.setLineDash([]); }
+      else if (e.connection === 2) { ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.6; ctx.setLineDash([2, 4]); }
+      else { ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.6; ctx.setLineDash([]); }
+      ctx.stroke(); ctx.setLineDash([]);
+      if (S.sel && ((S.sel.u === e.u && S.sel.v === e.v) || (S.sel.u === e.v && S.sel.v === e.u))) {
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.strokeStyle = 'rgba(248,250,252,.85)'; ctx.lineWidth = 5; ctx.globalAlpha = 0.5; ctx.stroke(); ctx.globalAlpha = 1;
+      }
+    }
+    // nodes
+    const label = Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label]));
+    ctx.font = '10px monospace'; ctx.textAlign = 'left';
+    for (const n of S.rg.nodes) {
+      const [sx, sy] = W2S(...S.pos[n.id]);
+      ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = S.drag && S.drag.id === n.id ? '#f8fafc' : '#0f172a'; ctx.fill();
+      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#e2e8f0'; ctx.fillText(`${n.id}${label[n.id] ? ' ' + label[n.id] : ''}`, sx + 10, sy + 3);
+    }
+    drawBadges();
+  }
+
+  // sensor badge per room at its region centre: green = no check fails, red = names of the failing checks
+  function drawBadges() {
+    if (!S.cells || !S.sensors || !S.sensors.rooms || !el('gt-showcells').checked) return;
+    ctx.font = '10px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const [id, reg] of Object.entries(S.cells.regions)) {
+      const r = S.sensors.rooms[id]; if (!r) continue;
+      const [sx, sy] = W2S(...reg.centre);
+      if (r.ok) {
+        ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2); ctx.fillStyle = '#16a34a'; ctx.fill();
+        ctx.strokeStyle = '#052e16'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#f0fdf4'; ctx.fillText('\u2713', sx, sy + 0.5);
+      } else {
+        const txt = r.failing.map((c) => c.sensor).join(', ');
+        const w = ctx.measureText(txt).width + 12;
+        ctx.fillStyle = '#dc2626'; ctx.beginPath(); ctx.roundRect(sx - w / 2, sy - 8, w, 16, 6); ctx.fill();
+        ctx.strokeStyle = '#450a0a'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#fef2f2'; ctx.fillText(txt, sx, sy + 0.5);
+      }
+    }
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  }
+
+  // generate from the moved nodes (POST /relative_grid/generate); never blocks dragging
+  function movedNodes() {
+    const out = {};
+    for (const n of S.rg.nodes) {
+      const p = S.pos[n.id];
+      if (Math.abs(p[0] - n.pos[0]) > 1e-12 || Math.abs(p[1] - n.pos[1]) > 1e-12) out[n.id] = [p[0], p[1]];
+    }
+    return out;
+  }
+  function showGen() {
+    const box = el('gt-genpanel');
+    const g = S.gen;
+    if (!g) { box.style.display = 'none'; box.textContent = ''; return; }
+    box.style.display = 'block';
+    if (g.pending) { box.textContent = 'generating…'; return; }
+    if (g.error) { box.textContent = 'generate failed: ' + g.error; return; }
+    if (g.status === 'remap_error') { box.textContent = 'no plan: ' + (g.remap && g.remap.error); return; }
+    const sm = g.sensors.summary;
+    const L = g.landing || [];
+    const met = L.filter((l) => l.met).length;
+    const rows = L.map((l) => `${l.line} (${l.axis}) ${l.miss_mm === null ? 'no edge' : l.miss_mm.toFixed(0) + ' mm'} ${l.met ? 'met' : 'MISS'}`);
+    const fails = g.sensors.failing.map((c) => c.sensor + (c.failing_rooms && c.failing_rooms.length ? ` [${c.failing_rooms.join(',')}]` : ''));
+    box.textContent = [
+      `sensors ${sm.passed}/${sm.total}${sm.gates_pass ? '' : '  (hard gate fails)'}${fails.length ? '  failing: ' + fails.join(', ') : ''}`,
+      `lines met ${met} of ${L.length} (tol 50 mm)`,
+      ...rows,
+      `unmet contacts ${g.report.unmet.length}, dropped connections ${g.report.dropped_connections.length}, dropped rooms ${g.report.dropped_rooms.length}`,
+    ].join('\n');
+  }
+  async function generate() {
+    if (!S.rg) return;
+    const seq = ++S.genSeq;
+    const typed = [];
+    S.edgeTypes.forEach((t, k) => { if (t) typed.push({ edge_index: k, type: t }); });
+    S.gen = { pending: true }; showGen();
+    try {
+      const { data } = await postJsonWithTimeout('/relative_grid/generate', {
+        fp: S.plans[S.rank], boundary: S.boundary, entrance_point: S.entrance, typed_edges: typed,
+        requirements: S.req, expand_nodes: S.expand, node_pos: movedNodes(), mode: S.mode, t_override: { ...S.tOv },
+        realiser: el('gt-realiser').value,
+      }, { timeoutMs: 120000 });
+      if (seq !== S.genSeq) return;             // a newer request or a reset superseded this one
+      if (data.error) throw new Error(data.error);
+      S.gen = data;
+    } catch (err) {
+      if (seq !== S.genSeq) return;
+      console.warn('generate failed', err);
+      S.gen = { error: err.message };
+    }
+    showGen(); draw();
+  }
+  el('gt-generate').onclick = generate;
+  el('gt-realiser').onchange = () => { if (S.gen && !S.gen.pending) generate(); };
+  el('gt-showgen').onchange = draw;
+  el('gt-showcells').onchange = () => { draw(); readout(); };
+  el('gt-showsrc').onchange = draw;
+
+  // live sensors (POST /relative_grid/sensors): debounced 150 ms after the last change, newest response wins
+  function scheduleSensors() {
+    if (S.senTimer) clearTimeout(S.senTimer);
+    if (!S.rg) return;
+    S.senTimer = setTimeout(runSensors, 150);
+  }
+  async function runSensors() {
+    S.senTimer = null;
+    if (!S.rg || !S.cells) return;
+    const regions = {};
+    for (const [id, reg] of Object.entries(S.cells.regions)) if (reg.poly && reg.poly.length >= 3) regions[id] = reg.poly;
+    const typed = [];
+    S.edgeTypes.forEach((t, k) => { if (t) typed.push({ edge_index: k, type: t }); });
+    const seq = ++S.senSeq;
+    S.senBusy = true; showSensors();
+    try {
+      const { data } = await postJsonWithTimeout('/relative_grid/sensors', {
+        boundary: S.boundary, entrance_point: S.entrance, typed_edges: typed, requirements: S.req,
+        expand_nodes: S.expand, regions, adjacencies: S.edges,
+        labels: Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label])),
+      }, { timeoutMs: 30000 });
+      if (seq !== S.senSeq) return;             // a newer request superseded this one
+      if (data.error) throw new Error(data.error);
+      S.sensors = data;
+    } catch (err) {
+      if (seq !== S.senSeq) return;
+      console.warn('sensors failed', err);
+      S.sensors = { error: err.message };
+    }
+    S.senBusy = false;
+    showSensors(); draw(); readout();
+  }
+  function showSensors() {
+    const box = el('gt-sensors');
+    const d = S.sensors;
+    if (!S.rg) { box.textContent = 'sensors: waiting for a grid'; return; }
+    if (!d) { box.textContent = 'sensors: running…'; return; }
+    if (d.error) { box.textContent = 'sensors failed: ' + d.error; return; }
+    const sm = d.summary;
+    const missing = S.rg.nodes.filter((n) => !(S.cells && S.cells.regions[n.id])).map((n) => n.id);
+    box.textContent = `sensors ${sm.passed}/${sm.total}  gates_pass ${sm.gates_pass}${S.senBusy ? '  (updating…)' : ''}` +
+      (d.global_failing.length ? '\nfailing: ' + d.global_failing.map((c) => c.sensor + (c.failing_rooms && c.failing_rooms.length ? ` [${c.failing_rooms.join(',')}]` : '')).join(', ') : '') +
+      (missing.length ? '\nno cell: ' + missing.join(', ') : '');
+  }
+
+  // t per wall: panel for the selected graph edge
+  const T_STEP = 0.005;
+  function selPair() { return S.sel && S.sel.pair ? S.rg.pairs.find((p) => p.id === S.sel.pair) : null; }
+  function renderT() {
+    const box = el('gt-tpanel');
+    if (!S.rg) { box.textContent = 'click a graph edge to set t per wall'; return; }
+    const nOv = Object.keys(S.tOv).length;
+    const head = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:4px"><b>t per wall</b>` +
+      `<button id="gt-tpair-reset" class="clear-btn" style="margin:0;width:auto;padding:2px 6px"${selPair() ? '' : ' disabled'}>reset t</button>` +
+      `<button id="gt-tall-reset" class="clear-btn" style="margin:0;width:auto;padding:2px 6px"${nOv ? '' : ' disabled'}>reset all</button>` +
+      `<span style="color:#94a3b8">${nOv} overridden</span></div>`;
+    let body;
+    if (!S.sel) body = 'click a graph edge (the line between two nodes)';
+    else if (!S.sel.pair) body = `edge ${S.sel.u} - ${S.sel.v}: no shared wall in the source plan`;
+    else {
+      const p = selPair();
+      const rows = p.walls.map((w) => {
+        const line = S.rg.lines.find((l) => l.id === w.line);
+        const hdr = `${w.id} axis ${w.axis}  line ${w.line}${line && line.fixed ? ' (fixed: t has no effect)' : ''}`;
+        if (w.degenerate || w.t === null) return `<div style="margin-top:4px">${hdr}<br>no t (degenerate)  source ${w.coord.toFixed(4)}</div>`;
+        const lo = Math.min(0, w.t) - 0.25, hi = Math.max(1, w.t) + 0.25;
+        const cur = Object.prototype.hasOwnProperty.call(S.tOv, w.id) ? S.tOv[w.id] : w.t;
+        return `<div style="margin-top:4px">${hdr}<br>source t ${w.t.toFixed(3)}  now <span data-tval="${w.id}">${cur.toFixed(3)}</span>` +
+          `  at <span data-at="${w.id}"></span><br><input type="range" data-wall="${w.id}" min="${lo}" max="${hi}" step="${T_STEP}" value="${cur}" style="width:100%"></div>`;
+      }).join('');
+      body = `<div>pair ${p.id}: ${p.u} - ${p.v}</div>` + rows;
+    }
+    box.innerHTML = head + body;
+    el('gt-tpair-reset').onclick = () => { const p = selPair(); if (p) for (const w of p.walls) delete S.tOv[w.id]; refreshAfterT(); renderT(); };
+    el('gt-tall-reset').onclick = () => { S.tOv = {}; refreshAfterT(); renderT(); };
+    box.querySelectorAll('input[data-wall]').forEach((inp) => {
+      inp.oninput = () => {
+        S.tOv[inp.dataset.wall] = Number(inp.value);
+        box.querySelector(`[data-tval="${inp.dataset.wall}"]`).textContent = Number(inp.value).toFixed(3);
+        refreshAfterT(true);
+        el('gt-tall-reset').disabled = false;
+      };
+    });
+    updateAt();
+  }
+  function updateAt() {
+    const box = el('gt-tpanel');
+    if (!S.placed) return;
+    box.querySelectorAll('[data-at]').forEach((sp) => {
+      const seg = S.placed.segments.find((q) => q.wall === sp.dataset.at);
+      sp.textContent = seg ? seg.coordinate.toFixed(4) : '';
+    });
+  }
+  function refreshAfterT(keepPanel) {
+    replace(); draw(); readout();
+    if (keepPanel) updateAt();
+  }
+  function hitEdge(sx, sy) {
+    if (!S.rg) return null;
+    let best = null, bd = 6;
+    for (const e of S.edges) {
+      const u = S.pos[e.u], v = S.pos[e.v]; if (!u || !v) continue;
+      const [ax, ay] = W2S(...u), [bx, by] = W2S(...v);
+      const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1e-9;
+      const q = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / L2));
+      const d = Math.hypot(sx - (ax + q * dx), sy - (ay + q * dy));
+      if (d < bd) { bd = d; best = e; }
+    }
+    return best;
+  }
+
+  // readout
+  function readout() {
+    const box = el('gt-readout');
+    const h = S.hover;
+    if (!h && S.hoverRoom && S.sensors && S.sensors.rooms && S.sensors.rooms[S.hoverRoom]) {
+      const id = S.hoverRoom, r = S.sensors.rooms[id];
+      const lab = (S.rg.nodes.find((n) => n.id === id) || {}).label;
+      const rows = r.checks.map((c) => `${c.ok ? 'ok  ' : 'FAIL'} ${c.sensor} (${c.kind})  margin ${c.margin === null || c.margin === undefined ? 'n/a' : Number(c.margin).toFixed(2)}${c.ok ? '' : '  ' + c.text}`);
+      box.textContent = [`room ${id}${lab ? ' ' + lab : ''}: ${r.ok ? 'no check fails' : r.failing.length + ' check(s) fail'}`, ...rows].join('\n');
+      return;
+    }
+    if (!h || !S.rg) { box.textContent = 'hover a line or a room'; return; }
+    const out = [];
+    const allWalls = S.rg.pairs.flatMap((p) => p.walls.map((w) => ({ p, w })));
+    const hit = h.kind === 'line' ? null : allWalls.find((x) => x.w.id === h.id);
+    const line = S.rg.lines.find((l) => l.id === (h.kind === 'line' ? h.id : hit.w.line));
+    const placed = S.placed.lines.find((l) => l.id === line.id);
+    out.push(`line ${line.id} (${line.axis}) ${line.fixed ? 'FIXED' : 'free'}  source ${line.coordinate.toFixed(4)}  now ${placed.coordinate.toFixed(4)}`);
+    const fmt = ({ p, w }) => {
+      const seg = S.placed.segments.find((s) => s.wall === w.id);
+      return `${w.id} pair ${p.id} ${p.u}-${p.v}  t=${w.t === null ? 'n/a' : w.t.toFixed(3)}${w.degenerate ? '  DEGENERATE' : ''}  at ${seg.coordinate.toFixed(4)}${seg.violation ? '  ORDER' : ''}`;
+    };
+    for (const wid of line.walls) out.push(fmt(allWalls.find((x) => x.w.id === wid)));
+    if (!line.walls.length) out.push('no walls on this line');
+    if (hit) {
+      const others = hit.p.walls.filter((w) => w.id !== hit.w.id);
+      out.push(`wall ${hit.w.id}: pair ${hit.p.id} ${hit.p.u}-${hit.p.v}; ` + (others.length ? 'other walls of the pair: ' + others.map((w) => `${w.id} (${w.axis}, line ${w.line})`).join(', ') : 'no other walls in the pair'));
+    }
+    box.textContent = out.join('\n');
+  }
+
+  // interaction
+  const mouse = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function hitNode(sx, sy) {
+    if (!S.rg) return null;
+    for (const n of S.rg.nodes) { const [x, y] = W2S(...S.pos[n.id]); if (Math.hypot(x - sx, y - sy) <= 10) return n.id; }
+    return null;
+  }
+  function hitLine(sx, sy) {
+    if (!S.placed) return null;
+    let best = null, bd = 7;
+    const { x0, x1, y0, y1 } = S.view;
+    if (S.mode === 'line') {
+      for (const ln of S.placed.lines) {
+        const d = ln.axis === 'x' ? Math.abs(W2S(ln.coordinate, y0)[0] - sx) : Math.abs(W2S(x0, ln.coordinate)[1] - sy);
+        const [wx, wy] = S2W(sx, sy);
+        const inside = ln.axis === 'x' ? wy >= y0 && wy <= y1 : wx >= x0 && wx <= x1;
+        if (inside && d < bd) { bd = d; best = { kind: 'line', id: ln.id }; }
+      }
+    } else {
+      for (const s of S.placed.segments) {
+        const [wx, wy] = S2W(sx, sy);
+        const along = s.axis === 'x' ? wy : wx;
+        if (along < s.a0 || along > s.a1) continue;
+        const d = s.axis === 'x' ? Math.abs(W2S(s.coordinate, 0)[0] - sx) : Math.abs(W2S(0, s.coordinate)[1] - sy);
+        if (d < bd) { bd = d; best = { kind: 'seg', id: s.wall }; }
+      }
+    }
+    return best;
+  }
+  canvas.onmousedown = (e) => {
+    const [sx, sy] = mouse(e);
+    const id = hitNode(sx, sy);
+    S.downNode = !!id;
+    if (id) { S.drag = { id }; canvas.style.cursor = 'grabbing'; draw(); }
+  };
+  canvas.onclick = (e) => {
+    if (S.downNode) { S.downNode = false; return; }
+    const [sx, sy] = mouse(e);
+    if (hitNode(sx, sy)) return;
+    const ed = hitEdge(sx, sy);
+    if (!ed) return;
+    const p = S.rg.pairs.find((q) => (q.u === ed.u && q.v === ed.v) || (q.u === ed.v && q.v === ed.u));
+    S.sel = { u: ed.u, v: ed.v, pair: p ? p.id : null };
+    renderT(); draw();
+  };
+  canvas.onmousemove = (e) => {
+    const [sx, sy] = mouse(e);
+    if (S.drag) {
+      S.pos[S.drag.id] = S2W(sx, sy);
+      replace(); draw(); readout();
+      return;
+    }
+    const h = hitLine(sx, sy);
+    const [wx, wy] = S2W(sx, sy);
+    const room = S.cells ? S.cells.roomAt(wx, wy) : null;
+    const changed = JSON.stringify(h) !== JSON.stringify(S.hover) || room !== S.hoverRoom;
+    S.hover = h; S.hoverRoom = room;
+    canvas.style.cursor = hitNode(sx, sy) ? 'grab' : 'default';
+    if (changed) { draw(); readout(); }
+  };
+  const endDrag = () => {
+    if (S.drag) {
+      S.drag = null; canvas.style.cursor = 'default'; draw();
+      if (el('gt-auto').checked) generate();
+    }
+  };
+  canvas.onmouseup = endDrag;
+  canvas.onmouseleave = endDrag;
+  window.addEventListener('resize', () => { if (panel.style.display !== 'none') { fitView(); draw(); } });
+
+  // test hook: lets the e2e script read the live state without a debug route
+  window.__gridTest = { state: S, placeLines, computeCells, generate, runSensors };
+
+  refreshLibrary();
+  return {
+    onShow() {
+      refreshLibrary();
+      if (!S.boundary) adoptAppBoundary('from left panel', true);
+      fitView(); draw(); readout();
+    },
+    // left-panel library load while this tab is open: take the boundary and retrieve
+    onAppBoundaryLoaded() {
+      if (panel.style.display === 'none') return;
+      if (adoptAppBoundary('from left panel', true)) el('gt-retrieve').click();
+    },
+  };
+}

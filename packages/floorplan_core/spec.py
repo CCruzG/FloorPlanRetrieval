@@ -43,6 +43,7 @@ FIELDS = [
     ("nodes[].label",        "design", "must",   ("Swap",)),
     ("nodes[].pos",          "design", "guide",  ()),
     ("adjacencies[]",        "design", "should", ("SetConnection",)),
+    ("adjacencies[].walls",  "design", "guide",  ("SetSplit", "MoveNode")),
     ("demands[].min_edge",   "design", "should", ("label",)),
     ("demands[].min_area",   "design", "should", ("label",)),
     ("demands[].max_short",  "design", "should", ("label",)),
@@ -263,7 +264,8 @@ def build_options(core_placement=False, core_block=True, area_lift=True,
                   cpsat_workers=CPSAT_WORKERS, cpsat_time_s=CPSAT_TIME_S,
                   cpsat_det_time=None, source_grid=False, door_width_mm=900.0,
                   door_jamb_mm=100.0, door_min_wall_mm=1000.0, entrance_door_mm=900.0,
-                  window_min_mm=600.0, window_jamb_mm=300.0, window_fill=0.6):
+                  window_min_mm=600.0, window_jamb_mm=300.0, window_fill=0.6,
+                  realiser="grid"):
     """Generator and solver switches. Not part of the Spec: no move edits them.
 
     core_placement : False|True|"greedy"|"cpsat"|"cpsat_dim" (step 0)
@@ -279,6 +281,8 @@ def build_options(core_placement=False, core_block=True, area_lift=True,
                      to the source. "flex": the same with the slack-by-flex solve.
     door_*_mm      : door derivation (floorplan_core/doors.py): width, near-jamb offset
                      from the wall end, shortest wall that takes a door, entrance width
+    realiser       : "grid" (default, generate._realise) or "relative"
+                     (realise_relative.realise: procedural, from adjacencies[].walls)
     window_*       : window derivation (floorplan_core/windows.py): shortest run that
                      takes a window, clear distance to run ends and doors, share of
                      the free run that is glazed
@@ -301,6 +305,7 @@ def build_options(core_placement=False, core_block=True, area_lift=True,
         "window_min_mm": window_min_mm,
         "window_jamb_mm": window_jamb_mm,
         "window_fill": window_fill,
+        "realiser": realiser,
     }
 
 
@@ -318,6 +323,36 @@ def _dist_point_segment(p, a, b):
 def _dist_to_boundary(p, boundary):
     n = len(boundary)
     return min(_dist_point_segment(p, boundary[i], boundary[(i + 1) % n]) for i in range(n))
+
+
+def _wall_problems(e):
+    """Check adjacencies[].walls: [{axis "x"|"y", t finite number or None, line str,
+    coord optional finite number, fixed optional bool}]."""
+    tag = f"adjacencies {e.get('u')}-{e.get('v')}: walls"
+    walls = e.get("walls")
+    if not isinstance(walls, list):
+        return [f"{tag} not a list"]
+    out = []
+    for i, w in enumerate(walls):
+        if not isinstance(w, dict):
+            out.append(f"{tag}[{i}] not an object")
+            continue
+        if w.get("axis") not in ("x", "y"):
+            out.append(f"{tag}[{i}]: axis {w.get('axis')!r} not x or y")
+        t = w.get("t")
+        if t is not None and (isinstance(t, bool) or not isinstance(t, (int, float))
+                              or not math.isfinite(t)):
+            out.append(f"{tag}[{i}]: t {t!r} not a finite number or null")
+        if not isinstance(w.get("line"), str):
+            out.append(f"{tag}[{i}]: line {w.get('line')!r} not a string")
+        c = w.get("coord")
+        if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float))
+                              or not math.isfinite(c)):
+            out.append(f"{tag}[{i}]: coord {c!r} not a finite number")
+        f = w.get("fixed")
+        if f is not None and not isinstance(f, bool):
+            out.append(f"{tag}[{i}]: fixed {f!r} not a bool")
+    return out
 
 
 def spec_problems(spec):
@@ -371,6 +406,8 @@ def spec_problems(spec):
         if e.get("connection") not in (0, 1, 2):
             problems.append(f"adjacencies {e.get('u')}-{e.get('v')}: connection "
                             f"{e.get('connection')!r} not in 0, 1, 2")
+        if e.get("walls") is not None:
+            problems.extend(_wall_problems(e))
 
     for rid, idxs in (spec.get("boundary_demands") or {}).items():
         if str(rid) not in idset:

@@ -530,6 +530,12 @@ details.ss[open] > summary { margin-bottom:8px; }
       <button class="clear-btn" id="btn-generate-swap" style="width:100%;margin-top:4px" disabled>generate + swap selected</button>
       <button class="clear-btn" id="btn-generate-reset" style="width:100%;margin-top:4px;display:none">reset generate</button>
       <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="one rectangle per node: hallway arms become spaces open to the living area. Off: one rectangle per room."><input type="checkbox" id="chk-node-generate" checked> generate from node graph</label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="relative: procedural realiser (cells from the walls' split ratios; sizes are judged by the sensors, not solved). grid: the generator's own solve.">realiser
+        <select id="sel-realiser" style="font-size:10px">
+          <option value="relative" selected>relative</option>
+          <option value="grid">grid</option>
+        </select>
+      </label>
       <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="experiment: grid lines at the retrieved plan's walls, cells owned by its rooms, widths kept close to it. Tested with placement off."><input type="checkbox" id="chk-source-grid" checked> grid from source walls</label>
       <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer"><input type="checkbox" id="chk-area-lift" checked> min_area lift (step 3)</label>
       <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:4px;cursor:pointer"><input type="checkbox" id="chk-core-block" checked> core block (step 3 · min_edge on a room rectangle)</label>
@@ -638,6 +644,7 @@ details.ss[open] > summary { margin-bottom:8px; }
       <button class="view-tab active" id="tab-2d">Unit</button>
       <button class="view-tab" id="tab-fit">Fit</button>
       <button class="view-tab" id="tab-3d">3D View</button>
+      <button class="view-tab" id="tab-grid">grid test</button>
     </div>
 
     <div id="panel-2d" class="view-panel">
@@ -690,6 +697,40 @@ details.ss[open] > summary { margin-bottom:8px; }
             </div>
 
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="panel-gridtest" class="view-panel" style="display:none;flex-direction:column">
+      <div id="gt-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);background:var(--surface);font-size:11px">
+        <select id="gt-lib" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:11px;max-width:160px"></select>
+        <button class="clear-btn" id="gt-use-drawn" style="margin:0;width:auto;padding:4px 8px" title="draw the boundary in the Unit tab, then use it here">use boundary drawn in Unit tab</button>
+        <span id="gt-bdry-info" style="color:var(--muted)">no boundary</span>
+        <button class="clear-btn" id="gt-retrieve" style="margin:0;width:auto;padding:4px 8px" disabled>retrieve</button>
+        <select id="gt-rank" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:11px"></select>
+        <label><input type="checkbox" id="gt-expand" checked> expanded nodes</label>
+        <label><input type="radio" name="gt-mode" value="line" checked> per line</label>
+        <label><input type="radio" name="gt-mode" value="pair"> per pair</label>
+        <button class="clear-btn" id="gt-reset" style="margin:0;width:auto;padding:4px 8px">reset nodes</button>
+        <select id="gt-realiser" title="realiser: grid = the solver (default), relative = procedural, from the relative grid" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:11px"><option value="grid">grid</option><option value="relative">relative</option></select>
+        <button class="clear-btn" id="gt-generate" style="margin:0;width:auto;padding:4px 8px" disabled>generate</button>
+        <label><input type="checkbox" id="gt-auto"> auto on release</label>
+        <label><input type="checkbox" id="gt-showgen" checked> show generated</label>
+        <label><input type="checkbox" id="gt-showcells" checked> show cells</label>
+        <label><input type="checkbox" id="gt-showsrc"> show source rooms</label>
+        <span id="gt-status" style="color:var(--muted)"></span>
+      </div>
+      <div id="gt-warn" style="color:var(--red);font-size:11px;padding:0 10px;min-height:14px"></div>
+      <div style="flex:1;min-height:0;position:relative;background:var(--bg)"><canvas id="gt-canvas" style="position:absolute;inset:0"></canvas>
+        <div id="gt-left" style="position:absolute;left:10px;top:8px;width:330px;max-height:62%;display:flex;flex-direction:column;gap:6px;pointer-events:none">
+          <pre id="gt-sensors" style="margin:0;padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);white-space:pre-wrap">sensors: waiting for a grid</pre>
+          <div id="gt-tpanel" style="padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);overflow:auto;pointer-events:auto">click a graph edge to set t per wall</div>
+        </div>
+        <pre id="gt-readout" style="position:absolute;left:10px;bottom:8px;margin:0;padding:6px 8px;background:rgba(15,23,42,.85);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);pointer-events:none;max-width:60%">hover a line or a room</pre>
+        <pre id="gt-genpanel" style="display:none;position:absolute;right:10px;top:8px;margin:0;padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);pointer-events:none;max-width:42%;max-height:70%;overflow:auto"></pre>
+        <div style="position:absolute;right:10px;bottom:8px;font-size:10px;color:var(--muted);line-height:1.6;text-align:right">
+          grid line free / fixed / order violation: <span style="color:#38bdf8">&#9632;</span> <span style="color:#64748b">&#9632;</span> <span style="color:#ef4444">&#9632;</span><br>
+          edge wall / door / open: <span style="color:#94a3b8">&#9632;</span> <span style="color:#22c55e">&#9632;</span> <span style="color:#f59e0b">&#9632;</span> &middot; dotted grey: source position &middot; orange outline: generated room
         </div>
       </div>
     </div>

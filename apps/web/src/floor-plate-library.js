@@ -490,6 +490,7 @@ export function createFloorPlateLibrary({
         north_deg:northDeg(),
         main_entrance_m:getState().entrance?[getState().entrance.x*k,getState().entrance.y*k]:null,
         balcony:!!$('fpl-chk-balcony')?.checked,
+        options:{realiser:$('fpl-sel-realiser')?.value||'relative'},
       });
       if(res.status!=='ok'||!res.record)throw new Error(`${res.status||'no result'}: ${res.reason||''}`);
       const ids=Object.keys(res.record.slots);
@@ -651,9 +652,16 @@ export function createFloorPlateLibrary({
     const bal=doc.createElement('input');
     bal.id='fpl-chk-balcony';bal.type='checkbox';bal.checked=false;
     balLbl.appendChild(bal);balLbl.appendChild(doc.createTextNode('balconies'));
+    const rLbl=doc.createElement('label');
+    rLbl.style.cssText='display:flex;gap:4px;align-items:center;font-size:9px;color:var(--muted)';
+    rLbl.title='relative: procedural realiser. grid: the generator\'s own solve.';
+    const rSel=doc.createElement('select');
+    rSel.id='fpl-sel-realiser';rSel.style.cssText=INP;
+    ['relative','grid'].forEach((v)=>{const o=doc.createElement('option');o.value=v;o.textContent=v;rSel.appendChild(o);});
+    rLbl.appendChild(doc.createTextNode('realiser'));rLbl.appendChild(rSel);
     const genRow=doc.createElement('div');
-    genRow.style.cssText='display:flex;gap:8px;align-items:center';
-    genRow.appendChild(gen);genRow.appendChild(balLbl);
+    genRow.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+    genRow.appendChild(gen);genRow.appendChild(balLbl);genRow.appendChild(rLbl);
     const ex=doc.createElement('button');
     ex.id='fpl-btn-export';ex.className='clear-btn';ex.style.cssText='margin-top:0;display:none';
     ex.textContent='export composed plate';

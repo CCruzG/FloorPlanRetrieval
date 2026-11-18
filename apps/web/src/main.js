@@ -48,6 +48,7 @@ import { createRenderPipeline } from './render-pipeline.js';
 import { createViewer3D } from './viewer-3d.js';
 import { initPlanDrawingPanel, loadFixtureData } from './plan-drawing-panel.js';
 import { initDecomposePanel } from './decompose-panel.js';
+import { initGridTest } from './grid-test.js';
 import {
   analyse_boundary,
   check_typology_viability,
@@ -2690,6 +2691,7 @@ const {
   renderList,
   checkReady,
   sync3DSceneIfNeeded,
+  onBoundaryLoaded:()=>gridTest.onAppBoundaryLoaded(),
 });
 
 // Clearing the boundary invalidates any Stage-2 session edits (they were
@@ -2713,12 +2715,17 @@ function setViewTab(tab,opts={}){
   const altPanel=document.getElementById('alt-panel');
   const fitPaletteEl=document.getElementById('fit-palette');
 
+  const isGrid=tab==='grid';
+  const panelGrid=document.getElementById('panel-gridtest');
+  const tabGridEl=document.getElementById('tab-grid');
+  if(panelGrid)panelGrid.style.display=isGrid?'flex':'none';
+  if(tabGridEl)tabGridEl.classList.toggle('active',isGrid);
   const is3d=tab==='3d';
   const isFp=tab==='fp';
   const isFit=tab==='fit';
   fpLib?.setVisible(isFp);
 
-  panel2d.style.display=is3d?'none':'flex';
+  panel2d.style.display=(is3d||isGrid)?'none':'flex';
   panel3d.style.display=is3d?'flex':'none';
   if(tabFp)tabFp.classList.toggle('active',isFp);
   tab2d.classList.toggle('active',tab==='2d');
@@ -2726,7 +2733,7 @@ function setViewTab(tab,opts={}){
   if(tabFitEl)tabFitEl.classList.toggle('active',isFit);
 
   // Swap right-panel content between alternatives list and fit palette
-  if(altPanel)altPanel.style.display=isFit?'none':'flex';
+  if(altPanel)altPanel.style.display=(isFit||isGrid)?'none':'flex';
   if(fitPaletteEl)fitPaletteEl.style.display=isFit?'flex':'none';
 
   if(isFp){
@@ -2745,6 +2752,7 @@ function setViewTab(tab,opts={}){
     render();
   }
 
+  if(isGrid){gridTest.onShow();return;}
   const is2d=tab==='2d'||isFp||isFit;
 
   if(is2d){
@@ -2944,6 +2952,9 @@ function enterUnitSlot(slot){
   if(Number.isFinite(rq.bathrooms))setRangeControl('rng-bathrooms',rq.bathrooms);
   const bal=document.getElementById('chk-balcony');
   if(bal){bal.checked=!!rq.balcony;bal.dispatchEvent(new Event('change',{bubbles:true}));}
+  const rsel=document.getElementById('sel-realiser');   // the slot keeps its realiser through open, regenerate and back to plate
+  const rv=slot.options&&slot.options.realiser;
+  if(rsel&&(rv==='grid'||rv==='relative'))rsel.value=rv;
   const plans=(slot.candidates||[]).map((c)=>c.plan).filter(Boolean);
   if(!plans.length)return;
   renderAdaptedResults(plans);
@@ -2982,6 +2993,7 @@ async function captureUnitWork(){
       core_placement:(()=>{const v=document.getElementById('sel-core-placement')?.value||'off';return v==='off'?false:v;})(),
       expand_nodes:document.getElementById('chk-node-generate')?.checked!==false,
       source_grid:document.getElementById('chk-source-grid')?.checked===true,
+      realiser:document.getElementById('sel-realiser')?.value||'relative',
       connections:connectionPayload(),
       precedence:precedencePayload(),
     },
@@ -3392,6 +3404,7 @@ async function runGenerate(useSwap){
       core_placement:(()=>{const v=document.getElementById('sel-core-placement')?.value||'off';return v==='off'?false:v;})(),
       expand_nodes:document.getElementById('chk-node-generate')?.checked!==false,
       source_grid:document.getElementById('chk-source-grid')?.checked===true,
+      realiser:document.getElementById('sel-realiser')?.value||'relative',
       connections:connectionPayload(),
       precedence:precedencePayload(),
     },{timeoutMs:15000});
@@ -3557,6 +3570,7 @@ async function runProposeMoves(){
       core_placement:(()=>{const v=document.getElementById('sel-core-placement')?.value||'off';return v==='off'?false:v;})(),
       expand_nodes:document.getElementById('chk-node-generate')?.checked!==false,
       source_grid:document.getElementById('chk-source-grid')?.checked===true,
+      realiser:document.getElementById('sel-realiser')?.value||'relative',
       connections:connectionPayload(),
       precedence:precedencePayload(),
     },{timeoutMs:60000});
@@ -4020,6 +4034,7 @@ setupDrop('dz-pls','fi-pls','lbl-pls',(files,lbl)=>{
 
 initPlanDrawingPanel();
 initDecomposePanel();
+const gridTest=initGridTest({getAppState:()=>({boundary,closed,entrance,edgeTypes,req,params})});
 
 function tryFinalise(){
   return tryFinalizeIndex({
@@ -4551,6 +4566,7 @@ function wirePhase1UI(){
   on('chk-node-generate','change',()=>{if(generatedRooms)runGenerate(false);});
   on('chk-source-grid','change',()=>{if(generatedRooms)runGenerate(false);});
   on('sel-core-placement','change',()=>{if(generatedRooms)runGenerate(false);});
+  on('sel-realiser','change',()=>{if(generatedRooms)runGenerate(false);});
   on('btn-generate-reset','click',()=>resetGenerate());
   on('btn-propose-moves','click',()=>runProposeMoves());
   on('btn-moves-undo','click',()=>undoLastConnectionEdit());
@@ -4586,6 +4602,7 @@ function wirePhase1UI(){
   on('tab-2d','click',()=>setViewTab('2d'));
   on('tab-fit','click',()=>setViewTab('fit'));
   on('tab-3d','click',()=>setViewTab('3d'));
+  on('tab-grid','click',()=>setViewTab('grid'));
 
   // ── Fit palette controls ──────────────────────────────────────────────
   on('fit-show-graph','change',(e)=>{fitState.showGraph=e.target.checked;render();});

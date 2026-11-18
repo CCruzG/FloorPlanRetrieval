@@ -29,6 +29,7 @@ const API_ROUTES = [
   "/swap_nodes",
   "/topo_check",
   "/generate",
+  "/relative_grid",
   "/moves/propose",
   "/rplan",
   "/decompose",

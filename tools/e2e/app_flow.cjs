@@ -115,6 +115,7 @@ const passedOf = (g) => g.sensors && g.sensors.summary ? g.sensors.summary.passe
   try {
     await page.goto(APP);
     await page.waitForTimeout(1200);
+    await page.evaluate(() => { document.getElementById('sel-realiser').value = 'grid'; });   // 2026-11-18: this flow checks the grid realiser (the app default is relative)
     await page.setInputFiles('#fi-import-library', LIB);
     await page.waitForTimeout(500);
     const hit = await page.evaluate(() => {

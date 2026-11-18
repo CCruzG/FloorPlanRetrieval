@@ -21,6 +21,7 @@ export function createBoundaryEditor({
   renderList,
   checkReady,
   sync3DSceneIfNeeded,
+  onBoundaryLoaded,
 }) {
   function libLoad(){
     try{return JSON.parse(localStorage.getItem(LIB_KEY)||'[]');}catch{return [];}
@@ -207,6 +208,7 @@ export function createBoundaryEditor({
     doc.getElementById('result-count').textContent='';
     checkReady();
     render();
+    onBoundaryLoaded?.();
   }
 
   function deleteBoundary(idx){

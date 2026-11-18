@@ -807,6 +807,13 @@ def generate(spec, options=None):
     """
     validate_spec(spec)
     options = build_options() if options is None else options
+    realiser = options.get("realiser", "grid")
+    if realiser == "relative":
+        # second realiser (2026-11-17): procedural, from adjacencies[].walls
+        from packages.floorplan_core.realise_relative import realise
+        return realise(spec, options)
+    if realiser != "grid":
+        raise ValueError(f"options['realiser'] must be 'grid' or 'relative', got {realiser!r}")
     if spec.get("precedence"):
         return _generate_with_claims(spec, options)
     return _realise(spec, options, None)
