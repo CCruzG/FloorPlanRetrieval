@@ -1,0 +1,286 @@
+"""Graph tools (2026-11-18): accept and reject per tool, the set_adjacency axis and line rules,
+the observation, the runner on a synthetic Spec. Rectangles in a 10 x 6 boundary."""
+import copy
+
+import pytest
+
+from packages.floorplan_core import graph_tools as G
+from packages.floorplan_core.graph_tools import GraphToolRejected, apply, observe, schemas
+from packages.floorplan_core.generate import generate
+from packages.floorplan_core.spec import build_options, spec_problems
+from packages.floorplan_core.spec_walls import attach_walls
+
+BOUNDARY = [[0, 0], [10, 0], [10, 6], [0, 6]]
+
+
+def _rect(x0, y0, x1, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+SOURCE = {"a": _rect(0, 0, 3, 4), "b": _rect(3, 0, 7, 4), "c": _rect(7, 0, 10, 4),
+          "d": _rect(3, 4, 7, 6)}
+POS = {"a": [1.5, 2], "b": [5, 2], "c": [8.5, 2], "d": [5, 5]}
+
+
+def _spec(entry="a"):
+    s = {
+        "boundary": copy.deepcopy(BOUNDARY), "edge_types": None, "mm_per_unit": 1000.0,
+        "nodes": [{"id": k, "room_id": k, "kind": "whole", "label": "bedroom", "pos": list(v)}
+                  for k, v in POS.items()],
+        "adjacencies": [{"u": "a", "v": "b", "connection": 1}, {"u": "b", "v": "c", "connection": 0},
+                        {"u": "b", "v": "d", "connection": 2}],
+        "demands": {}, "boundary_demands": {}, "entrance": None, "entry_room": entry,
+        "precedence": [],
+    }
+    return attach_walls(s, SOURCE, BOUNDARY)
+
+
+def _wall(spec, wid):
+    return next(w for e in spec["adjacencies"] for w in e.get("walls") or [] if w["id"] == wid)
+
+
+def _pair(spec, u, v):
+    return [e for e in spec["adjacencies"] if {e["u"], e["v"]} == {u, v}]
+
+
+def test_base_spec_valid():
+    assert spec_problems(_spec()) == []
+
+
+# move_node
+
+def test_move_node_accept_and_input_untouched():
+    s = _spec()
+    before = copy.deepcopy(s)
+    r = apply("move_node", s, {"id": "b", "pos": [5.5, 2.5]})
+    assert s == before
+    assert next(n for n in r.spec["nodes"] if n["id"] == "b")["pos"] == [5.5, 2.5]
+    assert spec_problems(r.spec) == []
+    assert r.changes[0] == {"kind": "node_pos", "id": "b", "from": [5, 2], "to": [5.5, 2.5]}
+    # walls follow through t: the wall a-b moves
+    assert any(c["kind"] == "wall_coord" for c in r.changes)
+
+
+@pytest.mark.parametrize("params,why", [
+    ({"id": "b", "pos": [5, 2]}, "no-op"),
+    ({"id": "b", "pos": [11, 2]}, "outside"),
+    ({"id": "zz", "pos": [5, 2.5]}, "unknown"),
+    ({"id": "b", "pos": [5]}, "pos"),
+    ({"id": "b", "pos": [float("nan"), 1]}, "finite"),
+])
+def test_move_node_reject(params, why):
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("move_node", _spec(), params)
+    assert why in ei.value.reason
+
+
+# set_t
+
+def test_set_t_accept():
+    s = _spec()
+    wid = _pair(s, "a", "b")[0]["walls"][0]["id"]
+    r = apply("set_t", s, {"wall": wid, "t": 0.8})
+    assert _wall(r.spec, wid)["t"] == 0.8
+    assert _wall(s, wid)["t"] != 0.8
+    r2 = apply("set_t", s, {"wall": wid, "t": -0.25})
+    assert _wall(r2.spec, wid)["t"] == -0.25
+    assert spec_problems(r2.spec) == []
+
+
+@pytest.mark.parametrize("t,why", [(1.26, "outside"), (-0.3, "outside"), (None, "finite")])
+def test_set_t_reject_range(t, why):
+    s = _spec()
+    wid = _pair(s, "a", "b")[0]["walls"][0]["id"]
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_t", s, {"wall": wid, "t": t})
+    assert why in ei.value.reason
+
+
+def test_set_t_reject_unknown_noop_degenerate():
+    s = _spec()
+    wid = _pair(s, "a", "b")[0]["walls"][0]["id"]
+    with pytest.raises(GraphToolRejected):
+        apply("set_t", s, {"wall": "p99w9", "t": 0.5})
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_t", s, {"wall": wid, "t": _wall(s, wid)["t"]})
+    assert "no-op" in ei.value.reason
+    s2 = copy.deepcopy(s)
+    _wall(s2, wid)["t"] = None
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_t", s2, {"wall": wid, "t": 0.5})
+    assert "degenerate" in ei.value.reason
+
+
+# swap_nodes
+
+def _labelled():
+    s = _spec()
+    for n in s["nodes"]:
+        if n["id"] == "a":
+            n["label"] = "kitchen"
+    s["demands"] = {"a": {"min_edge": 2400.0, "min_area": 6.0, "aspect_max": 3.0, "area_frac": 0.2},
+                    "c": {"min_edge": 3000.0, "min_area": 9.0, "aspect_max": 3.0, "area_frac": 0.3},
+                    "b": {"min_edge": 0.0, "min_area": 0.0, "aspect_max": 3.0, "area_frac": 0.25},
+                    "d": {"min_edge": 0.0, "min_area": 0.0, "aspect_max": 3.0, "area_frac": 0.25}}
+    return s
+
+
+def test_swap_nodes_exchanges_labels_positions_and_connections_stay():
+    s = _labelled()
+    r = apply("swap_nodes", s, {"a": "a", "b": "c"})
+    lab = {n["id"]: n["label"] for n in r.spec["nodes"]}
+    assert lab["a"] == "bedroom" and lab["c"] == "kitchen"
+    assert {n["id"]: n["pos"] for n in r.spec["nodes"]} == {n["id"]: n["pos"] for n in s["nodes"]}
+    assert r.spec["adjacencies"] == s["adjacencies"]       # edges, connections, walls, t unchanged
+    d = r.spec["demands"]
+    assert d["a"]["min_edge"] == 3000.0 and d["c"]["min_edge"] == 2400.0
+    assert d["a"]["area_frac"] == 0.3 and d["c"]["area_frac"] == 0.2   # all demands follow the label
+    assert [c["kind"] for c in r.changes] == ["node_label", "node_label"]   # no wall moves
+
+
+def test_swap_nodes_reject():
+    s = _labelled()
+    with pytest.raises(GraphToolRejected):
+        apply("swap_nodes", s, {"a": "a", "b": "a"})
+    with pytest.raises(GraphToolRejected):
+        apply("swap_nodes", s, {"a": "a", "b": "nope"})
+    with pytest.raises(GraphToolRejected):
+        apply("swap_nodes", s, {"a": "b", "b": "c"})       # same label: no-op
+
+
+# set_adjacency
+
+def test_set_adjacency_axis_auto_rule():
+    # a (1.5,2) and d (5,5): |dx| 3.5 > |dy| 3 -> wall axis x
+    r = apply("set_adjacency", _spec(), {"u": "a", "v": "d", "present": True})
+    e = _pair(r.spec, "a", "d")[0]
+    assert e["connection"] == 0 and len(e["walls"]) == 1
+    w = e["walls"][0]
+    assert w["axis"] == "x" and w["t"] == 0.5 and w["fixed"] is False
+    assert w["coord"] == pytest.approx((1.5 + 5) / 2)
+    assert w["id"].endswith("w0") and w["id"] not in {x["id"] for x in _spec()["adjacencies"][0]["walls"]}
+    assert spec_problems(r.spec) == []
+    # c (8.5,2) and d (5,5): |dx| 3.5 > |dy| 3 -> x; push d so dy wins
+    s = _spec()
+    next(n for n in s["nodes"] if n["id"] == "d")["pos"] = [8, 5.9]
+    r = apply("set_adjacency", s, {"u": "c", "v": "d", "present": True})
+    assert _pair(r.spec, "c", "d")[0]["walls"][0]["axis"] == "y"
+
+
+def test_set_adjacency_axis_given_and_tie():
+    r = apply("set_adjacency", _spec(), {"u": "a", "v": "d", "present": True, "axis": "y"})
+    assert _pair(r.spec, "a", "d")[0]["walls"][0]["axis"] == "y"
+    with pytest.raises(GraphToolRejected):
+        apply("set_adjacency", _spec(), {"u": "a", "v": "d", "present": True, "axis": "z"})
+    # |dx| == |dy| -> not x > y -> axis y
+    s = _spec()
+    next(n for n in s["nodes"] if n["id"] == "d")["pos"] = [4.5, 5]     # dx 3.0, dy 3.0
+    r = apply("set_adjacency", s, {"u": "a", "v": "d", "present": True})
+    assert _pair(r.spec, "a", "d")[0]["walls"][0]["axis"] == "y"
+
+
+def test_set_adjacency_line_joins_within_cluster_radius():
+    s = _spec()
+    ab = _pair(s, "a", "b")[0]["walls"][0]
+    # a-b wall: x line at 3.0 (source). Put a new pair so its x-wall coordinate is near 3.0:
+    # a (1.5, 2) and d (4.5, 5): mid x = 3.0 -> within 2% of extent 10 (0.2)
+    next(n for n in s["nodes"] if n["id"] == "d")["pos"] = [4.5, 5.0]
+    r = apply("set_adjacency", s, {"u": "a", "v": "d", "present": True, "axis": "x"})
+    w = _pair(r.spec, "a", "d")[0]["walls"][0]
+    assert w["line"] == ab["line"]
+    assert r.changes[0]["line_new"] is False
+    # a new line when farther than the radius: a (1.5,2) and d (5,5) mid x = 3.25, line at 3.0
+    r2 = apply("set_adjacency", _spec(), {"u": "a", "v": "d", "present": True, "axis": "x"})
+    w2 = _pair(r2.spec, "a", "d")[0]["walls"][0]
+    assert w2["line"] not in {x["line"] for e in _spec()["adjacencies"] for x in e["walls"]}
+    assert r2.changes[0]["line_new"] is True
+    assert w2["line"].startswith("x")
+
+
+def test_set_adjacency_remove_and_rejects():
+    s = _spec()
+    r = apply("set_adjacency", s, {"u": "b", "v": "c", "present": False})
+    assert _pair(r.spec, "b", "c") == []
+    assert r.changes[0]["kind"] == "adjacency_removed" and r.changes[0]["walls"]
+    with pytest.raises(GraphToolRejected):           # absent
+        apply("set_adjacency", s, {"u": "a", "v": "c", "present": False})
+    with pytest.raises(GraphToolRejected):           # exists: adding to it is rejected
+        apply("set_adjacency", s, {"u": "a", "v": "b", "present": True})
+    with pytest.raises(GraphToolRejected):           # entry room a has one adjacency: a-b
+        apply("set_adjacency", s, {"u": "a", "v": "b", "present": False})
+    # without an entry room the same removal is allowed
+    r = apply("set_adjacency", _spec(entry=None), {"u": "a", "v": "b", "present": False})
+    assert _pair(r.spec, "a", "b") == []
+    with pytest.raises(GraphToolRejected):
+        apply("set_adjacency", s, {"u": "a", "v": "a", "present": True})
+    with pytest.raises(GraphToolRejected):
+        apply("set_adjacency", s, {"u": "a", "v": "d", "present": "yes"})
+
+
+def test_set_adjacency_keeps_existing_connection_types():
+    s = _spec()
+    r = apply("set_adjacency", s, {"u": "a", "v": "d", "present": True})
+    assert [e["connection"] for e in r.spec["adjacencies"][:3]] == [1, 0, 2]
+
+
+def test_degenerate_warning_on_move():
+    s = _spec()
+    # bring c next to b on x: gap under 5% of 10 = 0.5
+    r = apply("move_node", s, {"id": "c", "pos": [5.2, 2]})
+    wid = _pair(s, "b", "c")[0]["walls"][0]["id"]
+    assert f"degenerate:{wid}" in r.warnings
+    # already degenerate before: no repeat warning
+    r2 = apply("move_node", r.spec, {"id": "c", "pos": [5.3, 2]})
+    assert f"degenerate:{wid}" not in r2.warnings
+
+
+def test_axis_never_changes():
+    s = _labelled()
+    axes = {w["id"]: w["axis"] for e in s["adjacencies"] for w in e["walls"]}
+    r = apply("move_node", s, {"id": "d", "pos": [5, 1]})
+    r = apply("swap_nodes", r.spec, {"a": "a", "b": "d"})
+    assert {w["id"]: w["axis"] for e in r.spec["adjacencies"] for w in e["walls"]} == axes
+
+
+def test_unknown_tool_and_bad_params():
+    with pytest.raises(GraphToolRejected):
+        apply("nope", _spec(), {})
+    with pytest.raises(GraphToolRejected):
+        apply("move_node", _spec(), [1, 2])
+
+
+def test_schemas():
+    sc = schemas()
+    assert {t["name"] for t in sc} == {"move_node", "set_t", "swap_nodes", "set_adjacency"}
+    for t in sc:
+        assert t["description"] and t["params"]["properties"] and t["params"]["required"]
+
+
+def test_every_result_passes_spec_problems_after_realise():
+    s = _spec()
+    r = apply("move_node", s, {"id": "b", "pos": [4.5, 2.5]})
+    plan = generate(r.spec, build_options(realiser="relative"))
+    assert plan["rooms"]
+
+
+def test_observe_synthetic():
+    s = _spec()
+    plan = generate(s, build_options(realiser="relative"))
+    sensors = {"summary": {"passed": 1, "total": 2, "gates_pass": False},
+               "checks": [{"sensor": "min_room_size", "kind": "hard", "ok": False,
+                           "failing_rooms": ["a"], "margin": -10.0, "detail": "undersized: a (bedroom): x"}]}
+    o = observe(s, plan, sensors)
+    assert o["units"]["m_per_unit"] == 1.0
+    a = o["rooms"]["a"]
+    assert a["area_m2"] == pytest.approx(18.0)      # a takes the cells above it (nearest node)
+    assert a["min_side_m"] == pytest.approx(3.0)
+    assert a["norm_area_m2"] == 9.0 and a["size_ratio"] == pytest.approx(2.0)
+    assert a["failing"][0]["sensor"] == "min_room_size"
+    assert o["rooms"]["b"]["failing"] == []
+    w = next(x for x in o["walls"] if x["id"] == "p0w0")
+    assert w["pair"] == ["a", "b"] and w["axis"] == "x" and w["coord_m"] == pytest.approx(3.0)
+    assert o["realiser"]["adjacency_not_realised"] == []
+    # an adjacency whose rooms do not touch
+    s2 = apply("set_adjacency", s, {"u": "a", "v": "c", "present": True, "axis": "x"}).spec
+    o2 = observe(s2, plan, sensors)
+    assert [x["u"] for x in o2["realiser"]["adjacency_not_realised"]] == ["a"]

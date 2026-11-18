@@ -712,20 +712,38 @@ details.ss[open] > summary { margin-bottom:8px; }
         <label><input type="radio" name="gt-mode" value="line" checked> per line</label>
         <label><input type="radio" name="gt-mode" value="pair"> per pair</label>
         <button class="clear-btn" id="gt-reset" style="margin:0;width:auto;padding:4px 8px">reset nodes</button>
-        <select id="gt-realiser" title="realiser: grid = the solver (default), relative = procedural, from the relative grid" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:11px"><option value="grid">grid</option><option value="relative">relative</option></select>
+        <button class="clear-btn" id="gt-fit" style="margin:0;width:auto;padding:4px 8px" title="reset zoom and pan (wheel zooms, middle button pans)">fit view</button>
+        <select id="gt-realiser" title="realiser: relative = procedural, from the relative grid (default, as the thin chain); grid = the solver" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:11px"><option value="relative" selected>relative</option><option value="grid">grid</option></select>
         <button class="clear-btn" id="gt-generate" style="margin:0;width:auto;padding:4px 8px" disabled>generate</button>
         <label><input type="checkbox" id="gt-auto"> auto on release</label>
         <label><input type="checkbox" id="gt-showgen" checked> show generated</label>
         <label><input type="checkbox" id="gt-showcells" checked> show cells</label>
         <label><input type="checkbox" id="gt-showsrc"> show source rooms</label>
+        <label><input type="checkbox" id="gt-showrun" checked> show run</label>
         <span id="gt-status" style="color:var(--muted)"></span>
       </div>
       <div id="gt-warn" style="color:var(--red);font-size:11px;padding:0 10px;min-height:14px"></div>
       <div style="flex:1;min-height:0;position:relative;background:var(--bg)"><canvas id="gt-canvas" style="position:absolute;inset:0"></canvas>
-        <div id="gt-left" style="position:absolute;left:10px;top:8px;width:330px;max-height:62%;display:flex;flex-direction:column;gap:6px;pointer-events:none">
+        <div id="gt-left" style="position:absolute;left:10px;top:8px;width:330px;max-height:86%;display:flex;flex-direction:column;gap:6px;pointer-events:none">
           <pre id="gt-sensors" style="margin:0;padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);white-space:pre-wrap">sensors: waiting for a grid</pre>
           <div id="gt-tpanel" style="padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);overflow:auto;pointer-events:auto">click a graph edge to set t per wall</div>
+          <div id="gt-tools" style="flex:none;padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);pointer-events:auto">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>tools</b> <label title="drags, t sliders, swaps and adjacencies are recorded as steps; run replays only recorded steps"><input type="checkbox" id="gt-rec" checked> record steps</label> <span id="gt-tsel" style="color:#94a3b8"></span></div>
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:4px">
+              <button class="clear-btn" id="gt-t-swap" style="margin:0;width:auto;padding:2px 6px" title="swap the positions of the two selected nodes">swap</button>
+              <select id="gt-t-axis" title="wall axis of an added adjacency (x = vertical wall)" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:10px"><option value="">axis auto</option><option value="x">axis x</option><option value="y">axis y</option></select>
+              <button class="clear-btn" id="gt-t-adj-add" style="margin:0;width:auto;padding:2px 6px" title="add an adjacency between the two selected nodes">add adjacency</button>
+              <button class="clear-btn" id="gt-t-adj-rm" style="margin:0;width:auto;padding:2px 6px" title="remove the adjacency between the two selected nodes">remove adjacency</button>
+            </div>
+            <div style="display:flex;gap:4px;margin-top:4px">
+              <button class="clear-btn" id="gt-t-undo" style="margin:0;width:auto;padding:2px 6px">undo last</button>
+              <button class="clear-btn" id="gt-t-clear" style="margin:0;width:auto;padding:2px 6px">clear</button>
+              <button class="clear-btn" id="gt-t-run" style="margin:0;width:auto;padding:2px 6px" title="POST /graph_tools/run with the step list">run</button>
+            </div>
+            <pre id="gt-steps" style="margin:4px 0 0;font-size:10px;line-height:1.4;white-space:pre-wrap;max-height:130px;overflow:auto">no steps</pre>
+          </div>
         </div>
+        <div id="gt-obs" style="display:none;position:absolute;right:10px;bottom:52px;padding:6px 8px;background:rgba(15,23,42,.9);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);max-width:52%;max-height:40%;overflow:auto"></div>
         <pre id="gt-readout" style="position:absolute;left:10px;bottom:8px;margin:0;padding:6px 8px;background:rgba(15,23,42,.85);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);pointer-events:none;max-width:60%">hover a line or a room</pre>
         <pre id="gt-genpanel" style="display:none;position:absolute;right:10px;top:8px;margin:0;padding:6px 8px;background:rgba(15,23,42,.88);border:1px solid var(--border2);border-radius:4px;font-size:10px;line-height:1.5;color:var(--text);pointer-events:none;max-width:42%;max-height:70%;overflow:auto"></pre>
         <div style="position:absolute;right:10px;bottom:8px;font-size:10px;color:var(--muted);line-height:1.6;text-align:right">

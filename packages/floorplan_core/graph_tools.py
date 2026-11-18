@@ -1,0 +1,647 @@
+"""
+graph_tools.py — tools an agent uses at the graph placement stage of the thin chain (2026-11-18).
+Pure, no Flask.
+
+The chain: Spec with walls -> relative realiser -> automatic cell assignment (unchanged) ->
+doors, windows -> sensors. The tools edit the Spec only. The realiser and the cell assignment
+rule are not touched.
+
+    apply(tool, spec, params) -> Result(spec, changes, warnings)
+        Edits a deep copy. Raises GraphToolRejected(reason) for a no-op or an invalid edit.
+        Every accepted result passes spec.spec_problems.
+    observe(spec, plan, sensors) -> dict          metres and m2 (see "units" in the result)
+    build_spec(base_inputs) -> dict               the Spec of the relative chain, as
+                                                  server._generate_plan builds it
+    run_steps(base_inputs, steps) -> {spec, plan, sensors, observation, log, ...}
+    schemas() -> [tool schema]                    for an LLM agent
+
+Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
+    move_node     {id, pos}              set nodes[].pos. Inside the boundary. Walls follow by t.
+    set_t         {wall, t}              t of one wall by wall id. t in [-0.25, 1.25].
+    swap_nodes    {a, b}                 the two nodes exchange labels and demands;
+                                         positions and connections stay per node.
+    set_adjacency {u, v, present, axis?} add or remove an adjacency (and its walls).
+
+Wall rules (relative_grid constants): a wall is degenerate when the node gap on its axis is
+under DEGENERATE_FRAC (5%) of the boundary extent on that axis. A new wall joins an existing
+line on its axis when its coordinate is within CLUSTER_FRAC (2%) of the line's coordinate.
+The axis of a wall is never changed by an edit. After each edit a wall whose gap has fallen
+under the threshold (and was not under it before) gives the warning `degenerate:<wall id>`.
+"""
+import copy
+import math
+import re
+from dataclasses import dataclass, field
+
+from shapely.geometry import Point as SPoint, Polygon as SPoly
+
+from packages.floorplan_core.relative_grid import DEGENERATE_FRAC, TOL_FRAC
+from packages.floorplan_core.spec import spec_problems
+
+CLUSTER_FRAC = TOL_FRAC * 0.5      # 2% of extent: the relative grid's line cluster radius
+T_MIN, T_MAX = -0.25, 1.25         # the tab slider's outer range
+ADJ_EPS = 1e-7                     # shared boundary length that counts as touching
+
+
+class GraphToolRejected(Exception):
+    """A no-op or invalid edit. `reason` says why."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass
+class Result:
+    spec: dict
+    changes: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────
+
+def _ai(axis):
+    return 0 if axis == "x" else 1
+
+
+def _extent(spec):
+    b = spec["boundary"]
+    return {"x": (min(p[0] for p in b), max(p[0] for p in b)),
+            "y": (min(p[1] for p in b), max(p[1] for p in b))}
+
+
+def _node(spec, nid):
+    for n in spec.get("nodes") or []:
+        if str(n["id"]) == str(nid):
+            return n
+    raise GraphToolRejected(f"unknown node id {nid!r}")
+
+
+def _pos_map(spec):
+    return {str(n["id"]): n["pos"] for n in spec.get("nodes") or [] if n.get("pos")}
+
+
+def _num(x, name):
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise GraphToolRejected(f"{name} must be a finite number, got {x!r}")
+    return float(x)
+
+
+def _gap(spec, e, w, pos=None):
+    pos = pos or _pos_map(spec)
+    pu, pv = pos.get(str(e["u"])), pos.get(str(e["v"]))
+    if pu is None or pv is None:
+        return None
+    a = _ai(w["axis"])
+    return abs(pv[a] - pu[a])
+
+
+def _is_gap_degenerate(spec, e, w, ext, pos=None):
+    g = _gap(spec, e, w, pos)
+    lo, hi = ext[w["axis"]]
+    return g is not None and g < DEGENERATE_FRAC * max(hi - lo, 1e-9)
+
+
+def wall_coordinate(spec, e, w, pos=None):
+    """Where the wall sits now: pos_u + t (pos_v - pos_u) on its axis; the source `coord`
+    (else None) for a wall with t null."""
+    if w.get("t") is None:
+        return w.get("coord")
+    pos = pos or _pos_map(spec)
+    pu, pv = pos.get(str(e["u"])), pos.get(str(e["v"]))
+    if pu is None or pv is None:
+        return w.get("coord")
+    a = _ai(w["axis"])
+    return pu[a] + float(w["t"]) * (pv[a] - pu[a])
+
+
+def _all_walls(spec):
+    return [(e, w) for e in spec.get("adjacencies") or [] for w in e.get("walls") or []]
+
+
+def _find_wall(spec, wid):
+    for e, w in _all_walls(spec):
+        if w.get("id") == wid:
+            return e, w
+    raise GraphToolRejected(f"unknown wall id {wid!r}")
+
+
+def line_positions(spec):
+    """{(axis, line id): coordinate now}, by the relative realiser's rule
+    (realise_relative.line_coordinates) for walls that carry `coord`; walls without
+    `coord` use the mean of their current coordinates. Lines merged into a boundary line are
+    listed at their source coordinate."""
+    pos = _pos_map(spec)
+    groups = {}
+    for e, w in _all_walls(spec):
+        groups.setdefault((w["axis"], w["line"]), []).append((e, w))
+    out = {}
+    for key, ws in groups.items():
+        if all(w.get("coord") is not None for _e, w in ws):
+            src = sum(float(w["coord"]) for _e, w in ws) / len(ws)
+            movers = [(float(w["coord"]), wall_coordinate(spec, e, w, pos))
+                      for e, w in ws if w.get("t") is not None]
+            fixed = any(w.get("fixed") is True for _e, w in ws) or not movers
+            out[key] = src if fixed else src + sum(v - c0 for c0, v in movers) / len(movers)
+        else:
+            cs = [wall_coordinate(spec, e, w, pos) for e, w in ws if w.get("t") is not None]
+            cs = [c for c in cs if c is not None]
+            if cs:
+                out[key] = sum(cs) / len(cs)
+    return out
+
+
+def _degenerate_set(spec):
+    ext = _extent(spec)
+    pos = _pos_map(spec)
+    return {w["id"] for e, w in _all_walls(spec)
+            if w.get("id") and w.get("t") is not None and _is_gap_degenerate(spec, e, w, ext, pos)}
+
+
+def _wall_coords(spec):
+    pos = _pos_map(spec)
+    return {w["id"]: wall_coordinate(spec, e, w, pos) for e, w in _all_walls(spec) if w.get("id")}
+
+
+def _finish(before, after, changes, new_walls=()):
+    """Checks the result, adds wall coordinate changes and degenerate warnings."""
+    problems = spec_problems(after)
+    if problems:
+        raise GraphToolRejected("invalid spec: " + "; ".join(problems[:3]))
+    c0, c1 = _wall_coords(before), _wall_coords(after)
+    moved = [{"kind": "wall_coord", "wall": k, "from": c0[k], "to": c1[k]}
+             for k in sorted(c1) if k in c0 and c0[k] is not None and c1[k] is not None
+             and abs(c1[k] - c0[k]) > 1e-12]
+    before_deg = _degenerate_set(before) - set(new_walls)
+    warnings = [f"degenerate:{wid}" for wid in sorted(_degenerate_set(after) - before_deg)]
+    return Result(after, changes + moved, warnings)
+
+
+# ── tools ───────────────────────────────────────────────────────────────────
+
+def _move_node(spec, p):
+    nid = p.get("id")
+    pos = p.get("pos")
+    if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+        raise GraphToolRejected("pos must be [x, y]")
+    x, y = _num(pos[0], "pos[0]"), _num(pos[1], "pos[1]")
+    out = copy.deepcopy(spec)
+    n = _node(out, nid)
+    old = list(n["pos"])
+    if abs(old[0] - x) < 1e-12 and abs(old[1] - y) < 1e-12:
+        raise GraphToolRejected("no-op: node is already at pos")
+    poly = SPoly(out["boundary"])
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if not poly.covers(SPoint(x, y)):
+        raise GraphToolRejected(f"pos [{x:.6g}, {y:.6g}] is outside the boundary")
+    n["pos"] = [x, y]
+    return _finish(spec, out, [{"kind": "node_pos", "id": n["id"], "from": old, "to": [x, y]}])
+
+
+def _set_t(spec, p):
+    wid = p.get("wall")
+    t = _num(p.get("t"), "t")
+    if not (T_MIN <= t <= T_MAX):
+        raise GraphToolRejected(f"t {t:.6g} outside [{T_MIN}, {T_MAX}]")
+    out = copy.deepcopy(spec)
+    _e, w = _find_wall(out, wid)
+    if w.get("t") is None:
+        raise GraphToolRejected(f"wall {wid} is degenerate (t is null)")
+    if abs(float(w["t"]) - t) < 1e-12:
+        raise GraphToolRejected("no-op: wall already has this t")
+    old = float(w["t"])
+    w["t"] = t
+    return _finish(spec, out, [{"kind": "wall_t", "wall": wid, "from": old, "to": t}])
+
+
+def _swap_nodes(spec, p):
+    """Swap the rooms (labels) of two nodes (revised 2026-11-18). Each node keeps its id,
+    position, kind, room_id, adjacencies (connections, walls, t), boundary demands, entry
+    role. The label and its demands (all fields, area_frac included) are exchanged, as
+    decided 2026-11-04 (ARCHITECTURE.md "Swap"). A node of an open-plan group (kind not "whole")
+    stays in its group (the sensors group by id prefix); a warning names it."""
+    a, b = p.get("a"), p.get("b")
+    out = copy.deepcopy(spec)
+    na, nb = _node(out, a), _node(out, b)
+    if na["id"] == nb["id"]:
+        raise GraphToolRejected("a and b are the same node")
+    la, lb = na.get("label"), nb.get("label")
+    if la == lb:
+        raise GraphToolRejected("no-op: both nodes have the same label")
+    na["label"], nb["label"] = lb, la
+    dem = out.get("demands") or {}
+    ka = str(na["id"]) if str(na["id"]) in dem else na["id"]
+    kb = str(nb["id"]) if str(nb["id"]) in dem else nb["id"]
+    if ka in dem and kb in dem:          # decision 2026-11-04: all demands follow the function
+        dem[ka], dem[kb] = dem[kb], dem[ka]
+    res = _finish(spec, out, [
+        {"kind": "node_label", "id": na["id"], "from": la, "to": lb},
+        {"kind": "node_label", "id": nb["id"], "from": lb, "to": la}])
+    for n in (na, nb):
+        if (n.get("kind") or "whole") != "whole":
+            res.warnings.append(f"group_member:{n['id']} (stays in open-plan group {n.get('room_id')})")
+    return res
+
+
+def _pair_index(spec):
+    hi = -1
+    for _e, w in _all_walls(spec):
+        m = re.match(r"^p(\d+)w\d+$", str(w.get("id") or ""))
+        if m:
+            hi = max(hi, int(m.group(1)))
+    return hi + 1
+
+
+def _new_line_id(spec, axis):
+    hi = -1
+    for _e, w in _all_walls(spec):
+        m = re.match(rf"^{axis}(\d+)$", str(w.get("line") or ""))
+        if w["axis"] == axis and m:
+            hi = max(hi, int(m.group(1)))
+    return f"{axis}{hi + 1}"
+
+
+def _set_adjacency(spec, p):
+    present = p.get("present")
+    if not isinstance(present, bool):
+        raise GraphToolRejected("present must be true or false")
+    axis = p.get("axis")
+    if axis is not None and axis not in ("x", "y"):
+        raise GraphToolRejected(f"axis must be 'x' or 'y', got {axis!r}")
+    out = copy.deepcopy(spec)
+    nu, nv = _node(out, p.get("u")), _node(out, p.get("v"))
+    u, v = nu["id"], nv["id"]
+    if str(u) == str(v):
+        raise GraphToolRejected("u and v are the same node")
+    pair = frozenset((str(u), str(v)))
+    existing = [e for e in out.get("adjacencies") or []
+                if frozenset((str(e["u"]), str(e["v"]))) == pair]
+    if present:
+        if existing:
+            raise GraphToolRejected(f"adjacency {u}-{v} exists; adding to it is not allowed")
+        ext = _extent(out)
+        a_axis = axis
+        if a_axis is None:
+            dx = abs(nv["pos"][0] - nu["pos"][0])
+            dy = abs(nv["pos"][1] - nu["pos"][1])
+            a_axis = "x" if dx > dy else "y"
+        ai = _ai(a_axis)
+        coord = nu["pos"][ai] + 0.5 * (nv["pos"][ai] - nu["pos"][ai])
+        lo, hi = ext[a_axis]
+        radius = CLUSTER_FRAC * max(hi - lo, 1e-9)
+        cands = sorted((abs(c - coord), line) for (ax, line), c in line_positions(out).items()
+                       if ax == a_axis and abs(c - coord) <= radius)
+        line = cands[0][1] if cands else _new_line_id(out, a_axis)
+        wid = f"p{_pair_index(out)}w0"
+        wall = {"id": wid, "axis": a_axis, "t": 0.5, "line": line,
+                "coord": float(coord), "fixed": False}
+        out.setdefault("adjacencies", []).append(
+            {"u": u, "v": v, "connection": 0, "walls": [wall]})
+        ch = [{"kind": "adjacency_added", "u": u, "v": v, "wall": wid, "axis": a_axis,
+               "line": line, "line_new": not cands, "coord": float(coord)}]
+        return _finish(spec, out, ch, new_walls=[wid])
+    if not existing:
+        raise GraphToolRejected(f"no adjacency {u}-{v} to remove")
+    entry = out.get("entry_room")
+    if entry is not None:
+        left = [e for e in out["adjacencies"] if e not in existing
+                and str(entry) in (str(e["u"]), str(e["v"]))]
+        if str(entry) in (str(u), str(v)) and not left:
+            raise GraphToolRejected(f"entry room {entry} would have no adjacency")
+    removed = [w.get("id") for e in existing for w in e.get("walls") or []]
+    out["adjacencies"] = [e for e in out["adjacencies"] if e not in existing]
+    return _finish(spec, out, [{"kind": "adjacency_removed", "u": u, "v": v, "walls": removed}])
+
+
+TOOLS = {
+    "move_node": {
+        "fn": _move_node,
+        "description": ("Move one node to a new position inside the boundary (Spec units). "
+                        "Walls follow through their t: a wall between the node and a neighbour "
+                        "sits at pos_u + t (pos_v - pos_u) on its axis. The cell assignment "
+                        "follows from the new line coordinates and node position."),
+        "params": {"id": {"type": "string", "required": True, "description": "node id"},
+                   "pos": {"type": "array[number]", "required": True,
+                           "description": "[x, y] in Spec units"}}},
+    "set_t": {
+        "fn": _set_t,
+        "description": ("Set the split ratio t of one wall by wall id. The wall moves to "
+                        "pos_u + t (pos_v - pos_u). Degenerate walls (t null) cannot be set. "
+                        "t in [-0.25, 1.25]."),
+        "params": {"wall": {"type": "string", "required": True, "description": "wall id, e.g. p0w1"},
+                   "t": {"type": "number", "required": True, "description": "ratio, -0.25 to 1.25"}}},
+    "swap_nodes": {
+        "fn": _swap_nodes,
+        "description": ("Swap the rooms of two nodes: their labels and demands "
+                        "(minimum sizes, aspect, area share) are exchanged. Each node keeps its id, position, "
+                        "adjacencies, connections, walls (t, line) and boundary contacts, so the "
+                        "geometry is unchanged and only the room types move."),
+        "params": {"a": {"type": "string", "required": True, "description": "node id"},
+                   "b": {"type": "string", "required": True, "description": "node id"}}},
+    "set_adjacency": {
+        "fn": _set_adjacency,
+        "description": ("Add or remove an adjacency between two nodes. Adding gives connection "
+                        "'wall' and one wall at t 0.5, on the axis given or on the axis where the "
+                        "two nodes are further apart (axis 'x' = a vertical wall). Removing "
+                        "drops the adjacency and its walls. Existing adjacencies cannot be added "
+                        "to; the entry room keeps at least one adjacency."),
+        "params": {"u": {"type": "string", "required": True, "description": "node id"},
+                   "v": {"type": "string", "required": True, "description": "node id"},
+                   "present": {"type": "boolean", "required": True,
+                               "description": "true adds, false removes"},
+                   "axis": {"type": "string", "required": False, "enum": ["x", "y"],
+                            "description": "wall axis for an added adjacency (default: auto)"}}},
+}
+
+
+def apply(tool, spec, params):
+    """Apply one tool to a deep copy of `spec`. -> Result(spec, changes, warnings).
+    Raises GraphToolRejected for an unknown tool, a no-op or an invalid edit."""
+    if tool not in TOOLS:
+        raise GraphToolRejected(f"unknown tool {tool!r}")
+    if not isinstance(params, dict):
+        raise GraphToolRejected("params must be an object")
+    return TOOLS[tool]["fn"](spec, params)
+
+
+def schemas():
+    """Tool schemas for an LLM agent: [{name, description, params}], params as a JSON-schema
+    object {type, properties, required}."""
+    out = []
+    for name, t in TOOLS.items():
+        props = {k: {kk: vv for kk, vv in v.items() if kk != "required"}
+                 for k, v in t["params"].items()}
+        out.append({"name": name, "description": t["description"],
+                    "params": {"type": "object", "properties": props,
+                               "required": [k for k, v in t["params"].items() if v.get("required")]}})
+    return out
+
+
+# ── observation ─────────────────────────────────────────────────────────────
+
+def _mm_per_unit(spec):
+    mm = spec.get("mm_per_unit")
+    if not mm or mm <= 0:
+        from packages.floorplan_core.generate import SCALE
+        mm = SCALE
+    return float(mm)
+
+
+def _poly_area(poly):
+    n = len(poly)
+    return abs(sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1]
+                   for i in range(n))) / 2.0
+
+
+def _bbox_min_side(poly):
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    return min(max(xs) - min(xs), max(ys) - min(ys))
+
+
+def _room_text(detail, rid):
+    """The part of a sensor detail that names the room (`r_2 (kitchen)`), else the detail."""
+    if not detail:
+        return ""
+    parts = re.split(r"; | · ", detail)
+    hit = [s for s in parts if f"{rid} (" in s]
+    return "; ".join(hit) if hit else detail[:240]
+
+
+def observe(spec, plan, sensors):
+    """What an agent reads after a step. Metres and m2; `_m` / `_m2` suffixes. Fields without
+    a suffix (pos, coord) are in Spec units (the units the tools take); units.m_per_unit
+    converts."""
+    from packages.floorplan_core.spec import MINIMUM_SIZES as NORMS
+    mm = _mm_per_unit(spec)
+    m_per = mm / 1000.0
+    ext = _extent(spec)
+    pos = _pos_map(spec)
+    polys = {str(r["id"]): r["polygon"] for r in plan.get("rooms") or []
+             if r.get("polygon") and len(r["polygon"]) >= 3}
+    checks = (sensors or {}).get("checks") or []
+    fails = {}
+    for c in checks:
+        if c.get("ok"):
+            continue
+        for rid in c.get("failing_rooms") or []:
+            fails.setdefault(str(rid), []).append(
+                {"sensor": c["sensor"], "margin": c.get("margin"),
+                 "text": _room_text(c.get("detail"), rid)})
+    groups = {}
+    for nid in polys:
+        if "/" in nid:
+            groups.setdefault(nid.split("/", 1)[0], []).append(nid)
+    demands = spec.get("demands") or {}
+    rooms = {}
+    for n in spec.get("nodes") or []:
+        nid = str(n["id"])
+        label = n.get("label")
+        d = demands.get(n["id"], demands.get(nid, {})) or {}
+        norm = (NORMS.get(label) or {}).get("area")
+        norm_m2 = None if norm is None else norm / 1e6
+        poly = polys.get(nid)
+        area = None if poly is None else _poly_area(poly) * m_per ** 2
+        group_area = None
+        if poly is not None and "/" in nid and nid.endswith("/primary"):
+            from shapely.ops import unary_union
+            g = unary_union([SPoly(polys[m]) for m in groups[nid.split("/", 1)[0]]]).buffer(0)
+            group_area = g.area * m_per ** 2
+        basis = group_area if group_area is not None else area
+        min_area_m2 = None if d.get("min_area") is None else d["min_area"] / 1e6
+        min_edge_m = None if d.get("min_edge") is None else d["min_edge"] / 1e3
+        if group_area is not None and label in NORMS:
+            # the sensor judges the open-plan group on the label's full minimum, not the node's share
+            min_area_m2 = NORMS[label]["area"] / 1e6
+            min_edge_m = NORMS[label]["min_edge"] / 1e3
+        rooms[nid] = {
+            "label": label,
+            "kind": n.get("kind"),
+            "pos": list(pos.get(nid) or []),
+            "pos_m": [round(v * m_per, 4) for v in pos.get(nid) or []],
+            "realised": poly is not None,
+            "area_m2": None if area is None else round(area, 4),
+            "group_area_m2": None if group_area is None else round(group_area, 4),
+            "min_side_m": None if poly is None else round(_bbox_min_side(poly) * m_per, 4),
+            "bbox_m": None if poly is None else [
+                round((max(q[0] for q in poly) - min(q[0] for q in poly)) * m_per, 4),
+                round((max(q[1] for q in poly) - min(q[1] for q in poly)) * m_per, 4)],
+            "min_area_m2": None if min_area_m2 is None else round(min_area_m2, 4),
+            "min_edge_m": None if min_edge_m is None else round(min_edge_m, 4),
+            "norm_area_m2": norm_m2,
+            "size_ratio": (None if (basis is None or not norm_m2) else round(basis / norm_m2, 4)),
+            "failing": fails.get(nid, []),
+        }
+    walls = []
+    gaps = {}
+    for e, w in _all_walls(spec):
+        g = _gap(spec, e, w, pos)
+        cur = wall_coordinate(spec, e, w, pos)
+        walls.append({
+            "id": w.get("id"), "pair": [e["u"], e["v"]], "axis": w["axis"], "t": w.get("t"),
+            "line": w["line"], "coord": cur,
+            "coord_m": None if cur is None else round(cur * m_per, 4),
+            "source_coord": w.get("coord"), "fixed": w.get("fixed"),
+            "degenerate": w.get("t") is None,
+            "gap_m": None if g is None else round(g * m_per, 4),
+            "near_degenerate": bool(w.get("t") is not None and
+                                    _is_gap_degenerate(spec, e, w, ext, pos)),
+        })
+    rep = plan.get("report") or {}
+    recon = rep.get("edge_reconciliation") or {}
+    by_id = {k: SPoly(v) for k, v in polys.items()}
+    not_real = []
+    for e in spec.get("adjacencies") or []:
+        u, v = str(e["u"]), str(e["v"])
+        if u not in by_id or v not in by_id:
+            not_real.append({"u": e["u"], "v": e["v"], "reason": "room not realised"})
+        elif by_id[u].boundary.intersection(by_id[v].boundary).length <= ADJ_EPS:
+            not_real.append({"u": e["u"], "v": e["v"], "reason": "rooms do not touch"})
+    summary = (sensors or {}).get("summary") or {}
+    return {
+        "units": {"m_per_unit": m_per, "mm_per_unit": mm,
+                  "tool_params": "Spec units; multiply by m_per_unit for metres",
+                  "extent_m": {a: [round(ext[a][0] * m_per, 4), round(ext[a][1] * m_per, 4)]
+                               for a in ("x", "y")}},
+        "rooms": rooms,
+        "walls": walls,
+        "sensors": {"passed": summary.get("passed"), "total": summary.get("total"),
+                    "gates_pass": summary.get("gates_pass"),
+                    "failing": [{"sensor": c["sensor"], "kind": c.get("kind"),
+                                 "failing_rooms": c.get("failing_rooms") or [],
+                                 "margin": c.get("margin"), "detail": c.get("detail")}
+                                for c in checks if not c.get("ok")]},
+        "realiser": {"dropped": list(rep.get("dropped") or []),
+                     "split_regions": list(rep.get("split_regions") or []),
+                     "dropped_connections": rep.get("dropped_connections", recon.get("dropped_connections", [])),
+                     "unmet": rep.get("unmet", []),
+                     "adjacency_not_realised": not_real},
+    }
+
+
+# ── the Spec of the thin chain, and the runner ──────────────────────────────
+
+def _expand(fp, expand_nodes):
+    if expand_nodes and not fp.get("node_graph_expanded"):
+        from packages.floorplan_core.node_graph import build_node_graph, expand_plan
+        return expand_plan(fp, build_node_graph(fp)), True
+    return fp, False
+
+
+def build_spec(base_inputs):
+    """The Spec of the relative chain, as server._generate_plan builds it for realiser "relative":
+    expand to nodes (default true), topology layer, describe, fit, walls attached
+    (prepare_relative: t_override, moved node_pos), then swap and connections.
+    base_inputs: the /generate body (fp, boundary, entrance_point, typed_edges, requirements,
+    mm_per_unit, expand_nodes, node_pos, t_override, swap, connections, precedence).
+    -> {spec, options, boundary, resolved_types, requirements, fp, warnings}."""
+    from packages.floorplan_core.generate import SCALE, reassign
+    from packages.floorplan_core.moves import SetConnectionMove, _TYPE_TO_CONNECTION
+    from packages.floorplan_core.spec import build_options, describe, fit
+    from packages.floorplan_core.spec_walls import prepare_relative
+    from packages.floorplan_core.topo_signature import (
+        default_edge_types, map_rooms_to_target, topological_fitness)
+    fp = base_inputs["fp"]
+    boundary = base_inputs["boundary"]
+    entrance_point = base_inputs["entrance_point"]
+    typed_edges = base_inputs.get("typed_edges")
+    requirements = base_inputs.get("requirements")
+    expand = base_inputs.get("expand_nodes")
+    expand = True if expand is None else bool(expand)
+    fp, expanded_now = _expand(fp, expand)
+    moved_pos = None if expanded_now else base_inputs.get("node_pos")
+    mm_per_unit = base_inputs.get("mm_per_unit") or float(SCALE)
+    resolved_types = default_edge_types(boundary, entrance_point)
+    for e in typed_edges or []:
+        i = e.get("edge_index")
+        if i is not None and 0 <= i < len(boundary) and e.get("type"):
+            resolved_types[i] = e["type"]
+    topo = topological_fitness(fp, target_boundary=boundary, target_edge_types=resolved_types,
+                               entrance_point=entrance_point, requirements=requirements)
+    drawn_entrance = ([entrance_point[0], entrance_point[1], entrance_point[0], entrance_point[1]]
+                      if entrance_point else fp.get("entrance"))
+    spec = fit(describe(fp), boundary, edge_types=resolved_types, entrance=drawn_entrance,
+               mm_per_unit=mm_per_unit, node_pos=topo.get("node_pos", {}), topo=topo)
+    source_rooms = map_rooms_to_target(fp, boundary, entrance_point, topo.get("mirror", False))
+    spec = prepare_relative(spec, source_rooms, boundary, base_inputs.get("t_override"), moved_pos)
+    options = build_options(core_placement=False, core_block=base_inputs.get("core_block", True),
+                            area_lift=base_inputs.get("area_lift", True),
+                            source_rooms=source_rooms,
+                            source_grid=base_inputs.get("source_grid") or False,
+                            realiser="relative")
+    swap = base_inputs.get("swap")
+    if swap and len(swap) == 2:
+        if fp.get("node_graph_expanded"):
+            from packages.floorplan_core.node_graph import anchor_node
+            swap = [anchor_node(fp, s) for s in swap]
+        spec = reassign(spec, swap[0], swap[1])
+    applied = []
+    for edit in base_inputs.get("connections") or []:
+        etype = edit.get("type")
+        if etype not in _TYPE_TO_CONNECTION:
+            raise ValueError(f"invalid connection type {etype!r} (must be wall|door|open)")
+        me = {"move": "SetConnection", "u": edit.get("u"), "v": edit.get("v"), "type": etype}
+        spec = SetConnectionMove().apply(spec, me)
+        applied.append(me)
+    warnings = []
+    if base_inputs.get("precedence"):
+        warnings.append("precedence ignored by relative realiser")
+    return {"spec": spec, "options": options, "boundary": boundary,
+            "resolved_types": resolved_types, "requirements": requirements, "fp": fp,
+            "connections_applied": applied, "warnings": warnings}
+
+
+def realise_and_score(spec, options, boundary, resolved_types, requirements):
+    """generate (relative realiser), room_edges on the generated geometry, sensors
+    (layer geometry): the tail of server._generate_plan. -> (plan, room_edges, sensors)."""
+    from packages.floorplan_core.generate import generate
+    from packages.floorplan_core.topo_sensors import run_sensors
+    from packages.floorplan_core.topo_signature import exact_room_edges
+    plan = generate(spec, options)
+    room_edges = exact_room_edges(plan, boundary, resolved_types)
+    sensors = run_sensors(plan, room_edges, requirements=requirements,
+                          target_boundary=boundary, spec=spec, layer="geometry")
+    return plan, room_edges, sensors
+
+
+def _summary(sensors):
+    s = sensors["summary"]
+    return {"passed": s["passed"], "total": s["total"], "gates_pass": s["gates_pass"],
+            "failing": [{"sensor": c["sensor"], "failing_rooms": c.get("failing_rooms") or []}
+                        for c in sensors["checks"] if not c["ok"]]}
+
+
+def run_steps(base_inputs, steps):
+    """Build the Spec, apply `steps` ([{tool, params}]) in order, realise after each.
+    A rejected step stops the run and is logged with its reason. The returned state is the
+    last accepted one.
+    -> {spec, plan, sensors, room_edges, observation, log, initial, stopped_at, options,
+        resolved_types, warnings, connections_applied}"""
+    base = build_spec(base_inputs)
+    spec, options = base["spec"], base["options"]
+    ctx = (base["boundary"], base["resolved_types"], base["requirements"])
+    plan, room_edges, sensors = realise_and_score(spec, options, *ctx)
+    initial = _summary(sensors)
+    log, stopped = [], None
+    for i, step in enumerate(steps or []):
+        tool = (step or {}).get("tool") if isinstance(step, dict) else None
+        params = (step or {}).get("params") if isinstance(step, dict) else None
+        params = {} if params is None else params
+        try:
+            res = apply(tool, spec, params)
+        except GraphToolRejected as exc:
+            log.append({"step": i, "tool": tool, "params": params, "rejected": exc.reason,
+                        "changes": [], "warnings": []})
+            stopped = i
+            break
+        spec = res.spec
+        plan, room_edges, sensors = realise_and_score(spec, options, *ctx)
+        log.append({"step": i, "tool": tool, "params": params, "rejected": None,
+                    "changes": res.changes, "warnings": res.warnings,
+                    "sensors": _summary(sensors)})
+    return {"spec": spec, "plan": plan, "sensors": sensors, "room_edges": room_edges,
+            "observation": observe(spec, plan, sensors), "log": log, "initial": initial,
+            "stopped_at": stopped, "options": options,
+            "resolved_types": base["resolved_types"], "warnings": base["warnings"],
+            "connections_applied": base["connections_applied"]}

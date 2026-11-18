@@ -1439,6 +1439,80 @@ def generate_route():
     })
 
 
+# ── /graph_tools (2026-11-18): edit the Spec at the graph placement stage ─────
+
+@app.route("/graph_tools/schema", methods=["GET"])
+def graph_tools_schema_route():
+    """Tool schemas for an LLM agent: {tools: [{name, description, params}]}."""
+    from packages.floorplan_core import graph_tools
+    return jsonify({"tools": graph_tools.schemas()})
+
+
+@app.route("/graph_tools/run", methods=["POST"])
+def graph_tools_run_route():
+    """
+    Body: the /generate body plus `steps`: [{tool, params}]. The relative realiser is used
+    (realiser "grid" is refused). Builds the Spec as _generate_plan does, applies the steps in
+    order (packages.floorplan_core.graph_tools), realises after each. A rejected step stops the
+    run; it is in `log` with its reason (HTTP 200).
+    Response: the /generate shape (status, rooms, edges, node_pos, doors, windows, frame,
+    room_edges, spec_nodes, feasible, report, sensors) plus observation, log, initial, stopped_at.
+    """
+    try:
+        body = request.get_json(force=True, silent=True) or {}
+    except Exception:
+        return jsonify({"error": "invalid JSON body"}), 400
+    parsed, err = _parse_generate_body(body)
+    if err:
+        return err
+    (fp, boundary, entrance_point, typed_edges, requirements, swap,
+     mm_per_unit, area_lift, core_block, _core_placement, connections, precedence, node_pos,
+     realiser, t_override) = parsed
+    if realiser == "grid":
+        return jsonify({"error": "graph tools run on the relative realiser"}), 400
+    steps = body.get("steps") or []
+    if not isinstance(steps, list):
+        return jsonify({"error": "steps must be a list of {tool, params}"}), 400
+    from packages.floorplan_core import graph_tools
+    try:
+        out = graph_tools.run_steps({
+            "fp": fp, "boundary": boundary, "entrance_point": entrance_point,
+            "typed_edges": typed_edges, "requirements": requirements, "swap": swap,
+            "mm_per_unit": mm_per_unit, "area_lift": area_lift, "core_block": core_block,
+            "connections": connections, "precedence": precedence, "node_pos": node_pos,
+            "t_override": t_override, "expand_nodes": body.get("expand_nodes"),
+        }, steps)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("graph_tools/run failed")
+        return jsonify({"error": str(exc)}), 500
+    plan, spec = out["plan"], out["spec"]
+    report = plan["report"]
+    report["connections_applied"] = out["connections_applied"]
+    report["realiser"] = "relative"
+    if out["warnings"]:
+        report["warnings"] = out["warnings"]
+    return jsonify({
+        "status": "ok",
+        "rooms": plan["rooms"],
+        "edges": plan.get("edges", []),
+        "node_pos": plan.get("node_pos", {}),
+        "doors": plan.get("doors", []),
+        "windows": plan.get("windows", []),
+        "frame": plan.get("frame"),
+        "room_edges": out["room_edges"],
+        "spec_nodes": spec["nodes"],
+        "feasible": plan["feasible"],
+        "report": report,
+        "sensors": out["sensors"],
+        "observation": out["observation"],
+        "log": out["log"],
+        "initial": out["initial"],
+        "stopped_at": out["stopped_at"],
+    })
+
+
 # ── /relative_grid endpoint (test view, 2026-11-17) ───────────────────────────
 
 @app.route("/relative_grid", methods=["POST"])

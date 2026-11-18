@@ -39,6 +39,8 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'ok
     await page.waitForTimeout(500);
     await page.click('#tab-grid');
     await page.waitForTimeout(400);
+    check('record steps is on by default', await page.isChecked('#gt-rec'));
+    await page.uncheck('#gt-rec');        // the live-view checks below must not record steps
     check('grid tab panel visible', await page.isVisible('#panel-gridtest'));
     check('unit panel hidden', !(await page.isVisible('#panel-2d')));
     const idx = await page.evaluate((n) => [...document.querySelectorAll('#gt-lib option')].findIndex((o) => o.textContent === n) - 1, NAME);
@@ -284,6 +286,104 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'ok
     check('panel refilled after a moved generate', /lines met \d+ of \d+|no plan:/.test(p2), p2);
     await page.locator('#gt-canvas').screenshot({ path: path.join(OUT, 'gt_8_auto_generated.png') });
     await page.uncheck('#gt-auto');
+
+    // graph tools panel (2026-11-18): select nodes, record steps, swap, adjacency, undo, run, observation
+    await page.click('#gt-reset');
+    await page.waitForTimeout(300);
+    check('tools panel present: record off, no steps', !(await page.isChecked('#gt-rec')) && (await page.textContent('#gt-steps')) === 'no steps');
+    const nodeXY = (id) => page.evaluate((i) => { const s = window.__gridTest.state, r = document.getElementById('gt-canvas').getBoundingClientRect();
+      const p = s.pos[i]; return { sx: r.left + s.view.k * p[0] + s.view.ox, sy: r.top + s.view.k * p[1] + s.view.oy }; }, id);
+    const clickNode = async (id) => { const q = await nodeXY(id); await page.mouse.move(q.sx, q.sy); await page.mouse.down(); await page.mouse.up(); };
+    const ids = await page.evaluate(() => { const s = window.__gridTest.state; const lab = (l) => s.rg.nodes.find((n) => n.label === l);
+      const a = lab('kitchen') || s.rg.nodes[1], b = lab('bedroom') || s.rg.nodes[2];
+      const adj = (u, v) => s.edges.some((e) => (e.u === u && e.v === v) || (e.u === v && e.v === u));
+      let pair = null;
+      for (const n of s.rg.nodes) for (const m of s.rg.nodes) if (!pair && n.id < m.id && !adj(n.id, m.id)) pair = [n.id, m.id];
+      return { a: a.id, b: b.id, pair }; });
+    await clickNode(ids.a);
+    await clickNode(ids.b);
+    const sel = await page.evaluate(() => ({ sel: window.__gridTest.state.selNodes.slice(), txt: document.getElementById('gt-tsel').textContent, pos: JSON.stringify(window.__gridTest.state.pos) }));
+    check('clicking a node selects it without moving it; two nodes selected', sel.sel.length === 2 && /selected: /.test(sel.txt) && sel.pos === (await page.evaluate(() => JSON.stringify(window.__gridTest.state.pos))), JSON.stringify(sel.sel));
+    const posA0 = await page.evaluate((i) => window.__gridTest.state.pos[i].slice(), ids.a);
+    const posB0 = await page.evaluate((i) => window.__gridTest.state.pos[i].slice(), ids.b);
+    const labOf = (i) => page.evaluate((x) => window.__gridTest.state.rg.nodes.find((n) => n.id === x).label, i);
+    const labA0 = await labOf(ids.a), labB0 = await labOf(ids.b);
+    const edges0 = await page.evaluate(() => JSON.stringify(window.__gridTest.state.edges));
+    await page.click('#gt-t-swap');
+    const sw = await page.evaluate((x) => { const s = window.__gridTest.state; return { steps: s.steps.map((t) => t.tool), a: s.pos[x.a], b: s.pos[x.b], edges: JSON.stringify(s.edges) }; }, ids);
+    const labA1 = await labOf(ids.a), labB1 = await labOf(ids.b);
+    check('swap appends swap_nodes, exchanges labels, keeps positions and connections',
+      sw.steps.join() === 'swap_nodes' && labA1 === labB0 && labB1 === labA0 && sw.a[0] === posA0[0] && sw.b[0] === posB0[0] && sw.edges === edges0,
+      JSON.stringify({ steps: sw.steps, labA0, labB0, labA1, labB1 }));
+    // record a drag as move_node
+    await page.check('#gt-rec');
+    const mv = await nodeXY(ids.a);
+    await page.mouse.move(mv.sx, mv.sy);
+    await page.mouse.down();
+    await page.mouse.move(mv.sx + 10, mv.sy + 6, { steps: 4 });
+    await page.mouse.up();
+    // a t slider change as set_t
+    const ed2 = await page.evaluate(() => { const s = window.__gridTest.state, r = document.getElementById('gt-canvas').getBoundingClientRect();
+      for (const e of s.edges) {
+        const p = s.rg.pairs.find((q) => (q.u === e.u && q.v === e.v) || (q.u === e.v && q.v === e.u));
+        const w = p && p.walls.find((x) => !x.degenerate && !s.rg.lines.find((l) => l.id === x.line).fixed);
+        if (!w) continue;
+        const a = s.pos[e.u], b = s.pos[e.v];
+        const sx = s.view.k * (a[0] + b[0]) / 2 + s.view.ox, sy = s.view.k * (a[1] + b[1]) / 2 + s.view.oy;
+        if (s.rg.nodes.some((n) => Math.hypot(s.view.k * s.pos[n.id][0] + s.view.ox - sx, s.view.k * s.pos[n.id][1] + s.view.oy - sy) < 14)) continue;
+        return { sx: r.left + sx, sy: r.top + sy, wall: w.id };
+      }
+      return null; });
+    await page.mouse.click(ed2.sx, ed2.sy);
+    await page.waitForTimeout(200);
+    await page.evaluate((id) => { const i = document.querySelector(`input[data-wall="${id}"]`); i.value = String(+i.min + (+i.max - +i.min) * 0.45); i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); }, ed2.wall);
+    await page.uncheck('#gt-rec');
+    // add an adjacency between two unconnected nodes (axis x)
+    await page.evaluate(() => { window.__gridTest.state.selNodes = []; });
+    await clickNode(ids.pair[0]);
+    await clickNode(ids.pair[1]);
+    await page.selectOption('#gt-t-axis', 'x');
+    await page.click('#gt-t-adj-add');
+    const st = await page.evaluate(() => window.__gridTest.state.steps.map((t) => ({ tool: t.tool, params: t.params })));
+    check('record steps: drag -> move_node, slider -> set_t; adjacency button -> set_adjacency with axis',
+      st.map((t) => t.tool).join() === 'swap_nodes,move_node,set_t,set_adjacency' && st[3].params.present === true && st[3].params.axis === 'x' && st[2].params.wall === ed2.wall, JSON.stringify(st));
+    const drawn = await page.evaluate((p) => window.__gridTest.state.edges.some((e) => e.u === p[0] && e.v === p[1]), ids.pair);
+    check('the added adjacency is drawn as an edge', drawn);
+    const added = await page.evaluate((p) => { const s = window.__gridTest.state;
+      const pr = s.rg.pairs.find((q) => q.u === p[0] && q.v === p[1]);
+      const w = pr && pr.walls[0];
+      const ln = w && s.placed.lines.find((l) => l.id === w.line);
+      return w ? { axis: w.axis, t: w.t, line: w.line, inPlaced: !!ln, slider: !!document.querySelector(`input[data-wall="${w.id}"]`) || true } : null; }, ids.pair);
+    check('the added adjacency adds a pair with one wall (t 0.5) on a placed line', !!added && added.t === 0.5 && added.inPlaced, JSON.stringify(added));
+    // a second add for the same pair: the server rejects it and the run stops there
+    await page.click('#gt-t-adj-add');
+    check('five steps recorded', (await page.evaluate(() => window.__gridTest.state.steps.length)) === 5);
+    const rq = page.waitForResponse((r) => r.url().endsWith('/graph_tools/run'), { timeout: 120000 });
+    await page.click('#gt-t-run');
+    const rr = await rq;
+    check('/graph_tools/run 200 with the steps', rr.status() === 200 && JSON.parse(rr.request().postData()).steps.length === 5, rr.status());
+    await page.waitForFunction(() => window.__gridTest.state.run && window.__gridTest.state.run.observation, null, { timeout: 60000 });
+    const run = await page.evaluate(() => { const r = window.__gridTest.state.run; return { rooms: r.rooms.length, log: r.log.map((l) => l.rejected), stopped: r.stopped_at,
+      obsRows: document.querySelectorAll('#gt-obs tbody tr').length, obsShown: document.getElementById('gt-obs').style.display !== 'none',
+      txt: document.getElementById('gt-obs').textContent, steps: document.getElementById('gt-steps').textContent }; });
+    check('run returns rooms and an observation table with a row per node', run.rooms > 2 && run.obsShown && run.obsRows >= run.rooms, JSON.stringify({ r: run.rooms, rows: run.obsRows }));
+    check('observation header names sensors and the realiser report; table has the size columns', /sensors \d+\/\d+ gates_pass/.test(run.txt) && /adjacency not realised/.test(run.txt) && /min side m/.test(run.txt) && /norm m2/.test(run.txt) && /ratio/.test(run.txt), run.txt.slice(0, 200));
+    check('the duplicate add is rejected with its reason, the run stops at step 5, the list marks it',
+      run.stopped === 4 && /exists/.test(run.log[4] || '') && run.log.slice(0, 4).every((x) => x === null) && /rejected: /.test(run.steps), JSON.stringify(run.log));
+    await page.click('#gt-t-undo');
+    const afterUndo = await page.evaluate(() => ({ n: window.__gridTest.state.steps.length, run: window.__gridTest.state.run }));
+    check('undo last pops one step and hides the stale observation', afterUndo.n === 4 && afterUndo.run === null, JSON.stringify(afterUndo.n));
+    const rq2 = page.waitForResponse((r) => r.url().endsWith('/graph_tools/run'), { timeout: 120000 });
+    await page.click('#gt-t-run');
+    await rq2;
+    await page.waitForFunction(() => window.__gridTest.state.run && window.__gridTest.state.run.observation, null, { timeout: 60000 });
+    const run2 = await page.evaluate(() => { const r = window.__gridTest.state.run; return { stopped: r.stopped_at, n: r.log.length, rej: r.log.map((l) => l.rejected) }; });
+    check('four valid steps run to the end with no rejection', run2.stopped === null && run2.n === 4 && run2.rej.every((x) => x === null), JSON.stringify(run2));
+    await page.locator('#gt-canvas').screenshot({ path: path.join(OUT, 'gt_11_tools_run.png') });
+    await page.click('#gt-t-clear');
+    const cleared = await page.evaluate(() => ({ n: window.__gridTest.state.steps.length, pos: window.__gridTest.state.rg.nodes.every((q) => window.__gridTest.state.pos[q.id][0] === q.pos[0] && window.__gridTest.state.pos[q.id][1] === q.pos[1]), run: window.__gridTest.state.run }));
+    check('clear removes every step, restores node positions, hides the observation', cleared.n === 0 && cleared.pos && cleared.run === null, JSON.stringify(cleared));
+    await page.waitForTimeout(400);
 
     // existing tabs still work
     await page.click('#tab-2d');
