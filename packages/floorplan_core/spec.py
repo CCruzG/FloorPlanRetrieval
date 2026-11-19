@@ -28,8 +28,7 @@ import math
 from shapely.geometry import LineString, Point, Polygon
 
 from packages.floorplan_core.topo_signature import _label
-import packages.floorplan_core.rectangular_arrange  # noqa: F401  (puts schema/ on sys.path)
-from schema import MINIMUM_SIZES  # noqa: E402  (path set by rectangular_arrange)
+from packages.floorplan_core.room_norms import MINIMUM_SIZES
 
 # ── field table ──────────────────────────────────────────────────────────────
 # (name, kind, strength, moves that may edit it). Mirrors ARCHITECTURE.md.

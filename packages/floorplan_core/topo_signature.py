@@ -25,18 +25,11 @@ Public API:
 """
 
 import math
-import sys
-from pathlib import Path
 
 from shapely.geometry import Polygon as SPoly, Point as SPoint
 from shapely.ops import nearest_points
 
-_FP_DIR = Path(
-    "/Users/camilo/Documents/Work_FBI/Artefacts/project-44/code/fitting-prototype"
-)
-if str(_FP_DIR) not in sys.path:
-    sys.path.insert(0, str(_FP_DIR))
-from schema import ROOM_TYPE_MAP, SCALE  # noqa: E402
+from packages.floorplan_core.room_norms import ROOM_TYPE_MAP, SCALE
 
 # Room categories, aligned to rectangular_arrange's daylight/access tiers so
 # retrieval and the placed-arrangement sensors judge by one rule set.

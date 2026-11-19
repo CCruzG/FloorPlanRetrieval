@@ -244,4 +244,6 @@ Old plate generator (`packages/floor_plate_design/generator.py`: `generate_initi
 
 ## Frozen-ish schemas
 
+Room minimums (`MINIMUM_SIZES`), `SCALE` and `ROOM_TYPE_MAP` live in `packages/floorplan_core/room_norms.py` since 2026-11-19; they are no longer read from fitting-prototype.
+
 Plan dict v2.1.0 (field reference: `../rplan-data-extraction/SCHEMA.md`; converter and provenance: `../rplan-data-extraction/README.md`). Index `rplan_index_v5.npz` (80,788 plans after three duplicate files were removed on 2026-11-17 — `2503 (1)`, `38544 (1)`, `51755 (1)`; unfiltered copy `data/index/rplan_index_v5.with-duplicates.npz`, duplicates moved to `Artefacts/project-44/data/RPlan-dataset-json-duplicates/`; `ent_descs` 5-dim float32, `shape_descs` 48-dim complex64, rotation-coupled "Option B" phase-aligned to entrance). `floor_plate_design` has its own frozen `types.py` dataclasses (Unit, Core, Typology, …).

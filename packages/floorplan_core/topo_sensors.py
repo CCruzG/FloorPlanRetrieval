@@ -42,9 +42,7 @@ from packages.floorplan_core.topo_signature import (
     boundary_eps,
     contact_runs,
 )
-# topo_signature's import (above) already put the fitting-prototype schema
-# module on sys.path — reuse it rather than re-deriving mm sizing rules here.
-from schema import MINIMUM_SIZES, SCALE  # noqa: E402
+from packages.floorplan_core.room_norms import MINIMUM_SIZES, SCALE
 
 # Habitable rooms (BADS): bedrooms + living/dining/kitchen. These need daylight
 # (D26) and are subject to the depth limit (D25). Distinct from topo_signature's

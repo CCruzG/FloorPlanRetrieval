@@ -65,9 +65,7 @@ from packages.floorplan_core.spec import (
     build_options, validate_spec, CPSAT_SEED, CPSAT_WORKERS, CPSAT_TIME_S,
 )
 
-# Minimum room edges (mm) live in the fitting-prototype schema; rectangular_arrange
-# puts that dir on sys.path at import time, so this import resolves after it.
-from schema import MINIMUM_SIZES, SCALE  # noqa: E402
+from packages.floorplan_core.room_norms import MINIMUM_SIZES, SCALE
 
 SCALE_M = SCALE / 1000.0   # normalized boundary unit -> metres (same as the raycast)
 # BADS minimum opening widths the raycast tests a contact against, by edge type.

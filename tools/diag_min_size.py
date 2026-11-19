@@ -123,7 +123,7 @@ def main():
     from packages.floorplan_core.rectangular_arrange import _label as raw_label
     from packages.floorplan_core.topo_sensors import (
         _usable_parts, _max_square_side, _bbox_min_side, USABLE_WIDTH_MM)
-    from schema import MINIMUM_SIZES  # noqa: E402 (fitting-prototype dir on
+    from packages.floorplan_core.room_norms import MINIMUM_SIZES  # noqa: E402
 
     npz_path = REPO_ROOT / "data" / "index" / "rplan_index_v5.npz"
     print(f"loading index: {npz_path} ...", file=sys.stderr)

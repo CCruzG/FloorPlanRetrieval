@@ -42,20 +42,11 @@ Public API:
     arrange(rooms_mm, boundary_poly_mm, source_edges, entrance_mid) -> dict
 """
 
-import sys
-from pathlib import Path
 
 from shapely.geometry import Polygon as SPoly, box as sbox, LineString
 from shapely.ops import unary_union
 
-# schema lives in the fitting-prototype dir, which arap_bridge puts on sys.path
-# at import time; guard the import so this module is also importable stand-alone.
-_FP_DIR = Path(
-    "/Users/camilo/Documents/Work_FBI/Artefacts/project-44/code/fitting-prototype"
-)
-if str(_FP_DIR) not in sys.path:
-    sys.path.insert(0, str(_FP_DIR))
-from schema import MINIMUM_SIZES  # noqa: E402
+from packages.floorplan_core.room_norms import MINIMUM_SIZES
 
 # Flexibility tiers (build plan Step 5): living/dining flexible, kitchen semi,
 # circulation absorbs, everything else rigid. Used two ways — a flexible room
