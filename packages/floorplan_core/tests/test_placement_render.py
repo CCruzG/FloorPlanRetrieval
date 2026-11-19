@@ -48,3 +48,17 @@ def test_plate002_u2(D):
     png = _png(units[1])
     _check(png)
     assert png == _png(units[1])  # deterministic bytes
+
+
+def test_entrance_marker_and_version(D):
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_render as R
+    inp = D.boundary_inputs(D.S, "test_boundary_001b")
+    r = G.run_steps(inp, [])
+    assert R.RENDER_VERSION == "r2"
+    assert r["spec"]["entrance"] and r["spec"]["entry_room"] in r["observation"]["rooms"]
+    png = R.render_placement(r["plan"], r["spec"], r["observation"])
+    _check(png)
+    spec2 = dict(r["spec"], entrance=None, entry_room=None)
+    png2 = R.render_placement(r["plan"], spec2, r["observation"])
+    assert png != png2  # marker and (entry) label change the image

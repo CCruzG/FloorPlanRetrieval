@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Polygon as MPoly  # noqa: E402
 from shapely.geometry import Polygon as SPoly  # noqa: E402
 
-RENDER_VERSION = "r1"
+RENDER_VERSION = "r2"
 
 COLOURS = {
     "living": "#fde9b8", "dining": "#fbd9c4", "kitchen": "#f6c9d6", "bedroom": "#cfe3f5",
@@ -115,6 +115,17 @@ def render_placement(plan, spec, obs, width_px=1000, case=None):
         ax.text(mx + ox, my + oy, f"{w['id']} t={t}", fontsize=fs - 1.5, color=colour if not deg else "#c06000",
                 ha=ha, va=va, rotation=rot, zorder=9,
                 bbox=dict(boxstyle="square,pad=0.08", fc="white", ec="none", alpha=0.75))
+    # entrance marker: filled triangle on the boundary at the Spec entrance point
+    entry = spec.get("entry_room")
+    entry = None if entry is None else str(entry)
+    ent = spec.get("entrance")
+    if ent and len(ent) >= 2:
+        ex, ey = ent[0] * m, ent[1] * m
+        ax.plot(ex, ey, marker="^", markersize=11, markerfacecolor="#c2185b",
+                markeredgecolor="black", markeredgewidth=0.8, zorder=10)
+        ax.text(ex + 0.15, ey + 0.2, "entrance", fontsize=fs, fontweight="bold",
+                color="#c2185b", ha="left", va="top", zorder=10,
+                bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.75))
     # nodes and room labels
     for rid, info in rooms.items():
         if not info.get("pos_m"):
@@ -122,7 +133,8 @@ def render_placement(plan, spec, obs, width_px=1000, case=None):
         px, py = info["pos_m"]
         ax.plot(px, py, "o", color="#111111", markersize=3.2, zorder=8)
         area = info.get("area_m2")
-        txt = f"{rid}\n{info.get('label')} {'-' if area is None else f'{area:.1f}'} m²"
+        entry_mark = " (entry)" if entry is not None and rid == entry else ""
+        txt = f"{rid}\n{info.get('label')}{entry_mark} {'-' if area is None else f'{area:.1f}'} m²"
         ax.text(px, py - 0.12, txt, fontsize=fs, ha="center", va="bottom", zorder=9,
                 color="#b00000" if info.get("failing") else "#111111",
                 bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.55))
@@ -140,7 +152,7 @@ def render_placement(plan, spec, obs, width_px=1000, case=None):
             ha="left", va="top")
     ax.text(x0 - pad + 0.1, y0 - pad - 0.35,
             "red outline = failing room; solid = free wall; grey dashed = fixed; orange = degenerate; "
-            "green dashed = open edge", fontsize=fs - 1.5, ha="left", va="top", color="#444444")
+            "green dashed = open edge; triangle = entrance", fontsize=fs - 1.5, ha="left", va="top", color="#444444")
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=dpi, metadata={"Software": None})
     plt.close(fig)

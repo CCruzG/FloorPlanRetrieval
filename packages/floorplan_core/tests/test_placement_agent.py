@@ -1,0 +1,246 @@
+"""Placement agent loop (C4). No network: a scripted model returns pre-set responses.
+Needs the retrieval index and the test boundary library (skipped when absent)."""
+import copy
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tools"))
+DATA = Path.home() / "Documents/Work_FBI/Artefacts/project-44/data/RPlan-dataset-json"
+NPZ = REPO / "data/index/rplan_index_v5.npz"
+LIB = REPO.parent / "test-boundaries" / "boundary_library.json"
+
+pytestmark = pytest.mark.skipif(not (NPZ.exists() and DATA.exists() and LIB.exists()),
+                                reason="index or boundary library not available")
+
+
+class Scripted:
+    """Returns pre-set responses in order; records the messages it received."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, system, messages, tools):
+        self.calls.append({"system": system, "messages": copy.deepcopy(messages), "tools": tools})
+        if not self.responses:
+            raise RuntimeError("script exhausted")
+        return self.responses.pop(0)
+
+
+def use(name, inp, n=[0]):
+    n[0] += 1
+    return {"type": "tool_use", "id": f"tu_{n[0]}", "name": name, "input": inp}
+
+
+def resp(*blocks, text="", inp=100, out=10):
+    content = ([{"type": "text", "text": text}] if text else []) + list(blocks)
+    return {"content": content, "stop_reason": "tool_use",
+            "usage": {"input_tokens": inp, "output_tokens": out}}
+
+
+def finish(status="solved", reason="done"):
+    return resp(use("finish", {"status": status, "reason": reason}))
+
+
+@pytest.fixture(scope="module")
+def D():
+    import diag_placement_rule as D
+    D.S = D.load_server()
+    return D
+
+
+@pytest.fixture(scope="module")
+def inp001b(D):
+    return D.boundary_inputs(D.S, "test_boundary_001b")
+
+
+@pytest.fixture(scope="module")
+def rule001b(inp001b):
+    from packages.floorplan_core.placement_rule import rule_pass
+    return rule_pass(inp001b)
+
+
+def _blocks(msg, kind):
+    return [b for b in msg["content"] if b.get("type") == kind]
+
+
+def _results(call):
+    last = call["messages"][-1]
+    assert last["role"] == "user"
+    return last["content"]
+
+
+def test_tools_and_prompt(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([finish("stuck")])
+    A.run(inp001b, m, with_image=False, use_rule=False)
+    names = [t["name"] for t in m.calls[0]["tools"]]
+    assert names == ["move_node", "set_t", "swap_rooms", "set_adjacency", "set_connection",
+                     "undo_last", "finish"]
+    assert all({"name", "description", "input_schema"} <= set(t) for t in m.calls[0]["tools"])
+    assert m.calls[0]["system"] == A.SYSTEM_PROMPT
+    assert len(A.SYSTEM_PROMPT.split()) < 900
+
+
+def test_scripted_rule_steps_match_rule(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    rs = rule001b["steps"]
+    m = Scripted([resp(use(s["tool"], s["params"])) for s in rs] + [finish("solved")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert tr["steps"] == rs
+    assert tr["final_sensors"] == rule001b["sensors_after"]
+    assert tr["status"] == "solved"
+    # daylight still fails on 001b, so the solved claim is false
+    assert tr["claimed_solved_false"] is True
+    assert "min_room_size" not in [c["sensor"] for c in tr["final_sensors"]["failing"]]
+    assert "min_room_size" in tr["checks_fixed"]
+    assert tr["input_tokens"] == 100 * len(m.calls)
+
+
+def test_rejected_step_reaches_model_and_run_continues(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([resp(use("set_t", {"wall": "no_such_wall", "t": 0.5})), finish("stuck")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    res = _results(m.calls[1])
+    assert res[0]["type"] == "tool_result" and res[0].get("is_error") is True
+    assert "no_such_wall" in json.dumps(res[0]["content"]) or "wall" in json.dumps(res[0]["content"])
+    assert tr["steps"] == []
+    assert tr["status"] == "stuck"
+    assert tr["turns"][0]["results"][0]["accepted"] is False
+
+
+def test_undo_last_restores_state(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    step = rule001b["steps"][0]
+    m = Scripted([resp(use(step["tool"], step["params"])), resp(use("undo_last", {})),
+                  finish("stuck")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    from packages.floorplan_core import graph_tools as G
+    base = A._summary(G.run_steps(inp001b, [])["sensors"])
+    assert tr["steps"] == []
+    assert tr["final_sensors"] == base
+    assert tr["turns"][1]["results"][0]["accepted"] is True
+
+
+def test_undo_never_drops_rule_steps(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    assert rule001b["steps"], "001b rule pass must give steps"
+    m = Scripted([resp(use("undo_last", {})), finish("stuck")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=True)
+    assert _results(m.calls[1])[0].get("is_error") is True
+    assert tr["steps"] == rule001b["steps"]
+    assert tr["n_rule_steps"] == len(rule001b["steps"])
+
+
+def test_budget_stop_at_16_tool_calls(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    script = [resp(use("set_t", {"wall": "p5w0", "t": round(0.30 + 0.01 * i, 2)}))
+              for i in range(40)]
+    m = Scripted(script)
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert tr["status"] == "budget"
+    assert len(m.calls) == 16
+    assert len(tr["steps"]) == 16
+
+
+def test_budget_bad_calls_and_tokens(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([resp(use("set_t", {"wall": "zz", "t": 0.5})) for _ in range(20)])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert tr["status"] == "budget" and len(m.calls) == 9
+    m = Scripted([resp(use("undo_last", {}), inp=80_000) for _ in range(5)])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert tr["status"] == "budget" and len(m.calls) == 2
+
+
+def test_false_solved_claim_flagged(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([finish("solved")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert tr["claimed_solved_false"] is True
+    assert tr["status"] == "solved"
+    assert tr["finish"]["check"]["failing"]
+
+
+def test_stuck_is_not_a_false_claim(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    tr = A.run(inp001b, Scripted([finish("needs_topology", "no")]), with_image=False,
+               use_rule=False)
+    assert tr["claimed_solved_false"] is False and tr["status"] == "needs_topology"
+
+
+def test_model_error_and_no_tool_call(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    tr = A.run(inp001b, Scripted([]), with_image=False, use_rule=False)
+    assert tr["status"] == "model_error"
+    tr = A.run(inp001b, Scripted([resp(text="I am done.")]), with_image=False, use_rule=False)
+    assert tr["status"] == "no_tool_call"
+
+
+def test_replay_gives_final_sensors(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    rs = rule001b["steps"]
+    m = Scripted([resp(use(s["tool"], s["params"])) for s in rs] + [finish("stuck")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert A.replay(inp001b, tr) == tr["final_sensors"] == rule001b["sensors_after"]
+
+
+def test_image_flag(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([finish("stuck")])
+    A.run(inp001b, m, with_image=False, use_rule=False)
+    assert not _blocks(m.calls[0]["messages"][0], "image")
+    m = Scripted([finish("stuck")])
+    A.run(inp001b, m, with_image=True, use_rule=False)
+    imgs = _blocks(m.calls[0]["messages"][0], "image")
+    assert len(imgs) == 1
+    assert imgs[0]["source"]["type"] == "base64" and imgs[0]["source"]["media_type"] == "image/png"
+
+
+def test_null_handover_skips_model(inp001b, monkeypatch):
+    """No natural case with a null handover was found; the rule pass is stubbed."""
+    from packages.floorplan_core import placement_agent as A
+    from packages.floorplan_core import graph_tools as G
+    s = A._summary(G.run_steps(inp001b, [])["sensors"])
+    monkeypatch.setattr(A, "rule_pass", lambda b: {
+        "steps": [], "handover": None, "log": [], "sensors_before": s, "sensors_after": s,
+        "out_of_scope": []})
+    m = Scripted([finish("solved")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=True)
+    assert tr["status"] == "no_handover"
+    assert m.calls == []
+
+
+def test_transcript_written_with_image_files(inp001b, rule001b, tmp_path):
+    from packages.floorplan_core import placement_agent as A
+    step = rule001b["steps"][0]
+    m = Scripted([resp(use(step["tool"], step["params"]), text="try the first wall"),
+                  finish("stuck", "test")])
+    tr = A.run(inp001b, m, with_image=True, use_rule=False, case="t001b", out_dir=tmp_path)
+    files = sorted(p.name for p in tmp_path.iterdir())
+    js = [f for f in files if f.endswith(".json")]
+    pngs = [f for f in files if f.endswith(".png")]
+    assert len(js) == 1 and js[0].endswith("_t001b_1.json")
+    assert len(pngs) == 2  # start image and one accepted step
+    raw = (tmp_path / js[0]).read_text()
+    assert "base64" not in raw and "iVBOR" not in raw
+    data = json.loads(raw)
+    assert data["initial"]["image"] in pngs
+    assert data["turns"][0]["results"][0]["image"] in pngs
+    assert data["turns"][0]["text"] == "try the first wall"
+    for k in ("version", "model", "prompt_version", "digest_version", "render_version", "inputs",
+              "rule", "turns", "steps", "final_sensors", "status", "reason", "checks_fixed",
+              "checks_broken", "claimed_solved_false", "input_tokens", "output_tokens",
+              "wall_time_s"):
+        assert k in data
+    assert data["model"] == "scripted" and len(data["inputs"]["input_hash"]) == 64
+    # a second run takes the next free integer
+    A.run(inp001b, Scripted([finish("stuck")]), with_image=False, use_rule=False,
+          case="t001b", out_dir=tmp_path)
+    assert (tmp_path / js[0].replace("_1.json", "_2.json")).exists()
+    assert A.replay(inp001b, data) == data["final_sensors"]
