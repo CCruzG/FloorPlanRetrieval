@@ -241,6 +241,22 @@ Tools an agent uses at the graph placement stage of the thin chain: Spec with wa
 
 **Limits.** The tools do not edit `demands`, edge types or `entrance`. `set_adjacency` adds no connection type (use `set_connection`). Adding a wall to an existing adjacency is rejected. A removed adjacency can still be re-derived by the realiser where rooms touch (`reconcile_edges`).
 
+## Placement rule (2026-11-19)
+
+The cheap tier of the placement stage. It fixes single-room size deficits with `set_t` steps and hands over what it cannot fix. Not wired into any route or gate yet.
+
+**Brain.** `packages/floorplan_core/placement_rule.py`, pure. `rule_pass(base_inputs, steps=None, margin_m=0.10, max_rounds=6, choose="best") -> {steps, handover, log, sensors_before, sensors_after, out_of_scope}`. `steps` = input steps first, then the accepted rule steps; replay through `run_steps`. `sensors_before` = state after the input steps. `handover` is null when min_room_size passes and nothing else fails.
+
+**Rule.** A room failing min_room_size with min side under its min edge is short on its smaller bbox axis. Candidate walls: walls of the other axis that have the room as an end node, on a free line (not fixed, not degenerate). Move: `set_t` on every non-degenerate wall of that line so the line moves by deficit + `margin_m` away from the room's node. Rooms failing on area with min side >= min edge are not acted on.
+
+**Choice and conflict.** Each candidate is realised (`run_steps` on steps + candidate). Rejected: a runner rejection; another room fails min_room_size; a passing room's margin drops under `margin_m`; another failing room's deficit grows; a sensor that passed fails. A step is applied only when it fixes a room outright (passes min_room_size at `margin_m`). Largest gain (rooms fixed, then deficit reduction) wins; ties by wall id. `choose="first_by_id"` (first candidate of the first room by id, no evaluation) reproduces the 18 Nov demonstration (margin 0.02, four steps on 001b) and is exempt from these rules.
+
+**Handover** `{reason, rooms, detail, suggestions}`. Reasons: `conflict` (every candidate rejected; rooms = failing rooms plus rooms the candidates broke); `no_free_wall`; `no_progress` (no candidate fixes a room and not all conflict); `area_deficit` (fails on area, min side >= min edge); `out_of_scope` (min_room_size passes, other checks fail: daylight, room_depth, reachability, access; listed in detail, never acted on); `budget` (`max_rounds`); `input_rejected`. **Suggestions**: partial moves (deficit reduced, no room fixed, no conflict), never applied: up to 5 of `{room, wall, line, step, deficit_before_m, deficit_after_m}`, largest reduction first.
+
+**Determinism.** Same inputs give the same steps (candidates ordered by wall id, no randomness).
+
+**Tests.** `packages/floorplan_core/tests/test_placement_rule.py`: 001b reproduction, 001b default, conflict on test-plate-002 u2, u3 does not worsen r_2, 005b and u1 give suggestions and no steps, input steps first, determinism. Demonstration: `tools/diag_placement_rule.py`, output `data/outputs/diagnostics/placement_rule_2026-11-19.md`.
+
 ## Retired / legacy (in-tree, not extended)
 
 Old plate generator (`packages/floor_plate_design/generator.py`: `generate_initial_layout`, `generate_subdivision_response`; superseded by the assembler); ARAP realiser (`arap_bridge`, `fit_boolean`, `fit_geometry`, `fit_invariants`, `fit_plan`, `fit_planner`, `fit_rooms`, `fit_step1`, `fit_transform`, `fitting`); old `/adapt` centroid fit; 63-dim `index.bin` descriptor (superseded by `rplan_index_v5.npz` — 5-dim ent + 48-dim complex shape); `apps/web/legacy/*.html`. `docs/architecture/system-overview.md` is STALE (documents the 63-dim index + `/adapt`); this file supersedes it as the live map.
