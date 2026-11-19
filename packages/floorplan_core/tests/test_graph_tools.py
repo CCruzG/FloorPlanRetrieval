@@ -251,7 +251,7 @@ def test_unknown_tool_and_bad_params():
 
 def test_schemas():
     sc = schemas()
-    assert {t["name"] for t in sc} == {"move_node", "set_t", "swap_nodes", "set_adjacency"}
+    assert {t["name"] for t in sc} == {"move_node", "set_t", "swap_nodes", "set_adjacency", "set_connection"}
     for t in sc:
         assert t["description"] and t["params"]["properties"] and t["params"]["required"]
 
@@ -284,3 +284,65 @@ def test_observe_synthetic():
     s2 = apply("set_adjacency", s, {"u": "a", "v": "c", "present": True, "axis": "x"}).spec
     o2 = observe(s2, plan, sensors)
     assert [x["u"] for x in o2["realiser"]["adjacency_not_realised"]] == ["a"]
+
+
+# set_connection (2026-11-19)
+
+def _common_spec():
+    s = _spec()
+    for n in s["nodes"]:
+        n["label"] = {"a": "kitchen", "b": "living", "c": "bedroom", "d": "dining"}[n["id"]]
+    return s
+
+
+def test_set_connection_accepts_and_leaves_input():
+    s = _common_spec()
+    before = copy.deepcopy(s)
+    r = apply("set_connection", s, {"u": "a", "v": "b", "type": "open"})   # kitchen-living, door -> open
+    assert _pair(r.spec, "a", "b")[0]["connection"] == 2
+    assert r.changes[0] == {"kind": "connection", "u": "a", "v": "b", "from": "door", "to": "open"}
+    assert s == before
+    r2 = apply("set_connection", s, {"u": "d", "v": "b", "type": "wall"})  # reversed order, open -> wall
+    assert _pair(r2.spec, "b", "d")[0]["connection"] == 0
+    assert _pair(r2.spec, "b", "d")[0]["walls"] == _pair(s, "b", "d")[0]["walls"]
+
+
+def test_set_connection_rejects():
+    s = _common_spec()
+    for params, why in [({"u": "a", "v": "c", "type": "door"}, "no adjacency"),
+                        ({"u": "a", "v": "b", "type": "door"}, "no-op"),
+                        ({"u": "b", "v": "c", "type": "open"}, "private"),
+                        ({"u": "a", "v": "b", "type": "glass"}, "type"),
+                        ({"u": "a", "v": "a", "type": "door"}, "same node"),
+                        ({"u": "a", "v": "zz", "type": "door"}, "unknown node")]:
+        with pytest.raises(GraphToolRejected, match=why):
+            apply("set_connection", s, params)
+
+
+def _plan(rooms):
+    return {"rooms": [{"id": i, "polygon": _rect(*g)} for i, g in rooms.items()]}
+
+
+def test_connection_wall_problem_lengths():
+    s = _common_spec()                               # mm_per_unit 1000: units are metres
+    wide = _plan({"a": (0, 0, 4, 3), "b": (0, 3, 4, 7)})            # shared 4 m
+    assert G.connection_wall_problem(s, wide, {"u": "a", "v": "b", "type": "open"}) is None
+    s11 = _plan({"a": (0, 0, 4, 3), "b": (2.9, 3, 4, 7)})           # shared 1.1 m
+    assert "1.10 m" in G.connection_wall_problem(s, s11, {"u": "a", "v": "b", "type": "open"})
+    assert G.connection_wall_problem(s, s11, {"u": "a", "v": "b", "type": "door"}) is None   # door needs 0.9 m
+    s08 = _plan({"a": (0, 0, 4, 3), "b": (3.2, 3, 4, 7)})           # shared 0.8 m
+    assert G.connection_wall_problem(s, s08, {"u": "a", "v": "b", "type": "door"})
+    assert G.connection_wall_problem(s, s08, {"u": "a", "v": "b", "type": "wall"}) is None
+    far = _plan({"a": (0, 0, 4, 3), "b": (5, 5, 8, 7)})
+    assert "not touching" in G.connection_wall_problem(s, far, {"u": "a", "v": "b", "type": "door"})
+    # other open pair (kitchen-bedroom would be private; use living-dining labels swapped to storage)
+    s2 = _common_spec()
+    s2["nodes"][0]["label"] = "storage"
+    assert G.connection_wall_problem(s2, s11, {"u": "a", "v": "b", "type": "open"}) is None   # 0.9 m rule
+
+
+def test_connection_wall_problem_same_source_room_exempt():
+    s = _common_spec()
+    s["nodes"][0]["id"], s["nodes"][1]["id"] = "r_1/primary", "r_1/circ0a"
+    plan = _plan({"r_1/primary": (0, 0, 4, 3), "r_1/circ0a": (3.9, 3, 4, 7)})   # 0.1 m
+    assert G.connection_wall_problem(s, plan, {"u": "r_1/primary", "v": "r_1/circ0a", "type": "open"}) is None

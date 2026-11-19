@@ -735,6 +735,10 @@ details.ss[open] > summary { margin-bottom:8px; }
               <button class="clear-btn" id="gt-t-adj-add" style="margin:0;width:auto;padding:2px 6px" title="add an adjacency between the two selected nodes">add adjacency</button>
               <button class="clear-btn" id="gt-t-adj-rm" style="margin:0;width:auto;padding:2px 6px" title="remove the adjacency between the two selected nodes">remove adjacency</button>
             </div>
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:4px">
+              <select id="gt-t-conn" title="connection type of the adjacency between the two selected nodes" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:10px"><option value="wall">wall</option><option value="door">door</option><option value="open">open</option></select>
+              <button class="clear-btn" id="gt-t-conn-set" style="margin:0;width:auto;padding:2px 6px" title="append a set_connection step for the two selected nodes (checked on run)">set connection</button>
+            </div>
             <div style="display:flex;gap:4px;margin-top:4px">
               <button class="clear-btn" id="gt-t-undo" style="margin:0;width:auto;padding:2px 6px">undo last</button>
               <button class="clear-btn" id="gt-t-clear" style="margin:0;width:auto;padding:2px 6px">clear</button>

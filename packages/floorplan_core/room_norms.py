@@ -34,3 +34,14 @@ MINIMUM_SIZES: dict[str, dict] = {
     "balcony":        {"area":  4_000_000, "min_edge": 1_200},
 }
 
+
+# ── open-kitchen rules (decided 2026-11-19; D24, check_min_room_size) ─────────
+# Open edge = the daylight test (connection 2 or separation open). MINIMUM_SIZES
+# is unchanged: the living minimum stays 15 m2 / 3.0 m.
+OPEN_KITCHEN_AREA_MM2 = 3_500_000        # kitchen alone, open to living or dining
+OPEN_KITCHEN_WIDTH_MM = 1_200            # core square when the open wall is on a long side
+OPEN_KITCHEN_LONG_SIDE_COVER = 0.6       # open wall covers >= 60% of that long side
+OPEN_KITCHEN_LONG_SIDE_WALL_MM = 1_800   # and is >= 1.8 m
+OPEN_COMPONENT_ALLOWANCE_MM2 = 5_000_000  # living group + open kitchen: living area min + 5 m2
+OPEN_EDGE_MIN_WALL_COMMON_MM = 1_200     # open edge between kitchen / living / dining
+OPEN_EDGE_MIN_WALL_OTHER_MM = 900        # any other open pair, and doors

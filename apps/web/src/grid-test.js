@@ -803,6 +803,22 @@ export function initGridTest({ getAppState }) {
     S.rg.lines = S.rg.lines.filter((ln) => !emptied.has(ln.id));
     for (const w of gone) delete S.tOv[w];
   }
+  // set_connection: appends the step and sets the connection on the tab's live edge, so the live
+  // sensors judge it too (as swap and adjacency change the live state); the server checks the
+  // realised wall length on run. Undo restores the edge.
+  el('gt-t-conn-set').onclick = () => {
+    const ab = needTwo(); if (!ab) return;
+    const type = el('gt-t-conn').value;
+    const i = S.edges.findIndex((e) => (e.u === ab[0] && e.v === ab[1]) || (e.u === ab[1] && e.v === ab[0]));
+    const before = i >= 0 ? { ...S.edges[i] } : null;
+    if (i >= 0) {
+      const e = { ...S.edges[i], connection: { wall: 0, door: 1, open: 2 }[type] };
+      delete e.separation;                 // connection is authoritative once set here
+      S.edges[i] = e;
+    }
+    pushStep('set_connection', { u: ab[0], v: ab[1], type }, { kind: 'conn', i, before });
+    replace();
+  };
   el('gt-t-adj-add').onclick = () => adjacency(true);
   el('gt-t-adj-rm').onclick = () => adjacency(false);
   el('gt-t-undo').onclick = () => {
@@ -820,6 +836,7 @@ export function initGridTest({ getAppState }) {
       S.edges = S.edges.filter((e) => !same(e)).concat(u.had);
       if (u.rgBefore) { S.rg.pairs = u.rgBefore.pairs; S.rg.lines = u.rgBefore.lines; renderT(); }
     }
+    else if (u.kind === 'conn' && u.before) S.edges[u.i] = u.before;
     S.run = null; showRun(); replace(); renderTools(); draw(); readout();
   };
   el('gt-t-clear').onclick = () => { while (S.steps.length) el('gt-t-undo').onclick(); };

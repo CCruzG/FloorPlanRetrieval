@@ -42,7 +42,12 @@ from packages.floorplan_core.topo_signature import (
     boundary_eps,
     contact_runs,
 )
-from packages.floorplan_core.room_norms import MINIMUM_SIZES, SCALE
+from packages.floorplan_core.room_norms import (
+    MINIMUM_SIZES, SCALE,
+    OPEN_KITCHEN_AREA_MM2, OPEN_KITCHEN_WIDTH_MM, OPEN_KITCHEN_LONG_SIDE_COVER,
+    OPEN_KITCHEN_LONG_SIDE_WALL_MM, OPEN_COMPONENT_ALLOWANCE_MM2,
+    OPEN_EDGE_MIN_WALL_COMMON_MM,
+)
 
 # Habitable rooms (BADS): bedrooms + living/dining/kitchen. These need daylight
 # (D26) and are subject to the depth limit (D25). Distinct from topo_signature's
@@ -725,6 +730,97 @@ def check_boundary_capacity(ctx):
 
 # ── min room size (hard, D24) — geometric ───────────────────────────────────────
 
+def _group_base(rid):
+    return rid.split("/", 1)[0] if isinstance(rid, str) and "/" in rid else rid
+
+
+def _open_kitchen_links(ctx, groups):
+    """Open kitchens (2026-11-19). Over the plan's open edges (the daylight test,
+    `_is_open_edge`) between a kitchen group and a living or dining group, sums the
+    shared wall per (kitchen base, other base) and keeps the pairs with >= 1.2 m.
+    Group label = the label of the group's primary (or sole) room.
+    -> {kitchen_base: [{"other": base, "label": "living"|"dining", "wall_mm": float,
+                        "segments": [(shapely LineString, other base)]}]}"""
+    mm = ctx["mm"]
+    tol = 0.1 / mm              # 0.1 mm touching tolerance for the shared-wall length
+    glabel = {}
+    for rid in ctx["poly_by_id"]:
+        if isinstance(rid, str) and "/" in rid and not rid.endswith("/primary"):
+            continue
+        glabel[_group_base(rid)] = ctx["label_by_id"].get(rid)
+    polys = {}
+
+    def gpoly(b):
+        if b not in polys:
+            mem = groups.get(b) or [b]
+            polys[b] = unary_union([SPoly(ctx["poly_by_id"][m]).buffer(0) for m in mem])
+        return polys[b]
+
+    acc = {}
+    for e in ctx["plan"].get("edges") or []:
+        u, v = e.get("u"), e.get("v")
+        if u not in ctx["poly_by_id"] or v not in ctx["poly_by_id"]:
+            continue
+        if not _is_open_edge(ctx, e, u, v):
+            continue
+        bu, bv = _group_base(u), _group_base(v)
+        if bu == bv:
+            continue
+        for k, o in ((bu, bv), (bv, bu)):
+            if glabel.get(k) == "kitchen" and glabel.get(o) in ("living", "dining"):
+                ku, ov = (u, v) if k == bu else (v, u)
+                A = SPoly(ctx["poly_by_id"][ku]).buffer(0)
+                B = SPoly(ctx["poly_by_id"][ov]).buffer(0)
+                inter = A.boundary.intersection(B.buffer(tol))
+                segs = [g for g in getattr(inter, "geoms", [inter])
+                        if g.geom_type == "LineString" and not g.is_empty]
+                rec = acc.setdefault((k, o), {"other": o, "label": glabel[o],
+                                              "wall_mm": 0.0, "segments": []})
+                rec["wall_mm"] += sum(g.length for g in segs) * mm
+                rec["segments"].extend(segs)
+    out = {}
+    for (k, _o), rec in sorted(acc.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+        if rec["wall_mm"] >= OPEN_EDGE_MIN_WALL_COMMON_MM - 1.0:
+            out.setdefault(k, []).append(rec)
+    return out
+
+
+def _open_kitchen_width_mm(ctx, kitchen_poly, links):
+    """Core square for an open kitchen: 1200 mm when the open wall lies on a long
+    side of the kitchen's bbox, covers >= 60% of that side and is >= 1.8 m; else 2400
+    (the closed-kitchen width). A square bbox counts both axes as long."""
+    mm = ctx["mm"]
+    xs = [p[0] for p in kitchen_poly]
+    ys = [p[1] for p in kitchen_poly]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    bw, bh = x1 - x0, y1 - y0
+    tol = 5.0 / mm
+    sides = {"y0": 0.0, "y1": 0.0, "x0": 0.0, "x1": 0.0}
+    for rec in links:
+        for seg in rec["segments"]:
+            ax, ay, bx, by = seg.bounds
+            if by - ay <= tol:
+                for key, val in (("y0", y0), ("y1", y1)):
+                    if abs(ay - val) <= tol:
+                        sides[key] += seg.length
+            elif bx - ax <= tol:
+                for key, val in (("x0", x0), ("x1", x1)):
+                    if abs(ax - val) <= tol:
+                        sides[key] += seg.length
+    if abs(bw - bh) <= tol:
+        long_sides, long_len = ("y0", "y1", "x0", "x1"), bw
+    elif bw > bh:
+        long_sides, long_len = ("y0", "y1"), bw
+    else:
+        long_sides, long_len = ("x0", "x1"), bh
+    for s in long_sides:
+        tot = sides[s]
+        if (tot * mm >= OPEN_KITCHEN_LONG_SIDE_WALL_MM - 1.0
+                and tot >= OPEN_KITCHEN_LONG_SIDE_COVER * long_len - 1e-9):
+            return OPEN_KITCHEN_WIDTH_MM
+    return MINIMUM_SIZES["kitchen"]["min_edge"]
+
+
 def check_min_room_size(ctx):
     """D24: each room meets its minimum internal dimension and area (MINIMUM_SIZES).
     Two tests, two thresholds, neither on the bbox:
@@ -737,6 +833,14 @@ def check_min_room_size(ctx):
              fits). Parts narrower than USABLE_WIDTH_MM are reported as below min
              width; a usable footprint that splits into pieces (a neck narrower
              than USABLE_WIDTH_MM) is reported as pinched.
+    Open kitchens (2026-11-19): a kitchen joined to a living or dining group by an
+    open edge (the daylight test) with shared wall >= 1.2 m is judged by the open
+    rules: area >= 3.5 m2 and a core square of 1.2 m (open wall on a long side,
+    >= 60% of it and >= 1.8 m) or 2.4 m. When the partner is the living room, the
+    living group + kitchen are also judged as one component (usable area >= living
+    min + 5 m2, living min_edge square fits in the union); the living room gets no
+    separate check, the result is reported on the living primary with the kitchen
+    in failing_rooms. Open wall < 1.2 m: the kitchen is judged as closed.
     margin = the worst room's shortfall, min(edge − min_edge, area − min_area), in
     mm / mm²."""
     if not ctx["poly_by_id"]:
@@ -757,6 +861,47 @@ def check_min_room_size(ctx):
     for rid in ctx["poly_by_id"]:
         if isinstance(rid, str) and "/" in rid:
             groups.setdefault(rid.split("/", 1)[0], []).append(rid)
+
+    def _group_poly(base):
+        mem = groups.get(base) or [base]
+        g = unary_union([SPoly(ctx["poly_by_id"][m]) for m in mem]).buffer(0)
+        if g.geom_type != "Polygon":
+            g = max(g.geoms, key=lambda x: x.area)
+        return [list(c) for c in g.exterior.coords[:-1]]
+
+    def _measure(area_poly, req):
+        area_mm2 = _poly_area(area_poly) * mm * mm
+        core = _usable_parts(area_poly, max(req["min_edge"] - 1.0, 0.0) / mm)
+        if core:
+            edge_mm = max(_bbox_min_side(list(core[0].exterior.coords)) * mm,
+                          req["min_edge"])
+        else:
+            edge_mm = _max_square_side(area_poly, _bbox_min_side(area_poly)) * mm
+        use = _usable_parts(area_poly, use_units)
+        home = next((p for p in use if core and p.intersects(core[0])),
+                    use[0] if use else None)
+        usable_mm2 = home.area * mm * mm if home is not None else 0.0
+        dropped_mm2 = area_mm2 - sum(p.area for p in use) * mm * mm
+        return area_mm2, edge_mm, usable_mm2, dropped_mm2, use
+
+    # open kitchens and the living components they form
+    links = _open_kitchen_links(ctx, groups)
+    primary_of = {}
+    for rid in ctx["poly_by_id"]:
+        if isinstance(rid, str) and "/" in rid and not rid.endswith("/primary"):
+            continue
+        primary_of[_group_base(rid)] = rid
+    open_kitchen = {}          # kitchen primary id -> links
+    components = []            # (living primary id, kitchen primary id, kitchen base, other base)
+    for kb, recs in links.items():
+        if kb in primary_of:
+            open_kitchen[primary_of[kb]] = recs
+        for rec in recs:
+            if rec["label"] == "living" and kb in primary_of and rec["other"] in primary_of:
+                components.append((primary_of[rec["other"]], primary_of[kb], kb, rec["other"]))
+    joined_living = {c[0] for c in components}
+    kitchen_rules = {}
+
     for rid, poly in ctx["poly_by_id"].items():
         req = MINIMUM_SIZES.get(ctx["label_by_id"].get(rid))
         area_poly = poly
@@ -774,18 +919,17 @@ def check_min_room_size(ctx):
         if not req:
             skipped.append(rid)
             continue
-        area_mm2 = _poly_area(area_poly) * mm * mm
-        core = _usable_parts(area_poly, max(req["min_edge"] - 1.0, 0.0) / mm)
-        if core:
-            edge_mm = max(_bbox_min_side(list(core[0].exterior.coords)) * mm,
-                          req["min_edge"])
-        else:
-            edge_mm = _max_square_side(area_poly, _bbox_min_side(area_poly)) * mm
-        use = _usable_parts(area_poly, use_units)
-        home = next((p for p in use if core and p.intersects(core[0])),
-                    use[0] if use else None)
-        usable_mm2 = home.area * mm * mm if home is not None else 0.0
-        dropped_mm2 = area_mm2 - sum(p.area for p in use) * mm * mm
+        if rid in joined_living:
+            continue                       # judged inside its component below
+        if ctx["label_by_id"].get(rid) == "kitchen":
+            if rid in open_kitchen:
+                w = _open_kitchen_width_mm(ctx, area_poly, open_kitchen[rid])
+                req = {"area": OPEN_KITCHEN_AREA_MM2, "min_edge": w}
+                kitchen_rules[rid] = {"rule": "open", "min_edge_mm": w,
+                                      "open_wall_mm": round(sum(r["wall_mm"] for r in open_kitchen[rid]))}
+            else:
+                kitchen_rules[rid] = {"rule": "closed"}
+        area_mm2, edge_mm, usable_mm2, dropped_mm2, use = _measure(area_poly, req)
         if len(use) > 1:
             pinched.append(rid)
         if dropped_mm2 > 1e4:
@@ -802,6 +946,29 @@ def check_min_room_size(ctx):
             details.append(f"{_nm(ctx, rid)}: edge {round(edge_mm)}mm"
                            f"/{req['min_edge']}, usable area {usable_mm2 / 1e6:.2f}m²"
                            f"/{req['area'] / 1e6:.2f} (of {area_mm2 / 1e6:.2f})")
+
+    # living group + open kitchen, one component (reported on the living primary)
+    lreq = MINIMUM_SIZES["living"]
+    for lrid, krid, kb, ob in components:
+        union = unary_union([SPoly(_group_poly(ob)).buffer(0), SPoly(_group_poly(kb)).buffer(0)]).buffer(0)
+        if union.geom_type != "Polygon":
+            union = max(union.geoms, key=lambda x: x.area)
+        upoly = [list(c) for c in union.exterior.coords[:-1]]
+        need = lreq["area"] + OPEN_COMPONENT_ALLOWANCE_MM2
+        creq = {"area": need, "min_edge": lreq["min_edge"]}
+        area_mm2, edge_mm, usable_mm2, dropped_mm2, use = _measure(upoly, creq)
+        kitchen_rules.setdefault(krid, {})["component"] = lrid
+        m_edge = edge_mm - creq["min_edge"]
+        m_area = usable_mm2 - need
+        m = min(m_edge, m_area / max(creq["min_edge"], 1))
+        worst = m if worst is None else min(worst, m)
+        if m_edge < -1.0 or m_area < -1e4:
+            for r in (lrid, krid):
+                if r not in failing:
+                    failing.append(r)
+            details.append(f"{_nm(ctx, lrid)} + {_nm(ctx, krid)} (open component): edge "
+                           f"{round(edge_mm)}mm/{creq['min_edge']}, usable area "
+                           f"{usable_mm2 / 1e6:.2f}m²/{need / 1e6:.2f} (of {area_mm2 / 1e6:.2f})")
     ok = not failing
     detail = "all rooms meet minimum size" if ok else "undersized: " + "; ".join(details)
     if pinched:
@@ -812,7 +979,7 @@ def check_min_room_size(ctx):
         detail += f" (no MINIMUM_SIZES entry, skipped: {_nms(ctx, skipped)})"
     return {"ok": ok, "failing_rooms": failing,
             "margin": 0.0 if worst is None else worst, "detail": detail,
-            "pinched_rooms": pinched}
+            "pinched_rooms": pinched, "kitchen_rules": kitchen_rules}
 
 
 # ── node-in-room (soft, diagnostic) ─────────────────────────────────────────────

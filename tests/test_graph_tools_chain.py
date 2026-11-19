@@ -84,7 +84,7 @@ def test_routes(S):
     inp = _inputs(S, "test_boundary_001b")
     c = S.app.test_client()
     sc = c.get("/graph_tools/schema").get_json()
-    assert {t["name"] for t in sc["tools"]} == {"move_node", "set_t", "swap_nodes", "set_adjacency"}
+    assert {t["name"] for t in sc["tools"]} == {"move_node", "set_t", "swap_nodes", "set_adjacency", "set_connection"}
     gen = c.post("/generate", json={**inp, "realiser": "relative"}).get_json()
     r = c.post("/graph_tools/run", json={**inp, "steps": []}).get_json()
     assert r["status"] == "ok"
@@ -97,6 +97,63 @@ def test_routes(S):
     assert len(r2["log"]) == 2 and r2["log"][1]["rejected"] and r2["stopped_at"] == 1
     assert c.post("/graph_tools/run", json={**inp, "realiser": "grid"}).status_code == 400
     assert c.post("/graph_tools/run", json={**inp, "steps": "x"}).status_code == 400
+
+
+def _d24(out):
+    return next(c for c in out["sensors"]["checks"] if c["sensor"] == "min_room_size")
+
+
+def test_set_connection_open_kitchen_001b(S):
+    """001b rank 1 (relative): the kitchen r_2 opens to the living room (r_0/primary).
+    Before: closed rule, r_2 fails (edge 2077/2400). After: open rule (open wall on a long side,
+    1.2 m core), r_2 passes, the living component is judged jointly, r_3 still fails."""
+    from packages.floorplan_core import graph_tools
+    inp = _inputs(S, "test_boundary_001b")
+    base = graph_tools.run_steps(inp, [])
+    assert _d24(base)["kitchen_rules"]["r_2"] == {"rule": "closed"}
+    assert _d24(base)["failing_rooms"] == ["r_3", "r_2"]
+    out = graph_tools.run_steps(inp, [{"tool": "set_connection",
+                                       "params": {"u": "r_0/primary", "v": "r_2", "type": "open"}}])
+    assert out["stopped_at"] is None and out["log"][0]["rejected"] is None
+    d = _d24(out)
+    assert d["kitchen_rules"]["r_2"]["rule"] == "open" and d["kitchen_rules"]["r_2"]["min_edge_mm"] == 1200
+    assert d["kitchen_rules"]["r_2"]["component"] == "r_0/primary"
+    assert d["failing_rooms"] == ["r_3"]
+    assert out["sensors"]["summary"]["passed"] == base["sensors"]["summary"]["passed"] == 5
+    # the realiser carries the connection through (reconcile_edges keeps connection 2)
+    edge = next(e for e in out["plan"]["edges"] if {e["u"], e["v"]} == {"r_0/primary", "r_2"})
+    assert edge["connection"] == 2
+
+
+def test_set_connection_door_follows_open(S):
+    """derive_doors reads connection 1 only: opening a door edge removes that door."""
+    from packages.floorplan_core import graph_tools
+    inp = _inputs(S, "test_boundary_001b")
+    base = graph_tools.run_steps(inp, [])
+    out = graph_tools.run_steps(inp, [{"tool": "set_connection",
+                                       "params": {"u": "r_0/circ0a", "v": "r_2", "type": "open"}}])
+    assert len(out["plan"]["doors"]) == len(base["plan"]["doors"]) - 1
+
+
+def test_set_connection_rejections_in_run_steps(S):
+    from packages.floorplan_core import graph_tools
+    inp = _inputs(S, "test_boundary_001b")
+    # not in the Spec; no-op; private room
+    for params, why in [({"u": "r_2", "v": "r_3", "type": "door"}, "no adjacency"),
+                        ({"u": "r_2", "v": "r_0/circ0a", "type": "door"}, "no-op"),
+                        ({"u": "r_4", "v": "r_0/primary", "type": "open"}, "private")]:
+        out = graph_tools.run_steps(inp, [{"tool": "set_connection", "params": params}])
+        assert out["stopped_at"] == 0 and why in out["log"][0]["rejected"]
+    # an adjacency whose rooms do not touch once realised: rejected after realisation,
+    # the state stays the last accepted one (the added adjacency)
+    steps = [{"tool": "set_adjacency", "params": {"u": "r_2", "v": "r_3", "present": True}},
+             {"tool": "set_connection", "params": {"u": "r_2", "v": "r_3", "type": "door"}}]
+    out = graph_tools.run_steps(inp, steps)
+    assert out["stopped_at"] == 1 and "not touching" in out["log"][1]["rejected"]
+    only_adj = graph_tools.run_steps(inp, steps[:1])
+    assert _rooms(out["plan"]) == _rooms(only_adj["plan"])
+    assert json.dumps(out["spec"], sort_keys=True, default=str) == \
+        json.dumps(only_adj["spec"], sort_keys=True, default=str)
 
 
 _SCRIPT = r"""

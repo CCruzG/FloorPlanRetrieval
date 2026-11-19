@@ -21,6 +21,10 @@ Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
     swap_nodes    {a, b}                 the two nodes exchange labels and demands;
                                          positions and connections stay per node.
     set_adjacency {u, v, present, axis?} add or remove an adjacency (and its walls).
+    set_connection {u, v, type}          wall | door | open on an existing adjacency. The shared
+                                         wall exists only after realisation, so run_steps checks it
+                                         there (open kitchen/living/dining >= 1.2 m, other open
+                                         and door >= 0.9 m; same source room exempt).
 
 Wall rules (relative_grid constants): a wall is degenerate when the node gap on its axis is
 under DEGENERATE_FRAC (5%) of the boundary extent on that axis. A new wall joins an existing
@@ -314,6 +318,75 @@ def _set_adjacency(spec, p):
     return _finish(spec, out, [{"kind": "adjacency_removed", "u": u, "v": v, "walls": removed}])
 
 
+_CONN_TYPES = {"wall": 0, "door": 1, "open": 2}
+_COMMON_OPEN = {"kitchen", "living", "dining"}
+
+
+def _node_label(n):
+    from packages.floorplan_core.topo_signature import _label
+    return _label({"label": n.get("label")})
+
+
+def _set_connection(spec, p):
+    """Set the connection of an existing adjacency to wall, door or open (2026-11-19).
+    Rejected: type not wall|door|open, u = v, pair not in the Spec adjacencies, no-op,
+    open when either room is private (moves.PRIVATE_FOR_OPEN). The shared wall length is
+    checked after realisation by run_steps (`connection_wall_problem`)."""
+    from packages.floorplan_core.moves import PRIVATE_FOR_OPEN
+    ctype = p.get("type")
+    if ctype not in _CONN_TYPES:
+        raise GraphToolRejected(f"type must be wall, door or open, got {ctype!r}")
+    out = copy.deepcopy(spec)
+    nu, nv = _node(out, p.get("u")), _node(out, p.get("v"))
+    u, v = nu["id"], nv["id"]
+    if str(u) == str(v):
+        raise GraphToolRejected("u and v are the same node")
+    pair = frozenset((str(u), str(v)))
+    edge = next((e for e in out.get("adjacencies") or []
+                 if frozenset((str(e["u"]), str(e["v"]))) == pair), None)
+    if edge is None:
+        raise GraphToolRejected(f"no adjacency {u}-{v} in the Spec")
+    old = {v_: k for k, v_ in _CONN_TYPES.items()}.get(edge.get("connection", 0), "wall")
+    if old == ctype:
+        raise GraphToolRejected(f"no-op: {u}-{v} is already {ctype}")
+    if ctype == "open" and (_node_label(nu) in PRIVATE_FOR_OPEN or _node_label(nv) in PRIVATE_FOR_OPEN):
+        raise GraphToolRejected("a private room cannot be opened")
+    edge["connection"] = _CONN_TYPES[ctype]
+    edge.pop("separation", None)
+    return _finish(spec, out, [{"kind": "connection", "u": u, "v": v, "from": old, "to": ctype}])
+
+
+def connection_wall_problem(spec, plan, params):
+    """Post-realisation check of a set_connection step. -> reason string, or None when the
+    realised shared wall is long enough. Open between kitchen/living/dining needs
+    >= 1.2 m; any other open pair and a door need >= 0.9 m; a wall has no minimum. Rooms
+    that do not touch reject. Nodes of one source room (same id prefix before "/") are exempt."""
+    from packages.floorplan_core.room_norms import (
+        OPEN_EDGE_MIN_WALL_COMMON_MM, OPEN_EDGE_MIN_WALL_OTHER_MM)
+    ctype = (params or {}).get("type")
+    if ctype not in ("door", "open"):
+        return None
+    u, v = str(params.get("u")), str(params.get("v"))
+    if u.split("/", 1)[0] == v.split("/", 1)[0]:
+        return None
+    polys = {str(r["id"]): r.get("polygon") for r in plan.get("rooms") or []}
+    if not polys.get(u) or not polys.get(v):
+        return "rooms not touching: a room is not realised"
+    mm = _mm_per_unit(spec)
+    tol = 0.1 / mm
+    A, B = SPoly(polys[u]).buffer(0), SPoly(polys[v]).buffer(0)
+    shared_mm = A.boundary.intersection(B.buffer(tol)).length * mm
+    if shared_mm < ADJ_EPS * mm:
+        return "rooms not touching after realisation"
+    labels = {str(n["id"]): _node_label(n) for n in spec.get("nodes") or []}
+    common = labels.get(u) in _COMMON_OPEN and labels.get(v) in _COMMON_OPEN
+    need = OPEN_EDGE_MIN_WALL_COMMON_MM if (ctype == "open" and common) else OPEN_EDGE_MIN_WALL_OTHER_MM
+    if shared_mm < need - 1.0:
+        return (f"shared wall {shared_mm / 1000:.2f} m is under the {need / 1000:.1f} m "
+                f"minimum for {ctype}")
+    return None
+
+
 TOOLS = {
     "move_node": {
         "fn": _move_node,
@@ -352,6 +425,17 @@ TOOLS = {
                                "description": "true adds, false removes"},
                    "axis": {"type": "string", "required": False, "enum": ["x", "y"],
                             "description": "wall axis for an added adjacency (default: auto)"}}},
+    "set_connection": {
+        "fn": _set_connection,
+        "description": ("Set the connection of an existing adjacency to 'wall', 'door' or 'open'. "
+                        "Rejected: a pair that is not an adjacency, no change, 'open' on a bedroom or "
+                        "bathroom. After realisation the shared wall must be at least 1.2 m for an "
+                        "open edge between kitchen, living and dining, and at least 0.9 m for any "
+                        "other open edge or a door; otherwise the step is rejected."),
+        "params": {"u": {"type": "string", "required": True, "description": "node id"},
+                   "v": {"type": "string", "required": True, "description": "node id"},
+                   "type": {"type": "string", "required": True, "enum": ["wall", "door", "open"],
+                            "description": "new connection"}}},
 }
 
 
@@ -635,8 +719,15 @@ def run_steps(base_inputs, steps):
                         "changes": [], "warnings": []})
             stopped = i
             break
-        spec = res.spec
-        plan, room_edges, sensors = realise_and_score(spec, options, *ctx)
+        new_plan, new_edges, new_sensors = realise_and_score(res.spec, options, *ctx)
+        if tool == "set_connection":
+            why = connection_wall_problem(res.spec, new_plan, params)
+            if why:
+                log.append({"step": i, "tool": tool, "params": params, "rejected": why,
+                            "changes": [], "warnings": []})
+                stopped = i
+                break
+        spec, plan, room_edges, sensors = res.spec, new_plan, new_edges, new_sensors
         log.append({"step": i, "tool": tool, "params": params, "rejected": None,
                     "changes": res.changes, "warnings": res.warnings,
                     "sensors": _summary(sensors)})

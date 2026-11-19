@@ -385,6 +385,16 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'ok
     check('clear removes every step, restores node positions, hides the observation', cleared.n === 0 && cleared.pos && cleared.run === null, JSON.stringify(cleared));
     await page.waitForTimeout(400);
 
+    // set connection control (2026-11-19): two nodes selected, type select, button appends the step
+    await page.evaluate(() => { window.__gridTest.state.selNodes.length = 0; });
+    await clickNode(ids.a);
+    await clickNode(ids.b);
+    await page.selectOption('#gt-t-conn', 'door');
+    await page.click('#gt-t-conn-set');
+    const cs = await page.evaluate(() => window.__gridTest.state.steps.map((t) => ({ tool: t.tool, params: t.params })));
+    check('set connection appends set_connection {u, v, type}', cs.length === 1 && cs[0].tool === 'set_connection' && cs[0].params.type === 'door' && !!cs[0].params.u && !!cs[0].params.v, JSON.stringify(cs));
+    await page.click('#gt-t-clear');
+
     // existing tabs still work
     await page.click('#tab-2d');
     await page.waitForTimeout(300);
