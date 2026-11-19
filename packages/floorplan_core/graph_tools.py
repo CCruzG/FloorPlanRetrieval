@@ -451,7 +451,8 @@ TOOLS = {
                         "sits at pos_u + t (pos_v - pos_u) on its axis. The cell assignment "
                         "follows from the new line coordinates and node position."),
         "params": {"id": {"type": "string", "required": True, "description": "node id"},
-                   "pos": {"type": "array[number]", "required": True,
+                   "pos": {"type": "array", "items": {"type": "number"},
+                           "minItems": 2, "maxItems": 2, "required": True,
                            "description": "[x, y] in Spec units"}}},
     "set_t": {
         "fn": _set_t,

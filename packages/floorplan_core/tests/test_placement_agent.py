@@ -244,3 +244,22 @@ def test_transcript_written_with_image_files(inp001b, rule001b, tmp_path):
           case="t001b", out_dir=tmp_path)
     assert (tmp_path / js[0].replace("_1.json", "_2.json")).exists()
     assert A.replay(inp001b, data) == data["final_sensors"]
+
+
+def test_tool_schemas_use_valid_json_schema_types():
+    # The API rejects non-standard types (e.g. "array[number]") with a 400.
+    from packages.floorplan_core import placement_agent as A
+    valid = {"string", "number", "integer", "boolean", "array", "object", "null"}
+
+    def check(node, where):
+        t = node.get("type")
+        if t is not None:
+            assert t in valid, f"{where}: type {t!r}"
+        if t == "array":
+            assert "items" in node, f"{where}: array without items"
+            check(node["items"], where + ".items")
+        for k, v in node.get("properties", {}).items():
+            check(v, f"{where}.{k}")
+
+    for tool in A._tools():
+        check(tool["input_schema"], tool["name"])
