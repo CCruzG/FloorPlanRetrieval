@@ -257,6 +257,30 @@ The cheap tier of the placement stage. It fixes single-room size deficits with `
 
 **Tests.** `packages/floorplan_core/tests/test_placement_rule.py`: 001b reproduction, 001b default, conflict on test-plate-002 u2, u3 does not worsen r_2, 005b and u1 give suggestions and no steps, input steps first, determinism. Demonstration: `tools/diag_placement_rule.py`, output `data/outputs/diagnostics/placement_rule_2026-11-19.md`.
 
+## Placement agent (contract, 2026-11-19; not yet built)
+
+The reasoning tier of the placement stage. It works on what the rule hands over and edits the Spec only, through the graph tools. Not wired into any gate: model runs are experiments; transcripts replay deterministically. Plan: workspace `projects/project-44/docs/placement-agent-plan.md` (C1–C7).
+
+**Brain.** `packages/floorplan_core/placement_agent.py`: `run(base_inputs, model, budget=None, with_image=True, use_rule=True) -> transcript`. `model` is injected, `model(system, messages, tools) -> response` in Anthropic message format, so tests run a scripted model with no network. The Anthropic client lives in wiring (`tools/run_placement_agent.py`, later a route). Helpers in the brain: `observe_digest(obs, handover)` (C2) and `render_placement(plan, spec, obs) -> PNG bytes` (C3).
+
+**Loop.** (1) `rule_pass(base_inputs)`; a null handover returns without a model call. (2) The first message holds the handover (reason, rooms, suggestions), the digest and the image. (3) Each tool call proposes one step; the harness replays `run_steps(base_inputs, steps + [step])`. Accepted: the step joins `steps`; the result holds changes, warnings, sensor delta (checks fixed, checks broken), digest and image. Rejected: an error result with the reason; `steps` unchanged; the run continues. (4) The run ends on `finish`, a budget limit or a model error.
+
+**State.** The list of accepted steps (the rule's steps first). Replaying it through `run_steps` gives the state; the process keeps nothing else.
+
+**Tools.** `schemas()` (`move_node`, `set_t`, `swap_rooms`, `set_adjacency`, `set_connection`), plus `undo_last {}` (drops the last accepted step) and `finish {status: solved | stuck | needs_topology, reason, rooms}`. `needs_topology` means the fix needs a change the tools cannot make (another room count, a different entrance, a room added or removed); `reason` names it. The harness checks a `solved` claim: any failing check, or a `min_room_size` margin under 0.10 m, records `claimed_solved_false`.
+
+**Goal given to the model.** Clear the failing checks; leave no passing check broken at finish; `min_room_size` margin >= 0.10 m; fewest steps; stop with `needs_topology` rather than shuffle a deficit between rooms. The prompt states what each sensor means (BADS basis) and what each tool keeps fixed.
+
+**Budgets.** 16 tool calls, of which at most 8 are `undo_last` or rejected; 150k input tokens. A limit stops the run with status `budget`. Values to revisit after C2 measures replay cost.
+
+**Image.** PNG about 1000 px wide, in the first message and with every accepted step; rejected steps return text only. `with_image=False` turns it off.
+
+**Transcript** (JSON, `data/outputs/agent/<date>_<case>_<n>.json`): `version`, `model`, `prompt_version`, `digest_version`; inputs (boundary name or plate unit, plan id, rank, input hash); the rule result; turns (assistant text, tool calls, result summary, image path; images saved beside the transcript, not inline); `steps`, final sensors, `status`, `reason`, checks fixed and broken; input and output tokens; wall time.
+
+**Replay check.** `run_steps(base_inputs, transcript.steps)` reproduces the final sensors. Gates and demos replay transcripts; they never call the model.
+
+**Tests (C4).** Scripted model plays the rule's steps on 001b then `finish solved`, matching the rule; a rejected step reaches the model as an error and the run continues; `undo_last` restores the previous state; budget stop; a false `solved` claim is flagged; transcript replay gives the same sensors.
+
 ## Retired / legacy (in-tree, not extended)
 
 Old plate generator (`packages/floor_plate_design/generator.py`: `generate_initial_layout`, `generate_subdivision_response`; superseded by the assembler); ARAP realiser (`arap_bridge`, `fit_boolean`, `fit_geometry`, `fit_invariants`, `fit_plan`, `fit_planner`, `fit_rooms`, `fit_step1`, `fit_transform`, `fitting`); old `/adapt` centroid fit; 63-dim `index.bin` descriptor (superseded by `rplan_index_v5.npz` — 5-dim ent + 48-dim complex shape); `apps/web/legacy/*.html`. `docs/architecture/system-overview.md` is STALE (documents the 63-dim index + `/adapt`); this file supersedes it as the live map.
