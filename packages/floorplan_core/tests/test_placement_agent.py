@@ -263,3 +263,11 @@ def test_tool_schemas_use_valid_json_schema_types():
 
     for tool in A._tools():
         check(tool["input_schema"], tool["name"])
+
+
+def test_margin_tolerance_one_mm(monkeypatch):
+    from packages.floorplan_core import placement_agent as A
+    fake = {"a": {"side_margin_m": 0.0999, "area_margin_m2": 1.0},
+            "b": {"side_margin_m": 0.0989, "area_margin_m2": 1.0}}
+    monkeypatch.setattr(A, "room_margins", lambda obs: fake)
+    assert set(A._tight_rooms({})) == {"b"}

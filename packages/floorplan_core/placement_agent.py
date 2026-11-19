@@ -21,6 +21,8 @@ from .placement_rule import rule_pass
 TRANSCRIPT_VERSION = 1
 PROMPT_VERSION = "p1"
 MARGIN_M = 0.10
+# 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
+MARGIN_TOL_M = 0.001
 DEFAULT_BUDGET = {"max_tool_calls": 16, "max_bad_calls": 8, "max_input_tokens": 150_000}
 
 SYSTEM_PROMPT = """You repair the room placement of one apartment unit. You work on a Spec (rooms as nodes, walls between them) through tools. After each step the harness realises the plan and runs the sensors.
@@ -92,7 +94,7 @@ def room_margins(obs):
 
 def _tight_rooms(obs, limit=MARGIN_M):
     return {rid: m for rid, m in room_margins(obs).items()
-            if m["side_margin_m"] is not None and m["side_margin_m"] < limit - 1e-9}
+            if m["side_margin_m"] is not None and m["side_margin_m"] < limit - MARGIN_TOL_M}
 
 
 def _input_hash(base_inputs):
