@@ -130,7 +130,9 @@ def build_relative_grid(plan_nodes, source_rooms, edges, boundary, cuts_from="pa
     bpts = [[float(p[0]), float(p[1])] for p in boundary]
     ext = _extent(bpts)
     nodes = [{"id": str(n["id"]), "pos": [float(n["pos"][0]), float(n["pos"][1])],
-              "label": n.get("label")} for n in plan_nodes]
+              "label": n.get("label"),
+              **{k: n[k] for k in ("room_id", "kind") if n.get(k) is not None}}
+             for n in plan_nodes]
     npos = {n["id"]: n["pos"] for n in nodes}
     polys = {str(k): v for k, v in (source_rooms or {}).items() if v and len(v) >= 3}
     wtol = WALL_TOL_FRAC * max(ext["x"][1] - ext["x"][0], ext["y"][1] - ext["y"][0], 1e-9)

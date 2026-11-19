@@ -18,8 +18,8 @@ rule are not touched.
 Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
     move_node     {id, pos}              set nodes[].pos. Inside the boundary. Walls follow by t.
     set_t         {wall, t}              t of one wall by wall id. t in [-0.25, 1.25].
-    swap_nodes    {a, b}                 the two nodes exchange labels and demands;
-                                         positions and connections stay per node.
+    swap_rooms    {a, b}                 the two rooms exchange labels (see _swap_rooms);
+                                         positions and adjacencies stay per node.
     set_adjacency {u, v, present, axis?} add or remove an adjacency (and its walls).
     set_connection {u, v, type}          wall | door | open on an existing adjacency. The shared
                                          wall exists only after realisation, so run_steps checks it
@@ -219,32 +219,88 @@ def _set_t(spec, p):
     return _finish(spec, out, [{"kind": "wall_t", "wall": wid, "from": old, "to": t}])
 
 
-def _swap_nodes(spec, p):
-    """Swap the rooms (labels) of two nodes (revised 2026-11-18). Each node keeps its id,
-    position, kind, room_id, adjacencies (connections, walls, t), boundary demands, entry
-    role. The label and its demands (all fields, area_frac included) are exchanged, as
-    decided 2026-11-04 (ARCHITECTURE.md "Swap"). A node of an open-plan group (kind not "whole")
-    stays in its group (the sensors group by id prefix); a warning names it."""
-    a, b = p.get("a"), p.get("b")
+def _room_members(spec, node):
+    rid = node.get("room_id", node["id"])
+    return [n for n in spec.get("nodes") or [] if n.get("room_id", n["id"]) == rid]
+
+
+def _room_label_node(members):
+    return next((n for n in members if (n.get("kind") or "whole") in ("whole", "primary")), None)
+
+
+def _swap_rooms(spec, p):
+    """Swap the labels of two rooms (decision 2026-11-19; replaces swap_nodes).
+    a and b are any node ids; each resolves to its room (node room_id; a whole node is its own
+    room). The room label is the label of its primary (or whole) node. Every member of kind
+    whole, primary or nook takes the other room's label; hallway arms (circ) and storage (stor)
+    keep theirs. Ids, positions, kind, room_id, adjacencies (walls, t, line, coord, fixed),
+    boundary_demands and entry_room stay with the nodes. The label-derived demands (min_edge,
+    min_area, aspect_max, max_short) are recomputed for the new label with spec.label_demands;
+    a primary keeps its area share of the label minimum, a nook takes none, area_frac stays with
+    the node. The relative realiser has no area solve, so the demands change only what the
+    sensors judge.
+    A private label (moves.PRIVATE_FOR_OPEN) landing on a room turns every open edge between a
+    member of that room and a node outside it into a door; run_steps checks each such door
+    against the 0.9 m wall rule after realisation. Warning entry_private:<room> when the entry
+    room becomes private. Rejected: unknown node, same room, same room label."""
+    from packages.floorplan_core.moves import PRIVATE_FOR_OPEN
+    from packages.floorplan_core.room_norms import MINIMUM_SIZES
+    from packages.floorplan_core.spec import label_demands
     out = copy.deepcopy(spec)
-    na, nb = _node(out, a), _node(out, b)
-    if na["id"] == nb["id"]:
-        raise GraphToolRejected("a and b are the same node")
-    la, lb = na.get("label"), nb.get("label")
-    if la == lb:
-        raise GraphToolRejected("no-op: both nodes have the same label")
-    na["label"], nb["label"] = lb, la
+    na, nb = _node(out, p.get("a")), _node(out, p.get("b"))
+    ma, mb = _room_members(out, na), _room_members(out, nb)
+    ra, rb = na.get("room_id", na["id"]), nb.get("room_id", nb["id"])
+    if ra == rb:
+        raise GraphToolRejected("a and b are in the same room")
+    pa, pb = _room_label_node(ma), _room_label_node(mb)
+    if pa is None or pb is None:
+        raise GraphToolRejected("a room has no primary or whole node")
+    la, lb = pa.get("label"), pb.get("label")
+    if _node_label(pa) == _node_label(pb):
+        raise GraphToolRejected("no-op: both rooms have the same label")
     dem = out.get("demands") or {}
-    ka = str(na["id"]) if str(na["id"]) in dem else na["id"]
-    kb = str(nb["id"]) if str(nb["id"]) in dem else nb["id"]
-    if ka in dem and kb in dem:          # decision 2026-11-04: all demands follow the function
-        dem[ka], dem[kb] = dem[kb], dem[ka]
-    res = _finish(spec, out, [
-        {"kind": "node_label", "id": na["id"], "from": la, "to": lb},
-        {"kind": "node_label", "id": nb["id"], "from": lb, "to": la}])
-    for n in (na, nb):
-        if (n.get("kind") or "whole") != "whole":
-            res.warnings.append(f"group_member:{n['id']} (stays in open-plan group {n.get('room_id')})")
+    changes = []
+    for members, old, new in ((ma, la, lb), (mb, lb, la)):
+        old_area = (MINIMUM_SIZES.get(_node_label({"label": old})) or {}).get("area") or 0.0
+        for n in members:
+            kind = n.get("kind") or "whole"
+            if kind not in ("whole", "primary", "nook"):
+                continue
+            key = str(n["id"]) if str(n["id"]) in dem else n["id"]
+            d = dem.get(key)
+            if d is not None:
+                share = 1.0
+                if kind == "primary" and old_area and d.get("min_area") is not None:
+                    share = d["min_area"] / old_area
+                nd = label_demands(_node_label({"label": new}))
+                if kind == "primary":
+                    nd["min_area"] *= share
+                elif kind == "nook":
+                    nd["min_edge"] = nd["min_area"] = 0.0
+                d.pop("max_short", None)
+                d.update(nd)
+            changes.append({"kind": "node_label", "id": n["id"], "from": n.get("label"), "to": new})
+            n["label"] = new
+    private_rooms = [r for r, lab in ((ra, lb), (rb, la))
+                     if _node_label({"label": lab}) in PRIVATE_FOR_OPEN]
+    room_of = {str(n["id"]): n.get("room_id", n["id"]) for n in out.get("nodes") or []}
+    for e in out.get("adjacencies") or []:
+        if e.get("connection") != 2:
+            continue
+        ru, rv = room_of.get(str(e["u"])), room_of.get(str(e["v"]))
+        if ru != rv and (ru in private_rooms or rv in private_rooms):
+            e["connection"] = 1
+            e.pop("separation", None)
+            changes.append({"kind": "connection", "u": e["u"], "v": e["v"],
+                            "from": "open", "to": "door"})
+    res = _finish(spec, out, changes)
+    entry = out.get("entry_room")
+    if entry is not None:
+        er = room_of.get(str(entry))
+        if er in private_rooms:
+            was = la if er == ra else lb
+            if _node_label({"label": was}) not in PRIVATE_FOR_OPEN:
+                res.warnings.append(f"entry_private:{er}")
     return res
 
 
@@ -404,14 +460,18 @@ TOOLS = {
                         "t in [-0.25, 1.25]."),
         "params": {"wall": {"type": "string", "required": True, "description": "wall id, e.g. p0w1"},
                    "t": {"type": "number", "required": True, "description": "ratio, -0.25 to 1.25"}}},
-    "swap_nodes": {
-        "fn": _swap_nodes,
-        "description": ("Swap the rooms of two nodes: their labels and demands "
-                        "(minimum sizes, aspect, area share) are exchanged. Each node keeps its id, position, "
-                        "adjacencies, connections, walls (t, line) and boundary contacts, so the "
-                        "geometry is unchanged and only the room types move."),
-        "params": {"a": {"type": "string", "required": True, "description": "node id"},
-                   "b": {"type": "string", "required": True, "description": "node id"}}},
+    "swap_rooms": {
+        "fn": _swap_rooms,
+        "description": ("Swap the room types of two rooms. a and b are node ids of any node; each "
+                        "stands for its whole room (a hallway or nook node counts as its room). The "
+                        "rooms exchange labels on their main, nook and whole nodes; hallway arms and "
+                        "storage keep theirs. Ids, positions, adjacencies, walls and boundary contacts "
+                        "stay. Minimum sizes follow the new label. When a bedroom or bathroom label "
+                        "lands on a room, its open edges to other rooms become doors; each such door "
+                        "must have a shared wall of at least 0.9 m after realisation, else the step is "
+                        "rejected. Rejected: same room, same label."),
+        "params": {"a": {"type": "string", "required": True, "description": "node id of room A"},
+                   "b": {"type": "string", "required": True, "description": "node id of room B"}}},
     "set_adjacency": {
         "fn": _set_adjacency,
         "description": ("Add or remove an adjacency between two nodes. Adding gives connection "
@@ -720,8 +780,14 @@ def run_steps(base_inputs, steps):
             stopped = i
             break
         new_plan, new_edges, new_sensors = realise_and_score(res.spec, options, *ctx)
-        if tool == "set_connection":
-            why = connection_wall_problem(res.spec, new_plan, params)
+        if tool in ("set_connection", "swap_rooms"):
+            if tool == "set_connection":
+                checks = [params]
+            else:
+                checks = [{"u": c["u"], "v": c["v"], "type": "door"}
+                          for c in res.changes if c["kind"] == "connection"]
+            why = next((w for w in (connection_wall_problem(res.spec, new_plan, c)
+                                    for c in checks) if w), None)
             if why:
                 log.append({"step": i, "tool": tool, "params": params, "rejected": why,
                             "changes": [], "warnings": []})

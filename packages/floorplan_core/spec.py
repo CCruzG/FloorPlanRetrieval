@@ -118,6 +118,21 @@ def _label_point(poly):
     return [float(pt.x), float(pt.y)]
 
 
+def label_demands(label):
+    """The label-derived demand fields of a whole room: min_edge, min_area, aspect_max and,
+    for circulation, max_short. `describe` then scales a primary's min_area by its area share
+    and zeroes the demands of the other group members; graph_tools.swap_rooms repeats that
+    adjustment from the node's kind."""
+    ms = MINIMUM_SIZES.get(label, {})
+    circ = str(label).lower() in CIRCULATION_LABELS
+    d = {"min_edge": ms.get("min_edge", 0.0),
+         "min_area": ms.get("area", 0.0),
+         "aspect_max": ASPECT_MAX_CIRCULATION if circ else ASPECT_MAX_DEFAULT}
+    if circ:
+        d["max_short"] = MAX_SHORT_CIRCULATION_MM
+    return d
+
+
 def describe(plan, mm_per_unit=None):
     """The Spec of a plan as it stands: its own boundary, entrance and positions.
 
@@ -150,14 +165,7 @@ def describe(plan, mm_per_unit=None):
                       "kind": r.get("node_kind") or "whole",
                       "label": label,
                       "pos": _label_point(poly)})
-        ms = MINIMUM_SIZES.get(label, {})
-        circ = str(label).lower() in CIRCULATION_LABELS
-        d = {"min_edge": ms.get("min_edge", 0.0),
-             "min_area": ms.get("area", 0.0),
-             "aspect_max": ASPECT_MAX_CIRCULATION if circ else ASPECT_MAX_DEFAULT}
-        if circ:
-            d["max_short"] = MAX_SHORT_CIRCULATION_MM
-        demands[rid] = d
+        demands[rid] = label_demands(label)
         src_area[rid] = _poly_area(poly)
 
     # open-plan groups: nodes of one room that are not "whole"

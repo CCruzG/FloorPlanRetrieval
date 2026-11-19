@@ -7,6 +7,7 @@ import pytest
 from packages.floorplan_core import graph_tools as G
 from packages.floorplan_core.graph_tools import GraphToolRejected, apply, observe, schemas
 from packages.floorplan_core.generate import generate
+from packages.floorplan_core.room_norms import MINIMUM_SIZES
 from packages.floorplan_core.spec import build_options, spec_problems
 from packages.floorplan_core.spec_walls import attach_walls
 
@@ -111,7 +112,7 @@ def test_set_t_reject_unknown_noop_degenerate():
     assert "degenerate" in ei.value.reason
 
 
-# swap_nodes
+# swap_rooms
 
 def _labelled():
     s = _spec()
@@ -125,27 +126,104 @@ def _labelled():
     return s
 
 
-def test_swap_nodes_exchanges_labels_positions_and_connections_stay():
-    s = _labelled()
-    r = apply("swap_nodes", s, {"a": "a", "b": "c"})
-    lab = {n["id"]: n["label"] for n in r.spec["nodes"]}
-    assert lab["a"] == "bedroom" and lab["c"] == "kitchen"
-    assert {n["id"]: n["pos"] for n in r.spec["nodes"]} == {n["id"]: n["pos"] for n in s["nodes"]}
-    assert r.spec["adjacencies"] == s["adjacencies"]       # edges, connections, walls, t unchanged
+def _rooms_spec(d_kind="nook"):
+    """a: kitchen (whole, room a); b: primary living of room L with d (nook or circ) in L;
+    c: bedroom (whole, room c). a-b open, b-c wall, b-d open (internal)."""
+    s = _spec(entry="b")
+    lab = {"a": "kitchen", "b": "living", "c": "bedroom", "d": "living" if d_kind == "nook" else "hallway"}
+    kind = {"a": "whole", "b": "primary", "c": "whole", "d": d_kind}
+    room = {"a": "a", "b": "L", "c": "c", "d": "L"}
+    for n in s["nodes"]:
+        n["label"], n["kind"], n["room_id"] = lab[n["id"]], kind[n["id"]], room[n["id"]]
+    for e in s["adjacencies"]:
+        if {e["u"], e["v"]} == {"a", "b"}:
+            e["connection"] = 2
+            e["separation"] = "open"
+    ms = MINIMUM_SIZES
+    s["demands"] = {
+        "a": {**G_ld("kitchen"), "area_frac": 0.2},
+        "b": {**G_ld("living"), "min_area": ms["living"]["area"] * 0.7, "area_frac": 0.3},
+        "c": {**G_ld("bedroom"), "area_frac": 0.25},
+        "d": {"min_edge": 0.0, "min_area": 0.0, "aspect_max": 2.5, "area_frac": 0.25}}
+    if d_kind == "circ":
+        s["demands"]["d"] = {**G_ld("hallway"), "min_area": 0.0, "area_frac": 0.25}
+    return s
+
+
+def G_ld(label):
+    from packages.floorplan_core.spec import label_demands
+    return label_demands(label)
+
+
+def _lab(spec):
+    return {n["id"]: n["label"] for n in spec["nodes"]}
+
+
+def test_swap_rooms_member_labels_nook_follows():
+    from packages.floorplan_core.room_norms import MINIMUM_SIZES as ms
+    s = _rooms_spec("nook")
+    r = apply("swap_rooms", s, {"a": "d", "b": "c"})          # d is a nook: resolves to room L
+    assert _lab(r.spec) == {"a": "kitchen", "b": "bedroom", "c": "living", "d": "bedroom"}
+    assert [n["pos"] for n in r.spec["nodes"]] == [n["pos"] for n in s["nodes"]]
+    assert [(n["kind"], n["room_id"]) for n in r.spec["nodes"]] == \
+        [(n["kind"], n["room_id"]) for n in s["nodes"]]
     d = r.spec["demands"]
-    assert d["a"]["min_edge"] == 3000.0 and d["c"]["min_edge"] == 2400.0
-    assert d["a"]["area_frac"] == 0.3 and d["c"]["area_frac"] == 0.2   # all demands follow the label
-    assert [c["kind"] for c in r.changes] == ["node_label", "node_label"]   # no wall moves
+    assert d["b"]["min_area"] == pytest.approx(ms["bedroom"]["area"] * 0.7)    # share kept
+    assert d["b"]["min_edge"] == ms["bedroom"]["min_edge"]
+    assert d["c"]["min_edge"] == ms["living"]["min_edge"] and d["c"]["min_area"] == ms["living"]["area"]
+    assert d["d"]["min_edge"] == 0.0 and d["d"]["min_area"] == 0.0              # nook: none
+    assert [d[k]["area_frac"] for k in "abcd"] == [0.2, 0.3, 0.25, 0.25]       # stays with the node
 
 
-def test_swap_nodes_reject():
-    s = _labelled()
+def test_swap_rooms_circ_and_stor_keep_labels():
+    s = _rooms_spec("circ")
+    r = apply("swap_rooms", s, {"a": "b", "b": "c"})
+    assert _lab(r.spec) == {"a": "kitchen", "b": "bedroom", "c": "living", "d": "hallway"}
+    assert r.spec["demands"]["d"] == s["demands"]["d"]
+    s2 = _rooms_spec("circ")
+    s2["nodes"][3]["kind"], s2["nodes"][3]["label"] = "stor", "storage"
+    assert _lab(apply("swap_rooms", s2, {"a": "b", "b": "c"}).spec)["d"] == "storage"
+
+
+def test_swap_rooms_private_label_turns_open_edges_to_doors():
+    s = _rooms_spec("nook")
+    r = apply("swap_rooms", s, {"a": "b", "b": "c"})           # bedroom lands on room L
+    conn = lambda sp, u, v: _pair(sp, u, v)[0]["connection"]
+    assert conn(s, "a", "b") == 2 and conn(r.spec, "a", "b") == 1
+    assert "separation" not in _pair(r.spec, "a", "b")[0]
+    assert conn(r.spec, "b", "d") == 2                          # internal edge stays open
+    assert conn(r.spec, "b", "c") == 0
+    assert [c for c in r.changes if c["kind"] == "connection"] == [
+        {"kind": "connection", "u": "a", "v": "b", "from": "open", "to": "door"}]
+    # no private label: edges untouched
+    s3 = _rooms_spec("nook")
+    for n in s3["nodes"]:
+        if n["id"] == "c":
+            n["label"] = "dining"
+    r3 = apply("swap_rooms", s3, {"a": "b", "b": "c"})
+    assert r3.spec["adjacencies"] == s3["adjacencies"]
+
+
+def test_swap_rooms_reject():
+    s = _rooms_spec("nook")
     with pytest.raises(GraphToolRejected):
-        apply("swap_nodes", s, {"a": "a", "b": "a"})
+        apply("swap_rooms", s, {"a": "b", "b": "d"})           # same room
     with pytest.raises(GraphToolRejected):
-        apply("swap_nodes", s, {"a": "a", "b": "nope"})
+        apply("swap_rooms", s, {"a": "a", "b": "nope"})
     with pytest.raises(GraphToolRejected):
-        apply("swap_nodes", s, {"a": "b", "b": "c"})       # same label: no-op
+        apply("swap_rooms", s, {"a": "a", "b": "a"})
+    s["nodes"][2]["label"] = "kitchen"
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("swap_rooms", s, {"a": "a", "b": "c"})           # same label
+    assert "no-op" in ei.value.reason
+
+
+def test_swap_rooms_entry_warning():
+    s = _rooms_spec("nook")                                     # entry b, in room L (living)
+    r = apply("swap_rooms", s, {"a": "b", "b": "c"})
+    assert "entry_private:L" in r.warnings
+    r2 = apply("swap_rooms", s, {"a": "b", "b": "a"})           # kitchen: not private
+    assert not [w for w in r2.warnings if w.startswith("entry_private")]
 
 
 # set_adjacency
@@ -238,7 +316,7 @@ def test_axis_never_changes():
     s = _labelled()
     axes = {w["id"]: w["axis"] for e in s["adjacencies"] for w in e["walls"]}
     r = apply("move_node", s, {"id": "d", "pos": [5, 1]})
-    r = apply("swap_nodes", r.spec, {"a": "a", "b": "d"})
+    r = apply("swap_rooms", r.spec, {"a": "a", "b": "d"})
     assert {w["id"]: w["axis"] for e in r.spec["adjacencies"] for w in e["walls"]} == axes
 
 
@@ -251,7 +329,7 @@ def test_unknown_tool_and_bad_params():
 
 def test_schemas():
     sc = schemas()
-    assert {t["name"] for t in sc} == {"move_node", "set_t", "swap_nodes", "set_adjacency", "set_connection"}
+    assert {t["name"] for t in sc} == {"move_node", "set_t", "swap_rooms", "set_adjacency", "set_connection"}
     for t in sc:
         assert t["description"] and t["params"]["properties"] and t["params"]["required"]
 

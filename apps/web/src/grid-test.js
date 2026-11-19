@@ -734,19 +734,59 @@ export function initGridTest({ getAppState }) {
     if (S.selNodes.length !== 2) { status('select two nodes first (click a node, no drag)', 'warn'); return null; }
     return S.selNodes.slice();
   }
-  // swap (revised 2026-11-18): the two nodes exchange labels; positions and connections stay
-  function swapLabels(a, b) {
+  // swap rooms (decision 2026-11-19, mirror of graph_tools._swap_rooms): a and b stand for their
+  // rooms. Members of kind whole, primary or nook take the other room's label (the label of its
+  // primary or whole node); circ and stor keep theirs. A private label landing on a room turns
+  // every open edge between a member and a node outside the room into a door (live S.edges).
+  const PRIVATE_LABELS = ['masterbedroom', 'bedroom', 'study', 'bathroom'];
+  const normLabel = (l) => String(l || '').toLowerCase().replace(/[\s_-]/g, '');
+  const roomOf = (n) => n.room_id || n.id;
+  const kindOf = (n) => n.kind || 'whole';
+  function roomSwapPlan(a, b) {
     const na = S.rg.nodes.find((n) => n.id === a), nb = S.rg.nodes.find((n) => n.id === b);
-    if (!na || !nb) return;
-    const t = na.label; na.label = nb.label; nb.label = t;
+    if (!na || !nb) return { error: 'unknown node' };
+    const ra = roomOf(na), rb = roomOf(nb);
+    if (ra === rb) return { error: 'swap: a and b are in the same room' };
+    const ma = S.rg.nodes.filter((n) => roomOf(n) === ra), mb = S.rg.nodes.filter((n) => roomOf(n) === rb);
+    const pa = ma.find((n) => ['whole', 'primary'].includes(kindOf(n))), pb = mb.find((n) => ['whole', 'primary'].includes(kindOf(n)));
+    if (!pa || !pb) return { error: 'swap: a room has no primary or whole node' };
+    if (normLabel(pa.label) === normLabel(pb.label)) return { error: 'swap: both rooms have the same label' };
+    return { ma, mb, ra, rb, la: pa.label, lb: pb.label };
+  }
+  function swapRooms(a, b) {
+    const pl = roomSwapPlan(a, b);
+    if (pl.error) return pl;
+    const undo = { kind: 'swap', labels: [], edges: [] };
+    for (const [members, nl] of [[pl.ma, pl.lb], [pl.mb, pl.la]]) {
+      for (const n of members) {
+        if (!['whole', 'primary', 'nook'].includes(kindOf(n))) continue;
+        undo.labels.push([n.id, n.label]); n.label = nl;
+      }
+    }
+    const priv = [];
+    if (PRIVATE_LABELS.includes(normLabel(pl.lb))) priv.push(pl.ra);
+    if (PRIVATE_LABELS.includes(normLabel(pl.la))) priv.push(pl.rb);
+    const roomById = Object.fromEntries(S.rg.nodes.map((n) => [n.id, roomOf(n)]));
+    S.edges.forEach((e, i) => {
+      if (e.connection !== 2) return;
+      const ru = roomById[e.u], rv = roomById[e.v];
+      if (ru === rv || !(priv.includes(ru) || priv.includes(rv))) return;
+      undo.edges.push([i, e]);
+      const d = { ...e, connection: 1 }; delete d.separation; S.edges[i] = d;
+    });
+    replace(); draw(); readout();
+    return { undo };
+  }
+  function restoreSwap(u) {
+    for (const [id, lab] of u.labels) { const n = S.rg.nodes.find((q) => q.id === id); if (n) n.label = lab; }
+    for (const [i, e] of u.edges) S.edges[i] = e;
     replace(); draw(); readout();
   }
   el('gt-t-swap').onclick = () => {
     const ab = needTwo(); if (!ab) return;
-    const la = (S.rg.nodes.find((n) => n.id === ab[0]) || {}).label, lb = (S.rg.nodes.find((n) => n.id === ab[1]) || {}).label;
-    if (la === lb) { status('swap: both nodes have the same label', 'warn'); return; }
-    swapLabels(ab[0], ab[1]);
-    pushStep('swap_nodes', { a: ab[0], b: ab[1] }, { kind: 'swap', a: ab[0], b: ab[1] });
+    const r = swapRooms(ab[0], ab[1]);
+    if (r.error) { status(r.error, 'warn'); return; }
+    pushStep('swap_rooms', { a: ab[0], b: ab[1] }, r.undo);
   };
   function adjacency(present) {
     const ab = needTwo(); if (!ab) return;
@@ -825,7 +865,7 @@ export function initGridTest({ getAppState }) {
     const st = S.steps.pop(); if (!st) return;
     const u = st.undo || {};
     if (u.kind === 'pos') S.pos[u.id] = u.from.slice();
-    else if (u.kind === 'swap') swapLabels(u.a, u.b);
+    else if (u.kind === 'swap') restoreSwap(u);
     else if (u.kind === 'tov') {      // the slider override goes back to the last remaining step for this wall
       const prev = [...S.steps].reverse().find((q) => q.tool === 'set_t' && q.params.wall === u.wall);
       if (prev) S.tOv[u.wall] = prev.params.t; else delete S.tOv[u.wall];

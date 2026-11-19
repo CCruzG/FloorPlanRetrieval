@@ -312,9 +312,14 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'ok
     await page.click('#gt-t-swap');
     const sw = await page.evaluate((x) => { const s = window.__gridTest.state; return { steps: s.steps.map((t) => t.tool), a: s.pos[x.a], b: s.pos[x.b], edges: JSON.stringify(s.edges) }; }, ids);
     const labA1 = await labOf(ids.a), labB1 = await labOf(ids.b);
-    check('swap appends swap_nodes, exchanges labels, keeps positions and connections',
-      sw.steps.join() === 'swap_nodes' && labA1 === labB0 && labB1 === labA0 && sw.a[0] === posA0[0] && sw.b[0] === posB0[0] && sw.edges === edges0,
-      JSON.stringify({ steps: sw.steps, labA0, labB0, labA1, labB1 }));
+    const kindsAB = await page.evaluate((x) => { const n = window.__gridTest.state.rg.nodes; const k = (i) => n.find((q) => q.id === i).kind || 'whole'; return [k(x.a), k(x.b)]; }, ids);
+    const movesLabel = (k) => ['whole', 'primary', 'nook'].includes(k);
+    const expA = movesLabel(kindsAB[0]) ? labB0 : labA0, expB = movesLabel(kindsAB[1]) ? labA0 : labB0;
+    const edgesOnlyConn = await page.evaluate((e0) => { const a = JSON.parse(e0), b = window.__gridTest.state.edges;
+      return a.length === b.length && a.every((e, i) => e.u === b[i].u && e.v === b[i].v && (e.connection === b[i].connection || (e.connection === 2 && b[i].connection === 1))); }, edges0);
+    check('swap rooms appends swap_rooms, swaps member labels, keeps positions; edges change only open to door',
+      sw.steps.join() === 'swap_rooms' && labA1 === expA && labB1 === expB && sw.a[0] === posA0[0] && sw.b[0] === posB0[0] && edgesOnlyConn,
+      JSON.stringify({ steps: sw.steps, labA0, labB0, labA1, labB1, kindsAB }));
     // record a drag as move_node
     await page.check('#gt-rec');
     const mv = await nodeXY(ids.a);
@@ -346,7 +351,7 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'ok
     await page.click('#gt-t-adj-add');
     const st = await page.evaluate(() => window.__gridTest.state.steps.map((t) => ({ tool: t.tool, params: t.params })));
     check('record steps: drag -> move_node, slider -> set_t; adjacency button -> set_adjacency with axis',
-      st.map((t) => t.tool).join() === 'swap_nodes,move_node,set_t,set_adjacency' && st[3].params.present === true && st[3].params.axis === 'x' && st[2].params.wall === ed2.wall, JSON.stringify(st));
+      st.map((t) => t.tool).join() === 'swap_rooms,move_node,set_t,set_adjacency' && st[3].params.present === true && st[3].params.axis === 'x' && st[2].params.wall === ed2.wall, JSON.stringify(st));
     const drawn = await page.evaluate((p) => window.__gridTest.state.edges.some((e) => e.u === p[0] && e.v === p[1]), ids.pair);
     check('the added adjacency is drawn as an edge', drawn);
     const added = await page.evaluate((p) => { const s = window.__gridTest.state;
