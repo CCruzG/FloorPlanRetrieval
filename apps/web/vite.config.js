@@ -31,6 +31,7 @@ const API_ROUTES = [
   "/generate",
   "/relative_grid",
   "/graph_tools",
+  "/placement_agent",
   "/moves/propose",
   "/rplan",
   "/decompose",

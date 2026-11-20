@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -136,8 +137,10 @@ def cli_command(tmp, model):
             + CLI_FLAGS)
 
 
-def run_cli(case, inputs, a, out_dir, init_only=False):
-    """One run through `claude -p` and the MCP server. -> same dict as run_case."""
+def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None):
+    """One run through `claude -p` and the MCP server. -> same dict as run_case.
+    A case name outside CASES (the app route uses "app") passes `inputs` to the server as a
+    JSON file. `timeout_s` kills the CLI after that many seconds and raises TimeoutError."""
     from packages.floorplan_core import graph_tools as G
     from packages.floorplan_core import placement_agent as A
     t0 = time.perf_counter()
@@ -149,6 +152,9 @@ def run_cli(case, inputs, a, out_dir, init_only=False):
         srv.append("--no-image")
     if a.no_rule:
         srv.append("--no-rule")
+    if case not in CASES:
+        (tmp / "inputs.json").write_text(json.dumps(inputs, default=str))
+        srv += ["--inputs", str(tmp / "inputs.json")]
     (tmp / "mcp.json").write_text(json.dumps(
         {"mcpServers": {"placement": {"command": srv[0], "args": srv[1:]}}}))
     (tmp / "system_prompt.txt").write_text(A.SYSTEM_PROMPT)
@@ -159,6 +165,15 @@ def run_cli(case, inputs, a, out_dir, init_only=False):
     proc = subprocess.Popen(cmd, cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True)
     err = None
+    timed_out = []
+    timer = None
+    if timeout_s:
+        def _kill():
+            timed_out.append(True)
+            proc.kill()
+        timer = threading.Timer(timeout_s, _kill)
+        timer.daemon = True
+        timer.start()
     try:
         for ln in proc.stdout:
             try:
@@ -183,11 +198,16 @@ def run_cli(case, inputs, a, out_dir, init_only=False):
                     "subtype", "is_error", "num_turns", "total_cost_usd", "usage", "duration_ms",
                     "result")}
     finally:
+        if timer:
+            timer.cancel()
         try:
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+    if timed_out:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise TimeoutError(f"the CLI run exceeded {timeout_s} s")
     if err or init_only:
         print(json.dumps(cli.get("init"), indent=1), flush=True)
         if err:

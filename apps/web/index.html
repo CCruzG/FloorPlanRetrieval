@@ -744,6 +744,13 @@ details.ss[open] > summary { margin-bottom:8px; }
               <button class="clear-btn" id="gt-t-clear" style="margin:0;width:auto;padding:2px 6px">clear</button>
               <button class="clear-btn" id="gt-t-run" style="margin:0;width:auto;padding:2px 6px" title="POST /graph_tools/run with the step list">run</button>
             </div>
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:4px">
+              <select id="gt-a-mode" title="cli: claude -p on the subscription (up to 300 s). local: Ollama qwen3.8:27b. replay: a recorded transcript file, no model call" style="background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:3px;font-family:var(--mono);font-size:10px"><option value="cli">cli</option><option value="local">local</option><option value="replay">replay</option></select>
+              <input type="file" id="gt-a-file" accept=".json,application/json" title="replay: a transcript JSON from data/outputs/agent/" style="display:none;font-size:10px;max-width:150px">
+              <button class="clear-btn" id="gt-a-run" style="margin:0;width:auto;padding:2px 6px" title="POST /placement_agent/run: the rule pass, then the agent; the returned steps load into the list and run">run agent</button>
+              <span id="gt-a-status" style="font-size:10px;color:#94a3b8"></span>
+            </div>
+            <pre id="gt-agent" style="display:none;margin:4px 0 0;font-size:10px;line-height:1.4;white-space:pre-wrap;max-height:170px;overflow:auto"></pre>
             <pre id="gt-steps" style="margin:4px 0 0;font-size:10px;line-height:1.4;white-space:pre-wrap;max-height:130px;overflow:auto">no steps</pre>
           </div>
         </div>

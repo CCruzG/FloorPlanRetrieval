@@ -1448,6 +1448,26 @@ def graph_tools_schema_route():
     return jsonify({"tools": graph_tools.schemas()})
 
 
+def _graph_base_inputs(body):
+    """Request body -> (base_inputs for graph_tools.run_steps, None) or (None, error response).
+    Shared by /graph_tools/run and /placement_agent/run. The relative realiser only."""
+    parsed, err = _parse_generate_body(body)
+    if err:
+        return None, err
+    (fp, boundary, entrance_point, typed_edges, requirements, swap,
+     mm_per_unit, area_lift, core_block, _core_placement, connections, precedence, node_pos,
+     realiser, t_override) = parsed
+    if realiser == "grid":
+        return None, (jsonify({"error": "graph tools run on the relative realiser"}), 400)
+    return {
+        "fp": fp, "boundary": boundary, "entrance_point": entrance_point,
+        "typed_edges": typed_edges, "requirements": requirements, "swap": swap,
+        "mm_per_unit": mm_per_unit, "area_lift": area_lift, "core_block": core_block,
+        "connections": connections, "precedence": precedence, "node_pos": node_pos,
+        "t_override": t_override, "expand_nodes": body.get("expand_nodes"),
+    }, None
+
+
 @app.route("/graph_tools/run", methods=["POST"])
 def graph_tools_run_route():
     """
@@ -1462,26 +1482,15 @@ def graph_tools_run_route():
         body = request.get_json(force=True, silent=True) or {}
     except Exception:
         return jsonify({"error": "invalid JSON body"}), 400
-    parsed, err = _parse_generate_body(body)
+    base, err = _graph_base_inputs(body)
     if err:
         return err
-    (fp, boundary, entrance_point, typed_edges, requirements, swap,
-     mm_per_unit, area_lift, core_block, _core_placement, connections, precedence, node_pos,
-     realiser, t_override) = parsed
-    if realiser == "grid":
-        return jsonify({"error": "graph tools run on the relative realiser"}), 400
     steps = body.get("steps") or []
     if not isinstance(steps, list):
         return jsonify({"error": "steps must be a list of {tool, params}"}), 400
     from packages.floorplan_core import graph_tools
     try:
-        out = graph_tools.run_steps({
-            "fp": fp, "boundary": boundary, "entrance_point": entrance_point,
-            "typed_edges": typed_edges, "requirements": requirements, "swap": swap,
-            "mm_per_unit": mm_per_unit, "area_lift": area_lift, "core_block": core_block,
-            "connections": connections, "precedence": precedence, "node_pos": node_pos,
-            "t_override": t_override, "expand_nodes": body.get("expand_nodes"),
-        }, steps)
+        out = graph_tools.run_steps(base, steps)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -1511,6 +1520,131 @@ def graph_tools_run_route():
         "initial": out["initial"],
         "stopped_at": out["stopped_at"],
     })
+
+
+
+# ── /placement_agent/run (C7, 2026-11-20): run the placement agent from the app ─
+# Wiring only. The loop is packages.floorplan_core.placement_agent; the CLI runner and the
+# Anthropic adapter are tools/run_placement_agent.py. No `api` mode in the app.
+
+PLACEMENT_AGENT_MODES = ("replay", "cli", "local")
+PLACEMENT_AGENT_OUT = Path(__file__).resolve().parents[2] / "data" / "outputs" / "agent"
+PLACEMENT_CLI_MODEL = "claude-sonnet-5-5"
+PLACEMENT_CLI_TIMEOUT_S = 300
+PLACEMENT_LOCAL_URL = "http://localhost:11434"
+PLACEMENT_LOCAL_MODEL = "qwen3.8:27b"
+
+
+def _placement_tools_module():
+    """tools/run_placement_agent.py as a module (the CLI runner and the Anthropic adapter)."""
+    import sys
+    tools_dir = str(Path(__file__).resolve().parents[2] / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import run_placement_agent
+    return run_placement_agent
+
+
+def _placement_turns(tr):
+    out = []
+    for t in tr.get("turns") or []:
+        for call, res in zip(t.get("tool_calls") or [], t.get("results") or []):
+            out.append({"tool": call.get("name"), "params": call.get("input"),
+                        "why": call.get("why"), "accepted": res.get("accepted"),
+                        "summary": res.get("summary")})
+    return out
+
+
+def _placement_response(tr, base, wall_s, replayed=None):
+    from packages.floorplan_core import graph_tools
+    from packages.floorplan_core import placement_agent
+    rule = tr.get("rule") or {}
+    before = rule.get("sensors_before")
+    if before is None:
+        before = placement_agent._summary(graph_tools.run_steps(base, [])["sensors"])
+    return {
+        "status": tr.get("status"), "reason": tr.get("reason"),
+        "steps": tr.get("steps") or [], "n_rule_steps": tr.get("n_rule_steps", 0),
+        "turns": _placement_turns(tr),
+        "sensors_before": before,
+        "final_sensors": replayed if replayed is not None else tr.get("final_sensors"),
+        "checks_fixed": tr.get("checks_fixed") or [], "checks_broken": tr.get("checks_broken") or [],
+        "claimed_solved_false": bool(tr.get("claimed_solved_false")),
+        "reverted": bool(tr.get("reverted")),
+        "transcript_path": tr.get("transcript_path"), "wall_s": round(wall_s, 2),
+    }
+
+
+@app.route("/placement_agent/run", methods=["POST"])
+def placement_agent_run_route():
+    """
+    Body: the /graph_tools/run body (fp, boundary, entrance_point, typed_edges, requirements,
+    expand_nodes, ...; `steps` is ignored) plus `mode`: "replay" | "cli" | "local" and, for
+    replay, `transcript` (a transcript dict or a file name under data/outputs/agent/).
+    replay: returns the transcript's steps; no model call. cli: `claude -p` through the MCP
+    server (subscription; 300 s). local: Ollama, qwen3.8:27b. cli and local write a transcript
+    with case name "app".
+    Response: {status, reason, steps (rule steps first), n_rule_steps, turns [{tool, params,
+    why, accepted, summary}], sensors_before, final_sensors, checks_fixed, checks_broken,
+    claimed_solved_false, reverted, transcript_path, wall_s}. A CLI or Ollama failure gives
+    HTTP 200 with status "model_error" and the error text in `reason`.
+    """
+    import json as _json
+    import time as _time
+    try:
+        body = request.get_json(force=True, silent=True) or {}
+    except Exception:
+        return jsonify({"error": "invalid JSON body"}), 400
+    mode = body.get("mode")
+    if mode not in PLACEMENT_AGENT_MODES:
+        return jsonify({"error": f"mode must be one of {list(PLACEMENT_AGENT_MODES)}"}), 400
+    base, err = _graph_base_inputs(body)
+    if err:
+        return err
+    from packages.floorplan_core import placement_agent
+    t0 = _time.perf_counter()
+    if mode == "replay":
+        tr = body.get("transcript")
+        if isinstance(tr, str):
+            f = PLACEMENT_AGENT_OUT / Path(tr).name  # a name only: no path components
+            if f.suffix != ".json" or not f.is_file():
+                return jsonify({"error": f"transcript not found: {Path(tr).name}"}), 400
+            tr = _json.loads(f.read_text())
+        if not isinstance(tr, dict) or not isinstance(tr.get("steps"), list):
+            return jsonify({"error": "replay needs `transcript`: a transcript object or file name"}), 400
+        try:
+            replayed = placement_agent.replay(base, tr)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            logger.exception("placement_agent replay failed")
+            return jsonify({"error": str(exc)}), 500
+        return jsonify(_placement_response(tr, base, _time.perf_counter() - t0, replayed))
+
+    def model_error(text):
+        return jsonify({
+            "status": "model_error", "reason": text, "steps": [], "n_rule_steps": 0, "turns": [],
+            "sensors_before": None, "final_sensors": None, "checks_fixed": [],
+            "checks_broken": [], "claimed_solved_false": False, "reverted": False,
+            "transcript_path": None, "wall_s": round(_time.perf_counter() - t0, 2)})
+
+    try:
+        R = _placement_tools_module()
+        if mode == "cli":
+            from types import SimpleNamespace
+            a = SimpleNamespace(model=PLACEMENT_CLI_MODEL, no_image=False, no_rule=False)
+            r = R.run_cli("app", base, a, PLACEMENT_AGENT_OUT, timeout_s=PLACEMENT_CLI_TIMEOUT_S)
+            tr = r["tr"]
+        else:
+            import anthropic
+            client = anthropic.Anthropic(base_url=PLACEMENT_LOCAL_URL, api_key="local", timeout=900)
+            model = R.AnthropicModel(PLACEMENT_LOCAL_MODEL, 16000, client=client)
+            tr = placement_agent.run(base, model, case="app", out_dir=PLACEMENT_AGENT_OUT,
+                                     model_name=PLACEMENT_LOCAL_MODEL)
+    except Exception as exc:  # noqa: BLE001 - CLI or Ollama failure: status, not a 500
+        logger.exception("placement_agent/run failed (%s)", mode)
+        return model_error(f"{type(exc).__name__}: {exc}")
+    return jsonify(_placement_response(tr, base, _time.perf_counter() - t0))
 
 
 # ── /relative_grid endpoint (test view, 2026-11-17) ───────────────────────────

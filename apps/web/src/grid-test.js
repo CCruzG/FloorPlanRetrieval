@@ -249,6 +249,7 @@ export function initGridTest({ getAppState }) {
     steps: [],          // graph tool steps [{tool, params, undo}] sent to /graph_tools/run
     selNodes: [],       // up to two selected node ids (click a node without dragging)
     run: null,          // last /graph_tools/run response
+    agent: null,        // last /placement_agent/run response
     runSeq: 0,
   };
 
@@ -329,7 +330,7 @@ export function initGridTest({ getAppState }) {
       if (data.error) throw new Error(data.error);
       S.rg = data; S.rooms = data.rooms || []; S.edges = data.edges || [];
       S.tOv = {}; S.sel = null; S.sensors = null; renderT();
-      S.steps = []; S.selNodes = []; S.run = null; renderTools(); showRun();
+      S.steps = []; S.selNodes = []; S.run = null; S.agent = null; renderTools(); showRun(); showAgent();
       resetNodes();
       const allWalls = data.pairs.flatMap((p) => p.walls);
       const nd = allWalls.filter((w) => w.degenerate).length;
@@ -915,6 +916,63 @@ export function initGridTest({ getAppState }) {
     renderTools(); showRun(); draw();
   }
   el('gt-t-run').onclick = runTools;
+
+  // placement agent (POST /placement_agent/run): cli, local or replay of a recorded transcript.
+  // The returned steps (rule steps first) replace the step list and run through /graph_tools/run.
+  const modeSel = el('gt-a-mode');
+  const syncMode = () => { el('gt-a-file').style.display = modeSel.value === 'replay' ? '' : 'none'; };
+  modeSel.onchange = syncMode; syncMode();
+  const sens = (s) => (s ? `${s.passed}/${s.total}` + (s.failing && s.failing.length ? ' (failing ' + s.failing.map((c) => c.sensor).join(', ') + ')' : '') : 'n/a');
+  function showAgent() {
+    const box = el('gt-agent'), d = S.agent;
+    if (!d) { box.style.display = 'none'; box.textContent = ''; return; }
+    box.style.display = 'block';
+    const head = [`agent ${d.status}${d.reason ? ': ' + d.reason : ''}`,
+      `sensors before ${sens(d.sensors_before)}; after ${sens(d.final_sensors)}${d.reverted ? '; REVERTED to the rule state' : ''}${d.claimed_solved_false ? '; solved claim false' : ''}`,
+      `${d.steps.length} steps (${d.n_rule_steps} rule), fixed ${(d.checks_fixed || []).join(', ') || '-'}, broken ${(d.checks_broken || []).join(', ') || '-'}, ${d.wall_s} s`];
+    const rows = (d.turns || []).map((t, i) => {
+      const pr = Object.entries(t.params || {}).map(([k, v]) => `${k}=${typeof v === 'number' ? Number(v).toFixed(3) : JSON.stringify(v)}`).join(' ');
+      return `${t.accepted ? 'ok' : 'X '} ${i + 1}. ${t.tool} ${pr}\n     why: ${t.why || ''}\n     ${t.summary || ''}`;
+    });
+    box.textContent = head.concat(rows).join('\n');
+  }
+  async function runAgent() {
+    if (!S.rg) { status('retrieve a plan first', 'warn'); return; }
+    const mode = modeSel.value;
+    const body = {
+      fp: S.plans[S.rank], boundary: S.boundary, entrance_point: S.entrance, expand_nodes: S.expand, mode,
+      typed_edges: S.edgeTypes.map((t, k) => (t ? { edge_index: k, type: t } : null)).filter(Boolean),
+      requirements: S.req,
+    };
+    if (mode === 'replay') {
+      const f = el('gt-a-file').files[0];
+      if (!f) { status('replay: choose a transcript JSON file', 'warn'); return; }
+      try { body.transcript = JSON.parse(await f.text()); } catch (err) { status('transcript is not JSON', 'err'); return; }
+    }
+    const seq = ++S.runSeq;
+    const t0 = Date.now(), st = el('gt-a-status');
+    const tick = () => { st.textContent = `agent ${mode} running ${Math.round((Date.now() - t0) / 1000)} s`; };
+    tick(); const timer = setInterval(tick, 1000);
+    el('gt-a-run').disabled = true;
+    let data = null;
+    try {
+      ({ data } = await postJsonWithTimeout('/placement_agent/run', body, { timeoutMs: mode === 'cli' ? 330000 : mode === 'local' ? 1800000 : 120000 }));
+      if (data.error) throw new Error(data.error);
+    } catch (err) {
+      if (seq === S.runSeq) { status(`agent failed (${err.message})`, 'err'); S.agent = { status: 'error', reason: err.message, steps: [], n_rule_steps: 0, turns: [], wall_s: Math.round((Date.now() - t0) / 1000) }; showAgent(); }
+      data = null;
+    } finally {
+      clearInterval(timer); el('gt-a-run').disabled = false;
+      if (seq === S.runSeq) st.textContent = '';
+    }
+    if (!data || seq !== S.runSeq) return;       // a newer request (agent or run) owns the panel
+    S.agent = data;
+    S.steps = data.steps.map(({ tool, params }) => ({ tool, params, undo: null }));
+    status(`agent ${data.status}: ${data.steps.length} step(s) loaded, running them`, data.status === 'solved' || data.status === 'no_handover' ? 'ok' : 'warn');
+    showAgent(); renderTools();
+    await runTools();
+  }
+  el('gt-a-run').onclick = runAgent;
   function showRun() {
     const box = el('gt-obs');
     const d = S.run;
@@ -1068,7 +1126,7 @@ export function initGridTest({ getAppState }) {
   window.addEventListener('resize', () => { if (panel.style.display !== 'none') { fitView(); draw(); } });
 
   // test hook: lets the e2e script read the live state without a debug route
-  window.__gridTest = { state: S, placeLines, computeCells, generate, runSensors, runTools, toggleSelect };
+  window.__gridTest = { state: S, placeLines, computeCells, generate, runSensors, runTools, runAgent, toggleSelect };
 
   refreshLibrary(); renderTools();
   return {
