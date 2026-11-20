@@ -7,6 +7,7 @@ State = the list of accepted steps (the rule's steps first); `run_steps` replays
 `replay(base_inputs, transcript) -> sensors` reproduces the final sensors.
 """
 import base64
+import copy
 import datetime
 import hashlib
 import json
@@ -14,12 +15,12 @@ import time
 from pathlib import Path
 
 from . import graph_tools as G
-from .placement_digest import DIGEST_VERSION, observe_digest
+from .placement_digest import DIGEST_VERSION, circulation_m2, observe_digest
 from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p1"
+PROMPT_VERSION = "p2"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -31,8 +32,9 @@ Goal, in order:
 1. Clear the failing checks.
 2. Leave no passing check broken when you finish.
 3. Give every room a min_room_size margin of at least 0.10 m (min side minus min edge).
-4. Use the fewest steps.
-5. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not move a deficit from one room to another.
+4. Keep circulation (hallways and circulation space) as small as possible. Do not make a room smaller to enlarge circulation unless the larger circulation enables a door (shared wall of at least 0.9 m) or an adjacency.
+5. Use the fewest steps.
+6. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not move a deficit from one room to another.
 
 Sensors (all judge the realised plan):
 - reachability: every room can be reached from the entry room through doors or open edges.
@@ -40,20 +42,23 @@ Sensors (all judge the realised plan):
 - entrance_valid: the entry room is a transit room.
 - daylight: every habitable room, or a room in its open-plan group, has a light intake: an external wall contact of at least 0.8 m, or a lit balcony wall opened by a door or open edge.
 - room_depth: habitable room depth to the nearest light intake is at most 6.75 m (9 m for an open group with a kitchen and a living or dining room).
-- min_room_size: each room fits a square of its min edge and has usable area of at least its min area. Minimums are in room_norms.py (MINIMUM_SIZES). Where BADS (Victorian Better Apartment Design Standards) gives a value, that value is the basis; the kitchen minimum is a project decision. In m2 and m: living 15, 3.0; master bedroom 12, 3.0; bedroom 9, 3.0; kitchen 6, 2.4; dining 8, 2.4; bathroom 3.5, 1.5; hallway 2, 0.9; storage 1.5, 0.9; balcony 4, 1.2. A kitchen open to the living room is judged jointly with it: the open component needs the living minimum plus 5 m2, and the kitchen alone needs 3.5 m2. Its width minimum is 1.2 m only when the open wall lies along a long side of the kitchen, covers at least 60% of that side and is at least 1.8 m long; otherwise it stays 2.4 m. An open wall under 1.2 m does not count as open for this rule. An open-plan group is judged on the label's full minimum.
+- min_room_size: each room fits a square of its min edge and has usable area of at least its min area. Minimums in m2 and m: living 15, 3.0; master bedroom 12, 3.0; bedroom 9, 3.0; kitchen 6, 2.4; dining 8, 2.4; bathroom 3.5, 1.5; hallway 2, 0.9; storage 1.5, 0.9; balcony 4, 1.2. A kitchen open to the living room is judged jointly with it: the open component needs the living minimum plus 5 m2, and the kitchen alone needs 3.5 m2. Its width minimum is 1.2 m only when the open wall lies along a long side of the kitchen, covers at least 60% of that side and is at least 1.8 m long; otherwise it stays 2.4 m. An open wall under 1.2 m does not count as open for this rule. An open-plan group is judged on the label's full minimum.
 - node_in_room (soft): each node lies inside its own room.
 The observation lists min side as the shorter side of the room bounding box. The sensor uses the fitted square, so a bounding box margin is a guide, not the verdict. Read the failing checks first.
 
 Tools. Each call is one step. A rejected step changes nothing; you may try another. Positions and wall coordinates are in Spec units; metres = units times m_per_unit.
 - move_node: moves one node inside the boundary. Walls keep their t and follow the node. Boundary, adjacencies, labels and other nodes stay.
-- set_t: sets t of one wall. The wall keeps its axis and its two nodes. Nodes do not move. Walls of one line sit at one coordinate; moving a line means setting t on each wall of that line.
+- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives, per candidate line, the current coordinate, the allowed range, a target for the failing room and a limit for each other room on the line (bbox estimates). Use the target and the limits to pick a value in one step. Do not probe with small moves. The sensor is the verdict, so check the result.
+- set_t: sets t of one wall. Use it only to move a single wall. The wall keeps its axis and its two nodes. Nodes do not move. Walls of one line sit at one coordinate.
 - swap_rooms: exchanges the labels of two rooms. Ids, positions, adjacencies and walls stay. Hallway and storage nodes keep their labels. Minimums follow the new label. A bedroom or bathroom label turns open edges into doors; each door needs a shared wall of at least 0.9 m.
 - set_adjacency: adds or removes one adjacency. It sets no connection type. The entry room keeps at least one adjacency.
 - set_connection: changes the type (wall, door, open) of an existing adjacency. Nothing else changes. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
 - undo_last: drops your last accepted step. It cannot drop the rule's steps.
 - finish: ends the run with status solved, stuck or needs_topology and a reason. The harness checks a solved claim. A failing check, or a room margin under 0.10 m, marks the claim false.
 
-No tool edits the boundary, the entrance, edge types or room demands. Budget: 16 tool calls; at most 8 of them undo_last or rejected. Each result shows the new state, checks fixed and broken, and the plan image."""
+Every call needs a why: one sentence that gives the reason for the call.
+
+No tool edits the boundary, the entrance, edge types or room demands. Budget: 16 tool calls; at most 8 of them undo_last or rejected. Each result shows the new state, checks fixed and broken, the circulation area and its change from the start, and the plan image."""
 
 
 # -- helpers ---------------------------------------------------------------------------
@@ -102,6 +107,23 @@ def _input_hash(base_inputs):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+WHY = {"type": "string", "description": "One sentence: the reason for this call."}
+
+
+def _with_why(schema):
+    sch = copy.deepcopy(schema)
+    sch["properties"] = {**sch.get("properties", {}), "why": WHY}
+    sch["required"] = list(sch.get("required", [])) + ["why"]
+    return sch
+
+
+def _split_why(params):
+    """-> (params without `why`, why or None)."""
+    params = params if isinstance(params, dict) else {}
+    why = params.get("why")
+    return {k: v for k, v in params.items() if k != "why"}, (None if why is None else str(why))
+
+
 def _tools():
     out = [{"name": s["name"], "description": s["description"], "input_schema": s["params"]}
            for s in G.schemas()]
@@ -116,6 +138,8 @@ def _tools():
                     "reason": {"type": "string"},
                     "rooms": {"type": "array", "items": {"type": "string"}}},
                     "required": ["status", "reason"]}})
+    for t in out:
+        t["input_schema"] = _with_why(t["input_schema"])
     return out
 
 
@@ -129,9 +153,9 @@ def _png_block(png):
                                         "data": base64.b64encode(png).decode()}}
 
 
-def _state_text(state, handover=None):
+def _state_text(state, handover=None, start_circ=None):
     obs = state["observation"]
-    return observe_digest(obs, handover, state["spec"])
+    return observe_digest(obs, handover, state["spec"], start_circ_m2=start_circ)
 
 
 def _image(state, case):
@@ -157,6 +181,7 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
         "rule": None, "initial": None, "turns": [], "steps": [], "n_rule_steps": 0,
         "final_sensors": None, "status": None, "reason": None, "finish": None,
         "checks_fixed": [], "checks_broken": [], "claimed_solved_false": False,
+        "model_steps_attempted": [], "reverted": False,
         "input_tokens": 0, "output_tokens": 0, "wall_time_s": None,
     }
     images = []  # (name, bytes), written at the end when out_dir is set
@@ -177,11 +202,20 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
     tr["n_rule_steps"] = len(steps)
     n_rule = len(steps)
     state = G.run_steps(base_inputs, steps)
+    start_state = state
     start_sensors = state["sensors"]
+    start_circ = circulation_m2(state["observation"])
     tr["steps"] = steps
 
     def finish_run(status, reason):
+        nonlocal state
         tr["status"], tr["reason"] = status, reason
+        tr["model_steps_attempted"] = [dict(x) for x in steps[n_rule:]]
+        # Only a solved finish keeps the model's state; any other stop returns the rule's state.
+        if status != "solved" and len(steps) > n_rule:
+            tr["reverted"] = True
+            del steps[n_rule:]
+            state = start_state
         tr["steps"] = list(steps)
         tr["final_sensors"] = _summary(state["sensors"])
         fx, bk = _delta(start_sensors, state["sensors"])
@@ -200,7 +234,7 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
     if use_rule and handover is None:
         return finish_run("no_handover", "rule pass left no failing check")
 
-    digest = _state_text(state, handover)
+    digest = _state_text(state, handover, start_circ)
     first = [{"type": "text", "text": _first_text(handover, digest, n_rule)}]
     img_name = None
     if with_image:
@@ -226,8 +260,10 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
         text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
         uses = [b for b in content if b.get("type") == "tool_use"]
         turn = {"n": len(tr["turns"]), "text": text, "stop_reason": resp.get("stop_reason"),
-                "tool_calls": [{"id": u.get("id"), "name": u.get("name"), "input": u.get("input")}
-                               for u in uses], "results": []}
+                "tool_calls": [{"id": u.get("id"), "name": u.get("name"),
+                                "input": _split_why(u.get("input"))[0],
+                                "why": _split_why(u.get("input"))[1]} for u in uses],
+                "results": []}
         tr["turns"].append(turn)
         if not uses:
             return finish_run("no_tool_call", "the model replied without a tool call")
@@ -236,9 +272,10 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
         ended = None
         for u in uses:
             calls += 1
-            name, params = u.get("name"), u.get("input")
-            params = params if isinstance(params, dict) else {}
-            res = {"id": u.get("id"), "tool": name, "accepted": False, "summary": None, "image": None}
+            name = u.get("name")
+            params, why_call = _split_why(u.get("input"))
+            res = {"id": u.get("id"), "tool": name, "why": why_call, "accepted": False,
+                   "summary": None, "image": None}
             turn["results"].append(res)
             block = {"type": "tool_result", "tool_use_id": u.get("id")}
             if name == "finish":
@@ -270,10 +307,10 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
                                                      fixed=fx, broken=bk, case=case,
                                                      with_image=with_image, res=res,
                                                      add_image=add_image, changes=None,
-                                                     warnings=None))
+                                                     warnings=None, start_circ=start_circ))
             else:
                 step = {"tool": name, "params": params}
-                why = None
+                why = None  # rejection reason (the model's `why` is why_call)
                 try:
                     new = G.run_steps(base_inputs, steps + [step])
                     if new["stopped_at"] is not None:
@@ -296,7 +333,8 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
                                                      with_image=with_image, res=res,
                                                      add_image=add_image,
                                                      changes=entry.get("changes"),
-                                                     warnings=entry.get("warnings")))
+                                                     warnings=entry.get("warnings"),
+                                                     start_circ=start_circ))
             results.append(block)
             if calls >= bud["max_tool_calls"] or bad > bud["max_bad_calls"]:
                 break
@@ -324,7 +362,7 @@ def _first_text(handover, digest, n_rule):
 
 
 def _ok_content(state, handover, lead, fixed, broken, case, with_image, res, add_image,
-                changes, warnings):
+                changes, warnings, start_circ=None):
     s = _summary(state["sensors"])
     lines = [lead]
     if changes:
@@ -333,11 +371,14 @@ def _ok_content(state, handover, lead, fixed, broken, case, with_image, res, add
         lines.append("Warnings: " + _compact(warnings, 400))
     lines.append(f"Sensors {s['passed']}/{s['total']} passed. Checks fixed: {fixed or 'none'}. "
                  f"Checks broken: {broken or 'none'}.")
+    circ = circulation_m2(state["observation"])
+    if start_circ is not None:
+        lines.append(f"Circulation {circ:g} m2; change from start {circ - start_circ:+.2f} m2.")
     tight = _tight_rooms(state["observation"])
     if tight:
         lines.append("Rooms with side margin under 0.10 m: " + ", ".join(
             f"{r} {m['side_margin_m']:+.2f} m" for r, m in tight.items()))
-    lines.append("Current state:\n" + _state_text(state, handover))
+    lines.append("Current state:\n" + _state_text(state, handover, start_circ))
     blocks = [{"type": "text", "text": "\n".join(lines)}]
     if with_image:
         png = _image(state, case)

@@ -1,15 +1,16 @@
 """Placement digest (C2, 2026-11-19): compact plain text of one observation for a language
 model. Pure: no I/O, no globals, no Flask, no network.
 
-`observe_digest(obs, handover=None, spec=None) -> str`. `obs` is `graph_tools.observe` output.
+`observe_digest(obs, handover=None, spec=None, start_circ_m2=None) -> str`. `obs` is `graph_tools.observe` output.
 Same input gives the same string. Numbers are rounded to 2 decimals. Rooms and walls are
 ordered by id. Open components use the id-prefix groups the sensors use (nodes `r_0/primary`,
 `r_0/circ1` form group `r_0`); when `spec` is given, edges with connection 2 join groups too.
 """
 from . import graph_tools as G  # noqa: F401  (observation shape owner)
 
-DIGEST_VERSION = "d1"
+DIGEST_VERSION = "d2"
 EPS = 1e-6
+MARGIN_M = 0.10  # target and limit margin over the min edge (m)
 
 
 def _n(v):
@@ -35,6 +36,75 @@ def _candidates(obs, rid, room):
            if w["axis"] == a and not w["degenerate"] and not w["fixed"]
            and rid in [str(p) for p in w["pair"]]]
     return a, out
+
+
+def circulation_m2(obs):
+    """Total area (m2) of hallway rooms and nodes whose id contains /circ."""
+    tot = 0.0
+    for nid, r in obs["rooms"].items():
+        if r.get("label") == "hallway" or "/circ" in nid:
+            tot += r.get("area_m2") or 0.0
+    return round(tot, 4)
+
+
+def _line_guidance(obs, rid, room, axis, cands):
+    """Per candidate line: current coordinate, allowed range, bbox-estimate target for the
+    failing room and bbox-estimate limits for the other rooms on the line. Metres."""
+    ai = 0 if axis == "x" else 1
+    walls = sorted(obs["walls"], key=lambda w: str(w["id"]))
+    lines = obs.get("lines") or {}
+    out, seen = [], set()
+    need = None
+    if room.get("min_edge_m") is not None and room.get("min_side_m") is not None:
+        need = room["min_edge_m"] + MARGIN_M - room["min_side_m"]
+    for c in cands:
+        ln = c["line"]
+        if ln in seen:
+            continue
+        seen.add(ln)
+        on = [w for w in walls if w["line"] == ln and w["axis"] == axis and not w["degenerate"]]
+        coord = c["coord_m"]
+        li = lines.get(ln) or {}
+        rng = li.get("range_m")
+        head = f"    line {ln} (walls {', '.join(str(w['id']) for w in on)}): now {_n(coord)} m"
+        if rng:
+            head += f"; range {_n(rng[0])} to {_n(rng[1])} m" + (" (empty)" if li.get("range_empty") else "")
+        out.append(head)
+        npos = room["pos_m"][ai] if room.get("pos_m") else None
+        if coord is None or npos is None:
+            continue
+        d = 1.0 if coord > npos else -1.0
+        tgt = None
+        if need is not None and need > EPS:
+            tgt = coord + d * need
+            line = f"      target {_n(tgt)} m: {rid} reaches min edge + {MARGIN_M:g} m (bbox estimate, line moves {'up' if d > 0 else 'down'} by {_n(need)} m)"
+            if rng and not (rng[0] - EPS <= tgt <= rng[1] + EPS):
+                line += "; outside range"
+            out.append(line)
+        elif need is not None:
+            out.append(f"      target: {rid} is already at min edge + {MARGIN_M:g} m on this axis")
+        others = []
+        for w in on:
+            for x in w["pair"]:
+                x = str(x)
+                if x != rid and x not in others:
+                    others.append(x)
+        for x in sorted(others):
+            r = obs["rooms"].get(x)
+            if not r or not r.get("pos_m") or r.get("min_edge_m") is None or not r.get("bbox_m"):
+                continue
+            if (r["pos_m"][ai] - coord) * d <= 0:
+                out.append(f"      {x}: on the failing side, grows as the line moves")
+                continue
+            lim = coord + d * (r["bbox_m"][ai] - r["min_edge_m"] - MARGIN_M)
+            note = ""
+            if (lim - coord) * d < 0:
+                note = "; already under the margin"
+            elif tgt is not None and (tgt - lim) * d > EPS:
+                note = f"; reached before the target ({_n(tgt)} m)"
+            out.append(f"      limit {_n(lim)} m: {x} falls to margin {MARGIN_M:g} m "
+                       f"(bbox estimate{note})")
+    return out
 
 
 def _components(obs, spec):
@@ -66,7 +136,7 @@ def _components(obs, spec):
     return [sorted(m) for m in comps.values() if len(m) > 1]
 
 
-def observe_digest(obs, handover=None, spec=None):
+def observe_digest(obs, handover=None, spec=None, start_circ_m2=None):
     rooms = obs["rooms"]
     sens = obs["sensors"]
     L = []
@@ -109,6 +179,9 @@ def observe_digest(obs, handover=None, spec=None):
                 L.append(f"    {w['id']} axis {w['axis']} t {_n(w['t'])} line {w['line']} "
                          f"coord {_n(w['coord_m'])} m gap {_n(w['gap_m'])} m"
                          + (f"; same line: {', '.join(mates)}" if mates else ""))
+            L.append("  line guidance (metres; targets and limits are bbox estimates, the sensor "
+                     "is the verdict):")
+            L.extend(_line_guidance(obs, rid, r, axis, cands))
     comps = _components(obs, spec)
     L.append("")
     L.append("OPEN COMPONENTS" + ("" if comps else ": none"))
@@ -116,6 +189,12 @@ def observe_digest(obs, handover=None, spec=None):
         total = sum((rooms[x]["area_m2"] or 0.0) for x in m)
         labels = ", ".join(f"{x} {rooms[x]['label']}" for x in m)
         L.append(f"{len(m)} nodes, {_n(total)} m2: {labels}")
+    circ = circulation_m2(obs)
+    line = f"CIRCULATION {_n(circ)} m2 (hallway rooms and /circ nodes)"
+    if start_circ_m2 is not None:
+        line += f"; start {_n(start_circ_m2)} m2; change {circ - start_circ_m2:+.2f} m2"
+    L.append("")
+    L.append(line)
     L.append("")
     L.append("PASSING ROOMS")
     for rid in sorted(rooms):

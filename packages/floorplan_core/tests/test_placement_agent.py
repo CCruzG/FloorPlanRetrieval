@@ -80,11 +80,17 @@ def test_tools_and_prompt(inp001b):
     m = Scripted([finish("stuck")])
     A.run(inp001b, m, with_image=False, use_rule=False)
     names = [t["name"] for t in m.calls[0]["tools"]]
-    assert names == ["move_node", "set_t", "swap_rooms", "set_adjacency", "set_connection",
-                     "undo_last", "finish"]
+    assert names == ["move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
+                     "set_connection", "undo_last", "finish"]
+    assert A.PROMPT_VERSION == "p2"
+    assert "set_line" in A.SYSTEM_PROMPT and "Keep circulation" in A.SYSTEM_PROMPT
+    assert "Do not move a deficit from one room to another." in A.SYSTEM_PROMPT
     assert all({"name", "description", "input_schema"} <= set(t) for t in m.calls[0]["tools"])
     assert m.calls[0]["system"] == A.SYSTEM_PROMPT
-    assert len(A.SYSTEM_PROMPT.split()) < 900
+    assert len(A.SYSTEM_PROMPT.split()) < 1100
+    for t in m.calls[0]["tools"]:
+        assert "why" in t["input_schema"]["properties"], t["name"]
+        assert "why" in t["input_schema"]["required"], t["name"]
 
 
 def test_scripted_rule_steps_match_rule(inp001b, rule001b):
@@ -92,7 +98,7 @@ def test_scripted_rule_steps_match_rule(inp001b, rule001b):
     rs = rule001b["steps"]
     m = Scripted([resp(use(s["tool"], s["params"])) for s in rs] + [finish("solved")])
     tr = A.run(inp001b, m, with_image=False, use_rule=False)
-    assert tr["steps"] == rs
+    assert tr["steps"] == rs and tr["reverted"] is False
     assert tr["final_sensors"] == rule001b["sensors_after"]
     assert tr["status"] == "solved"
     # daylight still fails on 001b, so the solved claim is false
@@ -145,7 +151,8 @@ def test_budget_stop_at_16_tool_calls(inp001b):
     tr = A.run(inp001b, m, with_image=False, use_rule=False)
     assert tr["status"] == "budget"
     assert len(m.calls) == 16
-    assert len(tr["steps"]) == 16
+    assert tr["steps"] == []                     # reverted to the rule's (here empty) state
+    assert len(tr["model_steps_attempted"]) == 16 and tr["reverted"] is True
 
 
 def test_budget_bad_calls_and_tokens(inp001b):
@@ -185,9 +192,76 @@ def test_model_error_and_no_tool_call(inp001b):
 def test_replay_gives_final_sensors(inp001b, rule001b):
     from packages.floorplan_core import placement_agent as A
     rs = rule001b["steps"]
-    m = Scripted([resp(use(s["tool"], s["params"])) for s in rs] + [finish("stuck")])
+    m = Scripted([resp(use(s["tool"], s["params"])) for s in rs] + [finish("solved")])
     tr = A.run(inp001b, m, with_image=False, use_rule=False)
     assert A.replay(inp001b, tr) == tr["final_sensors"] == rule001b["sensors_after"]
+
+
+def _extra_step(n=0):
+    return resp(use("set_t", {"wall": "p5w0", "t": round(0.31 + 0.01 * n, 2),
+                              "why": "probe"}))
+
+
+def test_revert_on_stuck_keeps_rule_state(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([_extra_step(), _extra_step(1), finish("stuck")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=True)
+    assert tr["status"] == "stuck" and tr["reverted"] is True
+    assert tr["steps"] == rule001b["steps"]
+    assert [x["tool"] for x in tr["model_steps_attempted"]] == ["set_t", "set_t"]
+    assert tr["final_sensors"] == rule001b["sensors_after"]
+    assert tr["checks_broken"] == [] and tr["checks_fixed"] == []
+    assert A.replay(inp001b, tr) == tr["final_sensors"]
+
+
+def test_revert_on_budget_and_other_stops(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([_extra_step(i) for i in range(30)])
+    tr = A.run(inp001b, m, with_image=False, use_rule=True)
+    assert tr["status"] == "budget" and tr["reverted"] is True
+    assert tr["steps"] == rule001b["steps"] and len(tr["model_steps_attempted"]) == 16
+    assert A.replay(inp001b, tr) == tr["final_sensors"] == rule001b["sensors_after"]
+    for script, status in (([_extra_step(), finish("needs_topology", "x")], "needs_topology"),
+                           ([_extra_step()], "model_error"),
+                           ([_extra_step(), resp(text="done")], "no_tool_call")):
+        tr = A.run(inp001b, Scripted(script), with_image=False, use_rule=True)
+        assert tr["status"] == status and tr["reverted"] is True
+        assert tr["steps"] == rule001b["steps"] and len(tr["model_steps_attempted"]) == 1
+        assert tr["final_sensors"] == rule001b["sensors_after"]
+
+
+def test_solved_keeps_model_state_even_when_claim_false(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([_extra_step(), finish("solved")])
+    tr = A.run(inp001b, m, with_image=False, use_rule=True)
+    assert tr["status"] == "solved" and tr["reverted"] is False
+    assert tr["claimed_solved_false"] is True        # daylight still fails on 001b
+    assert len(tr["steps"]) == len(rule001b["steps"]) + 1
+    assert tr["model_steps_attempted"] == tr["steps"][-1:]
+    assert A.replay(inp001b, tr) == tr["final_sensors"]
+
+
+def test_why_is_stripped_from_steps_and_kept_in_transcript(inp001b, rule001b):
+    from packages.floorplan_core import placement_agent as A
+    step = rule001b["steps"][0]
+    m = Scripted([resp(use(step["tool"], {**step["params"], "why": "lift the kitchen"})),
+                  resp(use("finish", {"status": "solved", "reason": "r", "why": "all clear"}))])
+    tr = A.run(inp001b, m, with_image=False, use_rule=False)
+    assert tr["steps"] == [step]
+    assert "why" not in json.dumps(tr["steps"])
+    assert tr["turns"][0]["tool_calls"][0]["why"] == "lift the kitchen"
+    assert "why" not in tr["turns"][0]["tool_calls"][0]["input"]
+    assert tr["turns"][0]["results"][0]["why"] == "lift the kitchen"
+    assert tr["turns"][1]["tool_calls"][0]["why"] == "all clear"
+    assert tr["model_steps_attempted"] == [step]
+
+
+def test_step_result_reports_circulation(inp001b):
+    from packages.floorplan_core import placement_agent as A
+    m = Scripted([_extra_step(), finish("stuck")])
+    A.run(inp001b, m, with_image=False, use_rule=True)
+    txt = json.dumps(_results(m.calls[1])[0]["content"])
+    assert "Circulation" in txt and "change from start" in txt
 
 
 def test_image_flag(inp001b):

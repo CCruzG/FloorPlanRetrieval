@@ -18,6 +18,8 @@ rule are not touched.
 Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
     move_node     {id, pos}              set nodes[].pos. Inside the boundary. Walls follow by t.
     set_t         {wall, t}              t of one wall by wall id. t in [-0.25, 1.25].
+    set_line      {line, coord_m}        move every non-degenerate wall of a free line to one
+                                         coordinate in metres (t per wall from the coordinate).
     swap_rooms    {a, b}                 the two rooms exchange labels (see _swap_rooms);
                                          positions and adjacencies stay per node.
     set_adjacency {u, v, present, axis?} add or remove an adjacency (and its walls).
@@ -217,6 +219,74 @@ def _set_t(spec, p):
     old = float(w["t"])
     w["t"] = t
     return _finish(spec, out, [{"kind": "wall_t", "wall": wid, "from": old, "to": t}])
+
+
+def _wall_t_range(spec, e, w, pos):
+    """Coordinate range (Spec units) one wall can take with t in [T_MIN, T_MAX]; None when the
+    node gap is zero."""
+    a = _ai(w["axis"])
+    pu, pv = pos[str(e["u"])][a], pos[str(e["v"])][a]
+    if abs(pv - pu) < 1e-12:
+        return None
+    c0, c1 = pu + T_MIN * (pv - pu), pu + T_MAX * (pv - pu)
+    return min(c0, c1), max(c0, c1)
+
+
+def line_ranges(spec):
+    """{line id: {axis, fixed, walls, coord, lo, hi}} in Spec units for lines that have a
+    non-degenerate wall. lo..hi = intersection over the walls of the T_MIN..T_MAX range
+    (lo > hi: empty). coord = coordinate of the first wall now."""
+    pos = _pos_map(spec)
+    out = {}
+    for e, w in _all_walls(spec):
+        if w.get("t") is None or not w.get("line"):
+            continue
+        rng = _wall_t_range(spec, e, w, pos)
+        if rng is None:
+            continue
+        d = out.setdefault(w["line"], {"axis": w["axis"], "fixed": False, "walls": [],
+                                       "coord": wall_coordinate(spec, e, w, pos),
+                                       "lo": -math.inf, "hi": math.inf})
+        d["fixed"] = d["fixed"] or bool(w.get("fixed"))
+        d["walls"].append(w.get("id"))
+        d["lo"], d["hi"] = max(d["lo"], rng[0]), min(d["hi"], rng[1])
+    return out
+
+
+def _set_line(spec, p):
+    line = p.get("line")
+    coord_m = _num(p.get("coord_m"), "coord_m")
+    out = copy.deepcopy(spec)
+    all_on_line = [(e, w) for e, w in _all_walls(out) if w.get("line") == line]
+    if not all_on_line:
+        raise GraphToolRejected(f"unknown line {line!r}")
+    if any(w.get("fixed") for _e, w in all_on_line):
+        raise GraphToolRejected(f"line {line} is fixed")
+    walls = [(e, w) for e, w in all_on_line if w.get("t") is not None]
+    if not walls:
+        raise GraphToolRejected(f"line {line} has no non-degenerate wall")
+    coord = coord_m / (_mm_per_unit(out) / 1000.0)
+    pos = _pos_map(out)
+    new_t = {}
+    for e, w in walls:
+        a = _ai(w["axis"])
+        pu, pv = pos[str(e["u"])][a], pos[str(e["v"])][a]
+        if abs(pv - pu) < 1e-12:
+            raise GraphToolRejected(f"wall {w['id']} has no node gap on its axis")
+        t = (coord - pu) / (pv - pu)
+        if not (T_MIN <= t <= T_MAX):
+            raise GraphToolRejected(f"line {line} at {coord_m:.4g} m puts wall {w['id']} at t "
+                                    f"{t:.4g}, outside [{T_MIN}, {T_MAX}]")
+        new_t[w["id"]] = t
+    changes = []
+    for e, w in walls:
+        old = float(w["t"])
+        if abs(old - new_t[w["id"]]) >= 1e-9:
+            changes.append({"kind": "wall_t", "wall": w["id"], "from": old, "to": new_t[w["id"]]})
+            w["t"] = new_t[w["id"]]
+    if not changes:
+        raise GraphToolRejected("no-op: line is already at this coordinate")
+    return _finish(spec, out, changes)
 
 
 def _room_members(spec, node):
@@ -461,6 +531,16 @@ TOOLS = {
                         "t in [-0.25, 1.25]."),
         "params": {"wall": {"type": "string", "required": True, "description": "wall id, e.g. p0w1"},
                    "t": {"type": "number", "required": True, "description": "ratio, -0.25 to 1.25"}}},
+    "set_line": {
+        "fn": _set_line,
+        "description": ("Move one line to a coordinate in metres. Every non-degenerate wall of the "
+                        "line moves to coord_m (Spec coordinate times m_per_unit), each wall getting "
+                        "its own t. The line keeps its axis. Rejected: unknown line, a fixed line, a "
+                        "coordinate that puts a wall's t outside [-0.25, 1.25], no change. The "
+                        "observation lists the range each free line can take."),
+        "params": {"line": {"type": "string", "required": True, "description": "line id, e.g. x1"},
+                   "coord_m": {"type": "number", "required": True,
+                               "description": "new coordinate of the line in metres"}}},
     "swap_rooms": {
         "fn": _swap_rooms,
         "description": ("Swap the room types of two rooms. a and b are node ids of any node; each "
@@ -651,6 +731,11 @@ def observe(spec, plan, sensors):
                                for a in ("x", "y")}},
         "rooms": rooms,
         "walls": walls,
+        "lines": {k: {"axis": d["axis"], "fixed": d["fixed"], "walls": sorted(map(str, d["walls"])),
+                      "coord_m": None if d["coord"] is None else round(d["coord"] * m_per, 4),
+                      "range_m": [round(d["lo"] * m_per, 4), round(d["hi"] * m_per, 4)],
+                      "range_empty": d["lo"] > d["hi"]}
+                  for k, d in sorted(line_ranges(spec).items())},
         "sensors": {"passed": summary.get("passed"), "total": summary.get("total"),
                     "gates_pass": summary.get("gates_pass"),
                     "failing": [{"sensor": c["sensor"], "kind": c.get("kind"),

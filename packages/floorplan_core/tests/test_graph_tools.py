@@ -112,6 +112,79 @@ def test_set_t_reject_unknown_noop_degenerate():
     assert "degenerate" in ei.value.reason
 
 
+# set_line (2026-11-20)
+
+_SRC6 = {"a": _rect(0, 0, 3, 3), "b": _rect(3, 0, 7, 3), "c": _rect(7, 0, 10, 3),
+         "d": _rect(0, 3, 3, 6), "e": _rect(3, 3, 7, 6), "f": _rect(7, 3, 10, 6)}
+_POS6 = {"a": [1.5, 1.5], "b": [5, 1.5], "c": [8.5, 1.5], "d": [1.5, 4.5], "e": [5, 4.5],
+         "f": [8.5, 4.5]}
+
+
+def _spec6():
+    """Two rows of three. Line x1 holds two walls (a|b and d|e); x2 holds b|c and e|f."""
+    s = {"boundary": copy.deepcopy(BOUNDARY), "edge_types": None, "mm_per_unit": 1000.0,
+         "nodes": [{"id": k, "room_id": k, "kind": "whole", "label": "bedroom", "pos": list(v)}
+                   for k, v in _POS6.items()],
+         "adjacencies": [{"u": u, "v": v, "connection": 0} for u, v in
+                         [("a", "b"), ("b", "c"), ("d", "e"), ("e", "f"), ("a", "d"), ("b", "e"),
+                          ("c", "f")]],
+         "demands": {}, "boundary_demands": {}, "entrance": None, "entry_room": "a",
+         "precedence": []}
+    return attach_walls(s, _SRC6, BOUNDARY)
+
+
+def test_set_line_moves_every_wall_of_the_line():
+    s = _spec6()
+    r = apply("set_line", s, {"line": "x1", "coord_m": 3.5})
+    for wid, (pu, pv) in {"p0w0": (1.5, 5.0), "p2w0": (1.5, 5.0)}.items():
+        w = _wall(r.spec, wid)
+        assert w["t"] == pytest.approx((3.5 - pu) / (pv - pu))
+        assert G.wall_coordinate(r.spec, next(e for e in r.spec["adjacencies"]
+                                              if any(x["id"] == wid for x in e["walls"])), w) == pytest.approx(3.5)
+    assert _wall(r.spec, "p1w0")["t"] == _wall(s, "p1w0")["t"]       # other lines stay
+    assert _wall(s, "p0w0")["t"] != _wall(r.spec, "p0w0")["t"]       # input untouched
+    assert {c["wall"] for c in r.changes if c["kind"] == "wall_t"} == {"p0w0", "p2w0"}
+    assert spec_problems(r.spec) == []
+
+
+def test_set_line_uses_metres_with_m_per_unit():
+    s = _spec6()
+    s["mm_per_unit"] = 500.0                     # 0.5 m per unit
+    r = apply("set_line", s, {"line": "x1", "coord_m": 1.75})   # 3.5 units
+    assert _wall(r.spec, "p0w0")["t"] == pytest.approx((3.5 - 1.5) / 3.5)
+
+
+def test_set_line_rejects():
+    s = _spec6()
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_line", s, {"line": "x9", "coord_m": 3.5})
+    assert "unknown line" in ei.value.reason
+    f = copy.deepcopy(s)
+    _wall(f, "p2w0")["fixed"] = True
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_line", f, {"line": "x1", "coord_m": 3.5})
+    assert "fixed" in ei.value.reason
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_line", s, {"line": "x1", "coord_m": 6.0})      # t = 1.29 on a|b
+    assert "outside" in ei.value.reason
+    with pytest.raises(GraphToolRejected) as ei:
+        apply("set_line", s, {"line": "x1", "coord_m": 3.0})
+    assert "no-op" in ei.value.reason
+
+
+def test_observe_lists_line_ranges():
+    s = _spec6()
+    plan = generate(s, build_options(realiser="relative"))
+    o = observe(s, plan, {"summary": {"passed": 1, "total": 1, "gates_pass": True}, "checks": []})
+    x1 = o["lines"]["x1"]
+    assert x1["coord_m"] == pytest.approx(3.0) and x1["walls"] == ["p0w0", "p2w0"]
+    assert x1["range_m"] == pytest.approx([1.5 - 0.25 * 3.5, 1.5 + 1.25 * 3.5])
+    # the range is exactly what set_line accepts
+    apply("set_line", s, {"line": "x1", "coord_m": x1["range_m"][1] - 1e-6})
+    with pytest.raises(GraphToolRejected):
+        apply("set_line", s, {"line": "x1", "coord_m": x1["range_m"][1] + 1e-3})
+
+
 # swap_rooms
 
 def _labelled():
@@ -329,7 +402,8 @@ def test_unknown_tool_and_bad_params():
 
 def test_schemas():
     sc = schemas()
-    assert {t["name"] for t in sc} == {"move_node", "set_t", "swap_rooms", "set_adjacency", "set_connection"}
+    assert {t["name"] for t in sc} == {"move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
+                                      "set_connection"}
     for t in sc:
         assert t["description"] and t["params"]["properties"] and t["params"]["required"]
 
