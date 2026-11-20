@@ -834,9 +834,9 @@ details.ss[open] > summary { margin-bottom:8px; }
         <div class="render-row">
           <label for="render-context">Context</label>
           <select id="render-context">
-            <option value="rural" selected>rural</option>
+            <option value="rural">rural</option>
             <option value="urban">urban</option>
-            <option value="suburban">suburban</option>
+            <option value="suburban" selected>suburban</option>
             <option value="coastal">coastal</option>
             <option value="forest">forest</option>
             <option value="hillside">hillside</option>
@@ -895,9 +895,9 @@ details.ss[open] > summary { margin-bottom:8px; }
         <div class="render-row dev-only" id="python-row-resolution">
           <label>Image Size</label>
           <div id="python-grid-resolution">
-            <input id="py-width" type="number" min="256" max="2048" step="64" value="1024" placeholder="width">
+            <input id="py-width" type="number" min="256" max="2048" step="16" value="640" placeholder="width">
             <span>x</span>
-            <input id="py-height" type="number" min="256" max="2048" step="64" value="1024" placeholder="height">
+            <input id="py-height" type="number" min="256" max="2048" step="16" value="480" placeholder="height">
           </div>
         </div>
         <div class="render-row dev-only" id="render-row-frame-toggle">
@@ -984,7 +984,6 @@ details.ss[open] > summary { margin-bottom:8px; }
       <div id="results-list">
         <div id="results-empty">run retrieval to see results</div>
       </div>
-      <button class="clear-btn" id="btn-draw-architectural" style="margin:8px;flex-shrink:0">draw architecturally &rarr;</button>
       <details class="dev-only" style="margin:0 8px 8px;flex-shrink:0;border-top:1px solid var(--border);padding-top:8px">
         <summary style="font-size:10px;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);cursor:pointer;user-select:none">ARAP debug (legacy)</summary>
         <div class="hint" style="margin:6px 0 4px">drawn on canvas, not a separate renderer</div>

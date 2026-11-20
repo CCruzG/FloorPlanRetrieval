@@ -2511,7 +2511,7 @@ function resolveRenderContextFields(promptConfig){
     const preset=String(rawContext[0]||'').trim();
     const notes=rawContext.slice(1).map((part)=>String(part||'').trim()).filter(Boolean).join(', ');
     return {
-      preset:RENDER_CONTEXT_OPTIONS.has(preset)?preset:'rural',
+      preset:RENDER_CONTEXT_OPTIONS.has(preset)?preset:'suburban',
       notes:notes||rawSiteContext,
     };
   }
@@ -2525,7 +2525,7 @@ function resolveRenderContextFields(promptConfig){
   }
 
   return {
-    preset:RENDER_CONTEXT_OPTIONS.has(rawSiteContext)?rawSiteContext:'rural',
+    preset:RENDER_CONTEXT_OPTIONS.has(rawSiteContext)?rawSiteContext:'suburban',
     notes:contextText||rawSiteContext,
   };
 }

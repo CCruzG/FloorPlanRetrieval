@@ -2,6 +2,7 @@ import base64
 import copy
 import importlib
 import json
+import math
 import os
 import time
 import uuid
@@ -513,11 +514,42 @@ def _apply_workflow_image_size(workflow, width, height):
 
 
 def _pick_openai_image_size(width, height):
+    """The OpenAI size with the nearest aspect ratio (2026-11-20; was the nearest by pixel
+    difference, which sent 640x480 to a square). The result is then fitted to the exact
+    requested size by `_fit_data_url`."""
     choices = [(1024, 1024), (1024, 1536), (1536, 1024)]
     tw = max(256, int(width))
     th = max(256, int(height))
-    best = min(choices, key=lambda wh: abs(wh[0] - tw) + abs(wh[1] - th))
+    best = min(choices, key=lambda wh: abs(math.log((wh[0] / wh[1]) / (tw / th))))
     return f"{best[0]}x{best[1]}"
+
+
+def _fit_data_url(data_url, width, height):
+    """Centre-crop a PNG data URL to the width:height aspect, then scale it to width x height.
+    Returns the input unchanged when it already has that size."""
+    from io import BytesIO
+    from PIL import Image
+    try:
+        head, b64 = data_url.split(",", 1)
+        img = Image.open(BytesIO(base64.b64decode(b64)))
+        img.load()
+    except Exception:  # noqa: BLE001 - not a decodable image: return it as received
+        return data_url
+    w, h = int(width), int(height)
+    if img.size == (w, h):
+        return data_url
+    sw, sh = img.size
+    target = w / h
+    if sw / sh > target:                      # too wide: crop the sides
+        cw = round(sh * target)
+        box = ((sw - cw) // 2, 0, (sw - cw) // 2 + cw, sh)
+    else:                                     # too tall: crop top and bottom
+        ch = round(sw / target)
+        box = (0, (sh - ch) // 2, sw, (sh - ch) // 2 + ch)
+    out = img.crop(box).resize((w, h), Image.LANCZOS)
+    buf = BytesIO()
+    out.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _extract_openai_image_data_url(resp_json):
@@ -588,6 +620,7 @@ def _render_with_openai(
             extra_headers=headers,
         )
         out_data_url = _extract_openai_image_data_url(payload)
+        out_data_url = _fit_data_url(out_data_url, width, height)
     except Exception as exc:
         # No fallback to images/generations: never render without the reference image.
         raise RuntimeError(f"OpenAI images/edits failed: {exc}") from exc

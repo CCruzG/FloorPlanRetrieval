@@ -45,7 +45,7 @@ export function createRenderPipeline({
     promptConfig.view=(document.getElementById('render-view')?.value||promptConfig.view||DEFAULT_RENDER_PROMPT_CONFIG.view).trim()||DEFAULT_RENDER_PROMPT_CONFIG.view;
     promptConfig.lighting=(document.getElementById('render-light')?.value||promptConfig.lighting||DEFAULT_RENDER_PROMPT_CONFIG.lighting).trim()||DEFAULT_RENDER_PROMPT_CONFIG.lighting;
     promptConfig.material=(document.getElementById('render-material')?.value||promptConfig.material||DEFAULT_RENDER_PROMPT_CONFIG.material).trim()||DEFAULT_RENDER_PROMPT_CONFIG.material;
-    const contextPreset=(document.getElementById('render-context')?.value||DEFAULT_RENDER_PROMPT_CONFIG.context||'rural').trim()||'rural';
+    const contextPreset=(document.getElementById('render-context')?.value||DEFAULT_RENDER_PROMPT_CONFIG.context||'suburban').trim()||'suburban';
     const contextNotes=(document.getElementById('render-prompt')?.value||'').trim();
     promptConfig.context=contextPreset;
     promptConfig.siteContext=contextNotes;
@@ -344,7 +344,7 @@ export function createRenderPipeline({
   const lightingText = LIGHTING_DESCRIPTIONS[lighting] || `${lighting} lighting`;
 
   // Context accepts a string or an array of keys
-  const contextValue = context || siteContext || 'rural';
+  const contextValue = context || siteContext || 'suburban';
   const contextKeys = Array.isArray(contextValue) ? contextValue : [contextValue];
   const contextText = contextKeys
     .map(k => CONTEXT_DESCRIPTIONS[k] || k)
@@ -436,7 +436,7 @@ export function createRenderPipeline({
     const viewSentence=VIEW_SENTENCES[view]||`${view} view`;
     const lightingSentence=LIGHTING_SENTENCES[lighting]||`${lighting} lighting`;
 
-    const contextValue=context||'rural';
+    const contextValue=context||'suburban';
     const contextKeys=Array.isArray(contextValue)?contextValue:[contextValue];
     const contextSentence=contextKeys.map(k=>CONTEXT_SENTENCES[k]||k).filter(Boolean).join(', ');
 
