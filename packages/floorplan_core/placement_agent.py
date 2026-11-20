@@ -211,67 +211,189 @@ def _image(state, case):
     return render_placement(state["plan"], state["spec"], state["observation"], case=case)
 
 
-# -- the loop --------------------------------------------------------------------------
+# -- the session -----------------------------------------------------------------------
 
-def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None,
-        out_dir=None, model_name=None):
-    t0 = time.perf_counter()
-    bud = dict(DEFAULT_BUDGET)
-    bud.update(budget or {})
-    fp = base_inputs.get("fp") or {}
-    tr = {
-        "version": TRANSCRIPT_VERSION,
-        "model": model_name or getattr(model, "name", None) or "scripted",
-        "prompt_version": PROMPT_VERSION, "digest_version": DIGEST_VERSION,
-        "render_version": RENDER_VERSION,
-        "inputs": {"case": case, "plan_id": fp.get("id", fp.get("plan_id")),
-                   "rank": base_inputs.get("rank"), "input_hash": _input_hash(base_inputs),
-                   "with_image": with_image, "use_rule": use_rule, "budget": bud},
-        "rule": None, "initial": None, "turns": [], "steps": [], "n_rule_steps": 0,
-        "final_sensors": None, "status": None, "reason": None, "finish": None,
-        "checks_fixed": [], "checks_broken": [], "claimed_solved_false": False,
-        "model_steps_attempted": [], "reverted": False,
-        "input_tokens": 0, "output_tokens": 0, "wall_time_s": None,
-    }
-    images = []  # (name, bytes), written at the end when out_dir is set
+class Session:
+    """Loop state of one run: inputs, accepted steps, budget counters, transcript, images.
+    `run` drives it with a model; the MCP server (tools/placement_mcp_server.py) drives it
+    with tool calls from the Claude Code CLI."""
 
-    def add_image(png, tag):
+    def __init__(self, base_inputs, budget=None, with_image=True, use_rule=True, case=None,
+                 out_dir=None, model_name=None):
+        self.t0 = time.perf_counter()
+        self.base_inputs, self.with_image, self.use_rule = base_inputs, with_image, use_rule
+        self.case, self.out_dir = case, out_dir
+        self.bud = dict(DEFAULT_BUDGET)
+        self.bud.update(budget or {})
+        fp = base_inputs.get("fp") or {}
+        self.tr = {
+            "version": TRANSCRIPT_VERSION,
+            "model": model_name or "scripted",
+            "prompt_version": PROMPT_VERSION, "digest_version": DIGEST_VERSION,
+            "render_version": RENDER_VERSION,
+            "inputs": {"case": case, "plan_id": fp.get("id", fp.get("plan_id")),
+                       "rank": base_inputs.get("rank"), "input_hash": _input_hash(base_inputs),
+                       "with_image": with_image, "use_rule": use_rule, "budget": self.bud},
+            "rule": None, "initial": None, "turns": [], "steps": [], "n_rule_steps": 0,
+            "final_sensors": None, "status": None, "reason": None, "finish": None,
+            "checks_fixed": [], "checks_broken": [], "claimed_solved_false": False,
+            "model_steps_attempted": [], "reverted": False,
+            "input_tokens": 0, "output_tokens": 0, "wall_time_s": None,
+        }
+        self.images = []  # (name, bytes), written at the end when out_dir is set
+        self.steps, self.handover = [], None
+        self.calls = self.bad = 0
+        self.ended = None  # (status, reason) once finish was accepted
+        self.done = False  # transcript closed
+        self.n_rule = 0
+        self.state = self.start_state = self.start_sensors = self.start_circ = None
+
+    def add_image(self, png, tag):
         if png is None:
             return None
-        name = f"img{len(images):02d}_{tag}.png"
-        images.append((name, png))
+        name = f"img{len(self.images):02d}_{tag}.png"
+        self.images.append((name, png))
         return name
 
-    steps, handover, rule_sensors = [], None, None
-    if use_rule:
-        rp = rule_pass(base_inputs)
-        steps, handover = [dict(s) for s in rp["steps"]], rp["handover"]
-        tr["rule"] = {"steps": rp["steps"], "handover": handover,
-                      "sensors_before": rp["sensors_before"], "sensors_after": rp["sensors_after"]}
-    tr["n_rule_steps"] = len(steps)
-    n_rule = len(steps)
-    state = G.run_steps(base_inputs, steps)
-    start_state = state
-    start_sensors = state["sensors"]
-    start_circ = circulation_m2(state["observation"])
-    tr["steps"] = steps
+    def start(self):
+        """Rule pass. -> first message content (text + PNG), or None when the run ended with
+        no model call (status no_handover); the transcript is then in `self.tr`."""
+        tr = self.tr
+        if self.use_rule:
+            rp = rule_pass(self.base_inputs)
+            self.steps, self.handover = [dict(s) for s in rp["steps"]], rp["handover"]
+            tr["rule"] = {"steps": rp["steps"], "handover": self.handover,
+                          "sensors_before": rp["sensors_before"],
+                          "sensors_after": rp["sensors_after"]}
+        self.n_rule = tr["n_rule_steps"] = len(self.steps)
+        self.state = G.run_steps(self.base_inputs, self.steps)
+        self.start_state = self.state
+        self.start_sensors = self.state["sensors"]
+        self.start_circ = circulation_m2(self.state["observation"])
+        tr["steps"] = self.steps
+        if self.use_rule and self.handover is None:
+            self.finish_run("no_handover", "rule pass left no failing check")
+            return None
+        digest = _state_text(self.state, self.handover, self.start_circ)
+        first = [{"type": "text", "text": _first_text(self.handover, digest, self.n_rule)}]
+        img_name = None
+        if self.with_image:
+            png = _image(self.state, self.case)
+            img_name = self.add_image(png, "start")
+            first.append(_png_block(png))
+        tr["initial"] = {"digest": digest, "image": img_name}
+        return first
 
-    def finish_run(status, reason):
-        nonlocal state
+    def new_turn(self, text="", stop_reason=None, tool_calls=None):
+        turn = {"n": len(self.tr["turns"]), "text": text, "stop_reason": stop_reason,
+                "tool_calls": tool_calls or [], "results": []}
+        self.tr["turns"].append(turn)
+        return turn
+
+    def call(self, name, params, why_call=None, call_id=None, turn=None):
+        """One tool call. -> {"content": [blocks], "is_error": True} (is_error only on error).
+        Sets `self.ended` on an accepted finish. Without `turn`, a one-call turn is added."""
+        params = dict(params or {})
+        if turn is None:
+            turn = self.new_turn(tool_calls=[{"id": call_id, "name": name, "input": params,
+                                              "why": why_call}])
+        self.calls += 1
+        res = {"id": call_id, "tool": name, "why": why_call, "accepted": False,
+               "summary": None, "image": None}
+        turn["results"].append(res)
+        block = {}
+
+        def err(text, summary=None):
+            res["summary"] = summary or text
+            block.update(is_error=True, content=[{"type": "text", "text": text}])
+
+        if name == "finish":
+            st = params.get("status")
+            if st not in ("solved", "stuck", "needs_topology"):
+                self.bad += 1
+                err("error: status must be solved, stuck or needs_topology")
+            else:
+                res.update(accepted=True, summary=f"finish {st}")
+                self.tr["finish"] = {"status": st, "reason": params.get("reason"),
+                                     "rooms": params.get("rooms") or []}
+                self.ended = (st, str(params.get("reason") or ""))
+                block.update(content=[{"type": "text", "text": f"finish {st} recorded"}])
+        elif name == "undo_last":
+            if len(self.steps) <= self.n_rule:
+                self.bad += 1
+                err("error: no agent step to undo (rule steps stay)")
+            else:
+                self.bad += 1
+                dropped = self.steps.pop()
+                new = G.run_steps(self.base_inputs, self.steps)
+                fx, bk = _delta(self.state["sensors"], new["sensors"])
+                self.state = new
+                res.update(accepted=True, summary=f"undid {dropped['tool']} "
+                           f"{_compact(dropped.get('params'), 200)}")
+                block.update(content=self._ok(res["summary"], fx, bk, res, None, None))
+        else:
+            step = {"tool": name, "params": params}
+            why = None  # rejection reason (the model's `why` is why_call)
+            try:
+                new = G.run_steps(self.base_inputs, self.steps + [step])
+                if new["stopped_at"] is not None:
+                    why = new["log"][-1].get("rejected") or "rejected"
+            except Exception as exc:  # noqa: BLE001 - malformed params
+                why = f"invalid step: {type(exc).__name__}: {exc}"
+            if why is not None:
+                self.bad += 1
+                err(f"Rejected: {why}. The state is unchanged.", f"rejected: {why}")
+            else:
+                fx, bk = _delta(self.state["sensors"], new["sensors"])
+                entry = new["log"][-1]
+                self.state = new
+                self.steps.append(step)
+                res.update(accepted=True, summary=f"{name} accepted; fixed {fx}; broken {bk}")
+                block.update(content=self._ok("Step accepted.", fx, bk, res,
+                                              entry.get("changes"), entry.get("warnings")))
+        return block
+
+    def _ok(self, lead, fixed, broken, res, changes, warnings):
+        return _ok_content(self.state, handover=None, lead=lead, fixed=fixed, broken=broken,
+                           case=self.case, with_image=self.with_image, res=res,
+                           add_image=self.add_image, changes=changes, warnings=warnings,
+                           start_circ=self.start_circ)
+
+    def limit(self):
+        """-> (status, reason) when a call or bad-call limit is reached, else None."""
+        if self.calls >= self.bud["max_tool_calls"]:
+            return "budget", f"{self.calls} tool calls"
+        if self.bad > self.bud["max_bad_calls"]:
+            return "budget", f"{self.bad} undo_last or rejected calls"
+        return None
+
+    def finish_run(self, status, reason):
+        tr = self.tr
+        if self.done:
+            return tr
+        self.done = True
+        if status == "solved" and tr.get("finish"):  # the harness checks a solved claim
+            fails = _summary(self.state["sensors"])["failing"]
+            tight = _tight_rooms(self.state["observation"], plan=self.state["plan"],
+                                 spec=self.state["spec"])
+            if fails or tight:
+                tr["claimed_solved_false"] = True
+                tr["finish"]["check"] = {"failing": fails, "rooms_under_margin": tight}
+        steps, n_rule = self.steps, self.n_rule
         tr["status"], tr["reason"] = status, reason
         tr["model_steps_attempted"] = [dict(x) for x in steps[n_rule:]]
         # Only a solved finish keeps the model's state; any other stop returns the rule's state.
         if status != "solved" and len(steps) > n_rule:
             tr["reverted"] = True
             del steps[n_rule:]
-            state = start_state
+            self.state = self.start_state
         tr["steps"] = list(steps)
-        tr["final_sensors"] = _summary(state["sensors"])
-        fx, bk = _delta(start_sensors, state["sensors"])
+        tr["final_sensors"] = _summary(self.state["sensors"])
+        fx, bk = _delta(self.start_sensors, self.state["sensors"])
         tr["checks_fixed"], tr["checks_broken"] = fx, bk
-        tr["wall_time_s"] = round(time.perf_counter() - t0, 3)
-        if out_dir is not None:
-            _write(tr, images, out_dir, case)
+        tr["wall_time_s"] = round(time.perf_counter() - self.t0, 3)
+        if self.out_dir is not None:
+            _write(tr, self.images, self.out_dir, self.case)
         else:  # no files written: image names would point nowhere
             if tr.get("initial"):
                 tr["initial"]["image"] = None
@@ -280,126 +402,55 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
                     r["image"] = None
         return tr
 
-    if use_rule and handover is None:
-        return finish_run("no_handover", "rule pass left no failing check")
 
-    digest = _state_text(state, handover, start_circ)
-    first = [{"type": "text", "text": _first_text(handover, digest, n_rule)}]
-    img_name = None
-    if with_image:
-        png = _image(state, case)
-        img_name = add_image(png, "start")
-        first.append(_png_block(png))
-    tr["initial"] = {"digest": digest, "image": img_name}
+# -- the loop --------------------------------------------------------------------------
+
+def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None,
+        out_dir=None, model_name=None):
+    S = Session(base_inputs, budget, with_image, use_rule, case, out_dir,
+                model_name or getattr(model, "name", None))
+    tr, bud = S.tr, S.bud
+    first = S.start()
+    if first is None:
+        return tr
     messages = [{"role": "user", "content": first}]
     tools = _tools()
-    calls = bad = 0
 
     while True:
         if tr["input_tokens"] >= bud["max_input_tokens"]:
-            return finish_run("budget", f"input tokens {tr['input_tokens']} reached the limit")
+            return S.finish_run("budget", f"input tokens {tr['input_tokens']} reached the limit")
         try:
             resp = model(SYSTEM_PROMPT, messages, tools)
         except Exception as exc:  # noqa: BLE001 - any model failure ends the run
-            return finish_run("model_error", f"{type(exc).__name__}: {exc}")
+            return S.finish_run("model_error", f"{type(exc).__name__}: {exc}")
         usage = resp.get("usage") or {}
         tr["input_tokens"] += int(usage.get("input_tokens") or 0)
         tr["output_tokens"] += int(usage.get("output_tokens") or 0)
         content = resp.get("content") or []
         text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
         uses = [b for b in content if b.get("type") == "tool_use"]
-        turn = {"n": len(tr["turns"]), "text": text, "stop_reason": resp.get("stop_reason"),
-                "tool_calls": [{"id": u.get("id"), "name": u.get("name"),
-                                "input": _split_why(u.get("input"))[0],
-                                "why": _split_why(u.get("input"))[1]} for u in uses],
-                "results": []}
-        tr["turns"].append(turn)
+        turn = S.new_turn(text, resp.get("stop_reason"),
+                          [{"id": u.get("id"), "name": u.get("name"),
+                            "input": _split_why(u.get("input"))[0],
+                            "why": _split_why(u.get("input"))[1]} for u in uses])
         if not uses:
-            return finish_run("no_tool_call", "the model replied without a tool call")
+            return S.finish_run("no_tool_call", "the model replied without a tool call")
         messages.append({"role": "assistant", "content": content})
         results = []
-        ended = None
         for u in uses:
-            calls += 1
-            name = u.get("name")
             params, why_call = _split_why(u.get("input"))
-            res = {"id": u.get("id"), "tool": name, "why": why_call, "accepted": False,
-                   "summary": None, "image": None}
-            turn["results"].append(res)
-            block = {"type": "tool_result", "tool_use_id": u.get("id")}
-            if name == "finish":
-                st = params.get("status")
-                if st not in ("solved", "stuck", "needs_topology"):
-                    bad += 1
-                    res["summary"] = "error: status must be solved, stuck or needs_topology"
-                    block.update(is_error=True, content=[{"type": "text", "text": res["summary"]}])
-                else:
-                    res.update(accepted=True, summary=f"finish {st}")
-                    tr["finish"] = {"status": st, "reason": params.get("reason"),
-                                    "rooms": params.get("rooms") or []}
-                    ended = (st, str(params.get("reason") or ""))
-                    break
-            elif name == "undo_last":
-                if len(steps) <= n_rule:
-                    bad += 1
-                    res["summary"] = "error: no agent step to undo (rule steps stay)"
-                    block.update(is_error=True, content=[{"type": "text", "text": res["summary"]}])
-                else:
-                    bad += 1
-                    dropped = steps.pop()
-                    new = G.run_steps(base_inputs, steps)
-                    fx, bk = _delta(state["sensors"], new["sensors"])
-                    state = new
-                    res.update(accepted=True, summary=f"undid {dropped['tool']} "
-                               f"{_compact(dropped.get('params'), 200)}")
-                    block.update(content=_ok_content(state, handover=None, lead=res["summary"],
-                                                     fixed=fx, broken=bk, case=case,
-                                                     with_image=with_image, res=res,
-                                                     add_image=add_image, changes=None,
-                                                     warnings=None, start_circ=start_circ))
-            else:
-                step = {"tool": name, "params": params}
-                why = None  # rejection reason (the model's `why` is why_call)
-                try:
-                    new = G.run_steps(base_inputs, steps + [step])
-                    if new["stopped_at"] is not None:
-                        why = new["log"][-1].get("rejected") or "rejected"
-                except Exception as exc:  # noqa: BLE001 - malformed params
-                    why = f"invalid step: {type(exc).__name__}: {exc}"
-                if why is not None:
-                    bad += 1
-                    res["summary"] = f"rejected: {why}"
-                    block.update(is_error=True, content=[{"type": "text", "text": f"Rejected: {why}. "
-                                                          "The state is unchanged."}])
-                else:
-                    fx, bk = _delta(state["sensors"], new["sensors"])
-                    entry = new["log"][-1]
-                    state = new
-                    steps.append(step)
-                    res.update(accepted=True, summary=f"{name} accepted; fixed {fx}; broken {bk}")
-                    block.update(content=_ok_content(state, handover=None, lead="Step accepted.",
-                                                     fixed=fx, broken=bk, case=case,
-                                                     with_image=with_image, res=res,
-                                                     add_image=add_image,
-                                                     changes=entry.get("changes"),
-                                                     warnings=entry.get("warnings"),
-                                                     start_circ=start_circ))
-            results.append(block)
-            if calls >= bud["max_tool_calls"] or bad > bud["max_bad_calls"]:
+            block = S.call(u.get("name"), params, why_call, call_id=u.get("id"), turn=turn)
+            if S.ended:
                 break
-        if ended:
-            st, reason = ended
-            if st == "solved":
-                fails = _summary(state["sensors"])["failing"]
-                tight = _tight_rooms(state["observation"], plan=state["plan"], spec=state["spec"])
-                if fails or tight:
-                    tr["claimed_solved_false"] = True
-                    tr["finish"]["check"] = {"failing": fails, "rooms_under_margin": tight}
-            return finish_run(st, reason)
-        if calls >= bud["max_tool_calls"]:
-            return finish_run("budget", f"{calls} tool calls")
-        if bad > bud["max_bad_calls"]:
-            return finish_run("budget", f"{bad} undo_last or rejected calls")
+            block["type"], block["tool_use_id"] = "tool_result", u.get("id")
+            results.append(block)
+            if S.limit():
+                break
+        if S.ended:
+            return S.finish_run(*S.ended)
+        lim = S.limit()
+        if lim:
+            return S.finish_run(*lim)
         messages.append({"role": "user", "content": results})
 
 
