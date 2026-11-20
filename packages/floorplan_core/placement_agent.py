@@ -20,7 +20,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p4"
+PROMPT_VERSION = "p5"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -33,7 +33,7 @@ Goal, in order:
 2. Leave no passing check broken when you finish.
 3. Give every room a min_room_size margin of at least 0.10 m (min side minus min edge).
 4. Keep circulation (hallways and circulation space) as small as possible. Do not make a room smaller to enlarge circulation unless the larger circulation enables a door (shared wall of at least 0.9 m) or an adjacency.
-5. Keep the rooms of an open-plan group (kitchen, living, dining) next to each other. Prefer a direct open edge between the kitchen and the living or dining room over a link through a hallway. If a swap brings them together, make it, then resize with set_line or set_t.
+5. Keep the rooms of an open-plan group (kitchen, living, dining) next to each other. A room's nodes (r_0/primary, r_0/circ1, r_0/nook0) are one room; its /circ nodes are its circulation arms. Prefer an open edge from the kitchen to the living or dining room's primary node over an edge to one of its circulation arms. If a swap brings them together, make it, then resize with set_line or set_t.
 6. Use the fewest steps.
 7. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
 

@@ -82,7 +82,7 @@ def test_tools_and_prompt(inp001b):
     names = [t["name"] for t in m.calls[0]["tools"]]
     assert names == ["move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
                      "set_connection", "undo_last", "finish"]
-    assert A.PROMPT_VERSION == "p4"
+    assert A.PROMPT_VERSION == "p5"
     assert "set_line" in A.SYSTEM_PROMPT and "Keep circulation" in A.SYSTEM_PROMPT
     assert "Do not finish with a deficit moved from one room to another." in A.SYSTEM_PROMPT
     assert "Checks are judged when you finish" in A.SYSTEM_PROMPT

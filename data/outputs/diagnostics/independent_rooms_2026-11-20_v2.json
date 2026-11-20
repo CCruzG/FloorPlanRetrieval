@@ -1,0 +1,528 @@
+{
+ "placement": {
+  "R1": {
+   "n": 108,
+   "p2f": [],
+   "f2p": [],
+   "gates": []
+  },
+  "R2": {
+   "n": 108,
+   "p2f": [],
+   "f2p": [],
+   "gates": []
+  },
+  "R3": {
+   "n": 108,
+   "p2f": [
+    "test_boundary_002#3/nodes+cpsat",
+    "test_boundary_003#2/nodes+cpsat",
+    "test_boundary_003#2/nodes+cpsat_dim",
+    "test_boundary_005b#1/nodes+cpsat",
+    "test_boundary_005b#1/nodes+cpsat_dim",
+    "test_boundary_005b#3/nodes+off",
+    "test_boundary_005b#3/nodes+cpsat"
+   ],
+   "f2p": [
+    "test_boundary_004#2/nodes+off"
+   ],
+   "gates": [
+    "test_boundary_002#3/nodes+cpsat"
+   ]
+  },
+  "R1+R2+R3": {
+   "n": 108,
+   "p2f": [
+    "test_boundary_002#3/nodes+cpsat",
+    "test_boundary_003#2/nodes+cpsat",
+    "test_boundary_003#2/nodes+cpsat_dim",
+    "test_boundary_005b#1/nodes+cpsat",
+    "test_boundary_005b#1/nodes+cpsat_dim",
+    "test_boundary_005b#3/nodes+off",
+    "test_boundary_005b#3/nodes+cpsat"
+   ],
+   "f2p": [
+    "test_boundary_004#2/nodes+off"
+   ],
+   "gates": [
+    "test_boundary_002#3/nodes+cpsat"
+   ]
+  }
+ },
+ "dev": {
+  "R1": {
+   "n": 1320,
+   "p2f": [],
+   "f2p": [],
+   "gates": []
+  },
+  "R2": {
+   "n": 1320,
+   "p2f": [],
+   "f2p": [],
+   "gates": []
+  },
+  "R3": {
+   "n": 1320,
+   "p2f": [
+    "49501:nodes/describe/off",
+    "49501:nodes/identity/off",
+    "63644:nodes/describe/off",
+    "63644:nodes/identity/off",
+    "60164:nodes/describe/off",
+    "60164:nodes/identity/off",
+    "31220:nodes/describe/off",
+    "31220:nodes/identity/off",
+    "57864:nodes/describe/off",
+    "57864:nodes/identity/off",
+    "10219:nodes/describe/off",
+    "10219:nodes/identity/off",
+    "67481:nodes/describe/off",
+    "67481:nodes/identity/off",
+    "11997:nodes/identity/off",
+    "45882:nodes/describe/off",
+    "9423:nodes/describe/off"
+   ],
+   "f2p": [
+    "23284:nodes/describe/off",
+    "61948:nodes/identity/off",
+    "40859:nodes/describe/off",
+    "40859:nodes/identity/off",
+    "72606:nodes/identity/off"
+   ],
+   "gates": [
+    "57864:nodes/describe/off",
+    "57864:nodes/identity/off",
+    "72606:nodes/identity/off"
+   ]
+  },
+  "R1+R2+R3": {
+   "n": 1320,
+   "p2f": [
+    "49501:nodes/describe/off",
+    "49501:nodes/identity/off",
+    "63644:nodes/describe/off",
+    "63644:nodes/identity/off",
+    "60164:nodes/describe/off",
+    "60164:nodes/identity/off",
+    "31220:nodes/describe/off",
+    "31220:nodes/identity/off",
+    "57864:nodes/describe/off",
+    "57864:nodes/identity/off",
+    "10219:nodes/describe/off",
+    "10219:nodes/identity/off",
+    "67481:nodes/describe/off",
+    "67481:nodes/identity/off",
+    "11997:nodes/identity/off",
+    "45882:nodes/describe/off",
+    "9423:nodes/describe/off"
+   ],
+   "f2p": [
+    "23284:nodes/describe/off",
+    "61948:nodes/identity/off",
+    "40859:nodes/describe/off",
+    "40859:nodes/identity/off",
+    "72606:nodes/identity/off"
+   ],
+   "gates": [
+    "57864:nodes/describe/off",
+    "57864:nodes/identity/off",
+    "72606:nodes/identity/off"
+   ]
+  }
+ },
+ "agent": {
+  "001b": {
+   "hallways": 0,
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "005b": {
+   "hallways": 0,
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_4"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_2"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_2"
+     ]
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_4"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "tp002-u1": {
+   "hallways": 0,
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_4/primary"
+     ]
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_1",
+      "r_2",
+      "r_3"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_1",
+      "r_2",
+      "r_3"
+     ]
+    },
+    "daylight": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": false,
+     "failing_rooms": [
+      "r_4/primary"
+     ]
+    }
+   }
+  },
+  "tp002-u2": {
+   "hallways": 0,
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "daylight": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "tp002-u3": {
+   "hallways": 0,
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_2",
+      "r_3/primary"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_2",
+      "r_3/primary"
+     ]
+    },
+    "daylight": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  }
+ },
+ "extra": {
+  "rec": {
+   "hallways": 0,
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "stopped": null,
+  "log": [
+   {
+    "step": 4,
+    "tool": "swap_rooms",
+    "params": {
+     "a": "r_3",
+     "b": "r_2"
+    },
+    "rejected": null
+   },
+   {
+    "step": 5,
+    "tool": "set_connection",
+    "params": {
+     "u": "r_3",
+     "v": "r_0/circ1",
+     "type": "open"
+    },
+    "rejected": null
+   },
+   {
+    "step": 6,
+    "tool": "set_line",
+    "params": {
+     "line": "y1",
+     "coord_m": 8.36
+    },
+    "rejected": null
+   }
+  ],
+  "n_rule_steps": 4
+ }
+}

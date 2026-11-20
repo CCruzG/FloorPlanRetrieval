@@ -1,0 +1,658 @@
+{
+ "placement": {
+  "R1": {
+   "n": 108,
+   "p2f": [
+    "test_boundary_001#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat_dim",
+    "test_boundary_002#3/nodes+cpsat",
+    "test_boundary_002#3/nodes+cpsat_dim",
+    "test_boundary_001b#1/nodes+cpsat",
+    "test_boundary_001b#2/nodes+off",
+    "test_boundary_005b#1/nodes+cpsat",
+    "test_boundary_005b#1/nodes+cpsat_dim",
+    "test_boundary_005b#2/nodes+cpsat",
+    "test_boundary_005b#2/nodes+cpsat_dim",
+    "test_boundary_005b#3/nodes+cpsat_dim"
+   ],
+   "f2p": [],
+   "gates": [
+    "test_boundary_001#1/nodes+cpsat",
+    "test_boundary_002#3/nodes+cpsat"
+   ]
+  },
+  "R2": {
+   "n": 108,
+   "p2f": [
+    "test_boundary_002#1/nodes+off",
+    "test_boundary_002#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat_dim",
+    "test_boundary_002#3/nodes+off",
+    "test_boundary_002#3/nodes+cpsat_dim"
+   ],
+   "f2p": [],
+   "gates": []
+  },
+  "R3": {
+   "n": 108,
+   "p2f": [],
+   "f2p": [
+    "test_boundary_002#1/nodes+off",
+    "test_boundary_002#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat_dim",
+    "test_boundary_002#3/nodes+off",
+    "test_boundary_002#3/nodes+cpsat_dim",
+    "test_boundary_001b#1/nodes+cpsat",
+    "test_boundary_001b#2/nodes+off",
+    "test_boundary_001b#2/nodes+cpsat",
+    "test_boundary_001b#2/nodes+cpsat_dim"
+   ],
+   "gates": [
+    "test_boundary_002#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat_dim",
+    "test_boundary_002#3/nodes+cpsat_dim"
+   ]
+  },
+  "R1+R2+R3": {
+   "n": 108,
+   "p2f": [
+    "test_boundary_001#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+off",
+    "test_boundary_002#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat_dim",
+    "test_boundary_002#3/nodes+off",
+    "test_boundary_002#3/nodes+cpsat",
+    "test_boundary_002#3/nodes+cpsat_dim",
+    "test_boundary_001b#1/nodes+cpsat",
+    "test_boundary_001b#2/nodes+off",
+    "test_boundary_005b#1/nodes+cpsat",
+    "test_boundary_005b#1/nodes+cpsat_dim",
+    "test_boundary_005b#2/nodes+cpsat",
+    "test_boundary_005b#2/nodes+cpsat_dim",
+    "test_boundary_005b#3/nodes+cpsat_dim"
+   ],
+   "f2p": [
+    "test_boundary_002#1/nodes+off",
+    "test_boundary_002#1/nodes+cpsat",
+    "test_boundary_002#1/nodes+cpsat_dim",
+    "test_boundary_002#3/nodes+off",
+    "test_boundary_002#3/nodes+cpsat_dim",
+    "test_boundary_001b#1/nodes+cpsat",
+    "test_boundary_001b#2/nodes+off",
+    "test_boundary_001b#2/nodes+cpsat",
+    "test_boundary_001b#2/nodes+cpsat_dim"
+   ],
+   "gates": [
+    "test_boundary_001#1/nodes+cpsat",
+    "test_boundary_002#3/nodes+cpsat"
+   ]
+  }
+ },
+ "dev": {
+  "R1": {
+   "n": 1320,
+   "p2f": [
+    "59241:nodes/identity/off",
+    "31763:nodes/describe/off",
+    "31763:nodes/identity/off",
+    "80178:nodes/describe/off",
+    "80178:nodes/identity/off",
+    "77144:nodes/identity/off",
+    "66211:nodes/describe/off",
+    "66211:nodes/identity/off",
+    "77923:nodes/identity/off",
+    "48453:nodes/describe/off",
+    "48453:nodes/identity/off",
+    "23284:nodes/identity/off",
+    "42648:nodes/identity/off",
+    "50587:nodes/identity/off",
+    "35529:nodes/identity/off",
+    "56751:nodes/describe/off",
+    "11997:nodes/identity/off",
+    "19827:nodes/describe/off",
+    "19827:nodes/identity/off",
+    "78081:nodes/describe/off",
+    "72606:nodes/identity/off",
+    "30183:nodes/describe/off",
+    "30183:nodes/identity/off",
+    "35848:nodes/describe/off",
+    "35848:nodes/identity/off",
+    "79783:nodes/describe/off",
+    "79783:nodes/identity/off",
+    "16569:nodes/describe/off",
+    "72664:nodes/identity/cpsat",
+    "38209:nodes/describe/cpsat",
+    "38209:nodes/identity/cpsat",
+    "4039:nodes/describe/cpsat",
+    "21922:nodes/describe/cpsat",
+    "21922:nodes/identity/cpsat",
+    "56824:nodes/describe/cpsat",
+    "69442:nodes/describe/cpsat",
+    "69442:nodes/identity/cpsat",
+    "13626:nodes/identity/cpsat",
+    "71339:nodes/describe/cpsat"
+   ],
+   "f2p": [],
+   "gates": [
+    "31763:nodes/describe/off",
+    "31763:nodes/identity/off",
+    "77144:nodes/identity/off",
+    "42648:nodes/identity/off",
+    "35529:nodes/identity/off",
+    "72664:nodes/identity/cpsat",
+    "38209:nodes/identity/cpsat",
+    "21922:nodes/describe/cpsat",
+    "21922:nodes/identity/cpsat",
+    "56824:nodes/describe/cpsat",
+    "69442:nodes/describe/cpsat",
+    "69442:nodes/identity/cpsat",
+    "13626:nodes/identity/cpsat",
+    "71339:nodes/describe/cpsat"
+   ]
+  },
+  "R2": {
+   "n": 1320,
+   "p2f": [
+    "49446:nodes/identity/off",
+    "24332:nodes/describe/off",
+    "24332:nodes/identity/off",
+    "65215:nodes/identity/off",
+    "23284:nodes/identity/off",
+    "77981:nodes/describe/off",
+    "77981:nodes/identity/off",
+    "51444:nodes/describe/off",
+    "51444:nodes/identity/off",
+    "58795:nodes/describe/off",
+    "58795:nodes/identity/off"
+   ],
+   "f2p": [],
+   "gates": []
+  },
+  "R3": {
+   "n": 1320,
+   "p2f": [],
+   "f2p": [
+    "49446:nodes/identity/off",
+    "24332:nodes/describe/off",
+    "24332:nodes/identity/off",
+    "23284:nodes/identity/off",
+    "77981:nodes/describe/off"
+   ],
+   "gates": [
+    "24332:nodes/describe/off"
+   ]
+  },
+  "R1+R2+R3": {
+   "n": 1320,
+   "p2f": [
+    "59241:nodes/identity/off",
+    "31763:nodes/describe/off",
+    "31763:nodes/identity/off",
+    "49446:nodes/identity/off",
+    "80178:nodes/describe/off",
+    "80178:nodes/identity/off",
+    "77144:nodes/identity/off",
+    "24332:nodes/describe/off",
+    "24332:nodes/identity/off",
+    "65215:nodes/identity/off",
+    "66211:nodes/describe/off",
+    "66211:nodes/identity/off",
+    "77923:nodes/identity/off",
+    "48453:nodes/describe/off",
+    "48453:nodes/identity/off",
+    "23284:nodes/identity/off",
+    "42648:nodes/identity/off",
+    "50587:nodes/identity/off",
+    "35529:nodes/identity/off",
+    "56751:nodes/describe/off",
+    "11997:nodes/identity/off",
+    "19827:nodes/describe/off",
+    "19827:nodes/identity/off",
+    "78081:nodes/describe/off",
+    "77981:nodes/describe/off",
+    "77981:nodes/identity/off",
+    "72606:nodes/identity/off",
+    "51444:nodes/describe/off",
+    "51444:nodes/identity/off",
+    "30183:nodes/describe/off",
+    "30183:nodes/identity/off",
+    "35848:nodes/describe/off",
+    "35848:nodes/identity/off",
+    "79783:nodes/describe/off",
+    "79783:nodes/identity/off",
+    "16569:nodes/describe/off",
+    "58795:nodes/describe/off",
+    "58795:nodes/identity/off",
+    "72664:nodes/identity/cpsat",
+    "38209:nodes/describe/cpsat",
+    "38209:nodes/identity/cpsat",
+    "4039:nodes/describe/cpsat",
+    "21922:nodes/describe/cpsat",
+    "21922:nodes/identity/cpsat",
+    "56824:nodes/describe/cpsat",
+    "69442:nodes/describe/cpsat",
+    "69442:nodes/identity/cpsat",
+    "13626:nodes/identity/cpsat",
+    "71339:nodes/describe/cpsat"
+   ],
+   "f2p": [
+    "49446:nodes/identity/off",
+    "24332:nodes/describe/off",
+    "24332:nodes/identity/off",
+    "23284:nodes/identity/off",
+    "77981:nodes/describe/off"
+   ],
+   "gates": [
+    "31763:nodes/describe/off",
+    "31763:nodes/identity/off",
+    "77144:nodes/identity/off",
+    "42648:nodes/identity/off",
+    "35529:nodes/identity/off",
+    "72664:nodes/identity/cpsat",
+    "38209:nodes/identity/cpsat",
+    "21922:nodes/describe/cpsat",
+    "21922:nodes/identity/cpsat",
+    "56824:nodes/describe/cpsat",
+    "69442:nodes/describe/cpsat",
+    "69442:nodes/identity/cpsat",
+    "13626:nodes/identity/cpsat",
+    "71339:nodes/describe/cpsat"
+   ]
+  }
+ },
+ "agent": {
+  "001b": {
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "005b": {
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_4"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_2"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_2"
+     ]
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_4"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "tp002-u1": {
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_4/primary"
+     ]
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_1",
+      "r_2",
+      "r_3"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_1",
+      "r_2",
+      "r_3"
+     ]
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_4/primary"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "tp002-u2": {
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "daylight": {
+     "ok": true,
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "tp002-u3": {
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": false,
+     "kind": "hard",
+     "failing_rooms": [
+      "r_2",
+      "r_3/primary"
+     ]
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_2",
+      "r_3/primary"
+     ]
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_3/primary"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  }
+ },
+ "extra": {
+  "rec": {
+   "cur": {
+    "reachability": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "access_typed": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "entrance_valid": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "daylight": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "room_depth": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "min_room_size": {
+     "ok": true,
+     "kind": "hard",
+     "failing_rooms": []
+    },
+    "node_in_room": {
+     "ok": true,
+     "kind": "soft",
+     "failing_rooms": []
+    }
+   },
+   "alt": {
+    "min_room_size": {
+     "ok": false,
+     "failing_rooms": [
+      "r_0/primary"
+     ]
+    },
+    "daylight": {
+     "ok": false,
+     "failing_rooms": [
+      "r_3"
+     ]
+    },
+    "room_depth": {
+     "ok": true,
+     "failing_rooms": []
+    }
+   }
+  },
+  "stopped": null,
+  "log": [
+   {
+    "step": 4,
+    "tool": "swap_rooms",
+    "params": {
+     "a": "r_3",
+     "b": "r_2"
+    },
+    "rejected": null
+   },
+   {
+    "step": 5,
+    "tool": "set_connection",
+    "params": {
+     "u": "r_3",
+     "v": "r_0/circ1",
+     "type": "open"
+    },
+    "rejected": null
+   },
+   {
+    "step": 6,
+    "tool": "set_line",
+    "params": {
+     "line": "y1",
+     "coord_m": 8.36
+    },
+    "rejected": null
+   }
+  ],
+  "n_rule_steps": 4
+ }
+}
