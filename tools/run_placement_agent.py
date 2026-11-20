@@ -69,17 +69,20 @@ def _retryable(exc, anthropic):
 
 
 class AnthropicModel:
-    def __init__(self, model, max_tokens=16000, client=None, sleep=time.sleep):
+    def __init__(self, model, max_tokens=16000, client=None, sleep=time.sleep, extra=None):
         import anthropic
         self._anthropic = anthropic
         self.client = client or anthropic.Anthropic()
         self.name, self.max_tokens, self.sleep = model, max_tokens, sleep
+        self.extra = dict(extra or {})  # extra create() kwargs, e.g. thinking controls
 
     def __call__(self, system, messages, tools):
         for attempt in range(RETRIES + 1):
             try:
-                r = self.client.messages.create(model=self.name, system=system, messages=messages,
-                                                tools=tools, max_tokens=self.max_tokens)
+                r = self.client.messages.create(model=getattr(self, "api_model", self.name),
+                                                system=system, messages=messages,
+                                                tools=tools, max_tokens=self.max_tokens,
+                                                **self.extra)
                 return sdk_to_dict(r)
             except Exception as exc:  # noqa: BLE001
                 if attempt < RETRIES and _retryable(exc, self._anthropic):
@@ -156,6 +159,9 @@ def main(argv=None):
     p.add_argument("--base-url", default=None,
                    help="Anthropic-compatible endpoint, e.g. http://localhost:11434 for Ollama "
                         "(no API key needed; 900 s timeout per call)")
+    p.add_argument("--think", choices=["default", "off", "low"], default="default",
+                   help="local endpoint only: off = thinking disabled; low = Ollama think level "
+                        "low. Default leaves the model's own level (qwen3.8: medium)")
     a = p.parse_args(argv)
     names = []
     for c in a.case:
@@ -169,7 +175,12 @@ def main(argv=None):
     elif a.base_url:
         import anthropic
         client = anthropic.Anthropic(base_url=a.base_url, api_key="local", timeout=900)
-        model = AnthropicModel(a.model, a.max_tokens, client=client)
+        extra = {"off": {"thinking": {"type": "disabled"}},
+                 "low": {"extra_body": {"think": "low"}}}.get(a.think, {})
+        model = AnthropicModel(a.model, a.max_tokens, client=client, extra=extra)
+        if a.think != "default":
+            model.name = f"{a.model} think={a.think}"
+            model.api_model = a.model
     else:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             sys.exit("ANTHROPIC_API_KEY is not set. Set it or use --dry-run.")
