@@ -153,6 +153,9 @@ def main(argv=None):
     p.add_argument("--max-tokens", type=int, default=16000)
     p.add_argument("--out", default=str(DEFAULT_OUT))
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--base-url", default=None,
+                   help="Anthropic-compatible endpoint, e.g. http://localhost:11434 for Ollama "
+                        "(no API key needed; 900 s timeout per call)")
     a = p.parse_args(argv)
     names = []
     for c in a.case:
@@ -163,6 +166,10 @@ def main(argv=None):
                 names.append(n)
     if a.dry_run:
         model = DryModel()
+    elif a.base_url:
+        import anthropic
+        client = anthropic.Anthropic(base_url=a.base_url, api_key="local", timeout=900)
+        model = AnthropicModel(a.model, a.max_tokens, client=client)
     else:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             sys.exit("ANTHROPIC_API_KEY is not set. Set it or use --dry-run.")

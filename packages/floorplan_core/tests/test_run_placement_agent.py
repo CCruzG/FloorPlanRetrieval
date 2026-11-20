@@ -41,4 +41,4 @@ def test_retry_then_success():
                 return ok
     m = R.AnthropicModel("m", client=C(), sleep=lambda s: None)
     assert m("sys", [], [])["stop_reason"] == "end_turn" and len(calls) == 3
-    assert calls[0]["model"] == "m" and calls[0]["max_tokens"] == 4096
+    assert calls[0]["model"] == "m" and calls[0]["max_tokens"] == 16000
