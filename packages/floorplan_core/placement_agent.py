@@ -20,7 +20,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p3"
+PROMPT_VERSION = "p4"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -33,8 +33,9 @@ Goal, in order:
 2. Leave no passing check broken when you finish.
 3. Give every room a min_room_size margin of at least 0.10 m (min side minus min edge).
 4. Keep circulation (hallways and circulation space) as small as possible. Do not make a room smaller to enlarge circulation unless the larger circulation enables a door (shared wall of at least 0.9 m) or an adjacency.
-5. Use the fewest steps.
-6. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
+5. Keep the rooms of an open-plan group (kitchen, living, dining) next to each other. Prefer a direct open edge between the kitchen and the living or dining room over a link through a hallway. If a swap brings them together, make it, then resize with set_line or set_t.
+6. Use the fewest steps.
+7. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
 
 Checks are judged when you finish, not after each step. A step may break a check if a later step repairs it. A swap_rooms that leaves a room too small is a valid first step: the room then appears as failing, with line targets, and set_line can enlarge it. If you propose a swap or a combination of tools as the fix, try it before you stop. Stop with needs_topology only when no sequence of the tools can work, and say which sequences you tried.
 
@@ -99,9 +100,55 @@ def room_margins(obs):
     return out
 
 
-def _tight_rooms(obs, limit=MARGIN_M):
-    return {rid: m for rid, m in room_margins(obs).items()
-            if m["side_margin_m"] is not None and m["side_margin_m"] < limit - MARGIN_TOL_M}
+def _group_square_fits(plan, obs, rid, edge_m, spec=None):
+    """True when a square of edge_m fits in the union of the room's open-plan group (the
+    polygon the min_room_size sensor tests for a "/primary" node). A living group joined to a
+    kitchen by an open edge (Spec connection 2) adds the kitchen's group, as the sensor's
+    living + open-kitchen component does. Plan units."""
+    from shapely.geometry import Polygon as SPoly
+    from shapely.ops import unary_union
+    from .topo_sensors import _usable_parts
+
+    def base(x):
+        return str(x).split("/", 1)[0]
+
+    bases = {base(rid)}
+    if spec is not None and (obs["rooms"][rid].get("label") == "living"):
+        labels = {str(n["id"]): n.get("label") for n in spec.get("nodes") or []}
+        for e in spec.get("adjacencies") or []:
+            if e.get("connection") != 2:
+                continue
+            u, v = str(e["u"]), str(e["v"])
+            for a, b in ((u, v), (v, u)):
+                if base(a) == base(rid) and labels.get(b) == "kitchen":
+                    bases.add(base(b))
+    polys = [SPoly(r["polygon"]) for r in plan.get("rooms") or []
+             if base(r["id"]) in bases and r.get("polygon") and len(r["polygon"]) >= 3]
+    if not polys:
+        return False
+    g = unary_union(polys).buffer(0)
+    if g.geom_type != "Polygon":
+        g = max(g.geoms, key=lambda x: x.area)
+    return bool(_usable_parts(list(g.exterior.coords)[:-1], edge_m / obs["units"]["m_per_unit"]))
+
+
+def _tight_rooms(obs, limit=MARGIN_M, plan=None, spec=None):
+    """Rooms whose side margin is under `limit`. The margin is the bbox side minus min edge,
+    except for a "/primary" node of an open-plan group when `plan` is given: the sensor judges
+    the group union, so the check is whether a square of min edge + limit fits in that union
+    (decision 2026-11-20; the bbox margin read false deficits on 001b)."""
+    out = {}
+    for rid, m in room_margins(obs).items():
+        if m["side_margin_m"] is None or m["side_margin_m"] >= limit - MARGIN_TOL_M:
+            continue
+        r = obs["rooms"][rid] if plan is not None else {}
+        if (plan is not None and rid.endswith("/primary") and r.get("group_area_m2") is not None
+                and r.get("min_edge_m") is not None
+                and _group_square_fits(plan, obs, rid, r["min_edge_m"] + limit - MARGIN_TOL_M,
+                                       spec)):
+            continue
+        out[rid] = m
+    return out
 
 
 def _input_hash(base_inputs):
@@ -344,7 +391,7 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
             st, reason = ended
             if st == "solved":
                 fails = _summary(state["sensors"])["failing"]
-                tight = _tight_rooms(state["observation"])
+                tight = _tight_rooms(state["observation"], plan=state["plan"], spec=state["spec"])
                 if fails or tight:
                     tr["claimed_solved_false"] = True
                     tr["finish"]["check"] = {"failing": fails, "rooms_under_margin": tight}
@@ -376,7 +423,7 @@ def _ok_content(state, handover, lead, fixed, broken, case, with_image, res, add
     circ = circulation_m2(state["observation"])
     if start_circ is not None:
         lines.append(f"Circulation {circ:g} m2; change from start {circ - start_circ:+.2f} m2.")
-    tight = _tight_rooms(state["observation"])
+    tight = _tight_rooms(state["observation"], plan=state["plan"], spec=state["spec"])
     if tight:
         lines.append("Rooms with side margin under 0.10 m: " + ", ".join(
             f"{r} {m['side_margin_m']:+.2f} m" for r, m in tight.items()))

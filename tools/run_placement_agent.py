@@ -69,7 +69,7 @@ def _retryable(exc, anthropic):
 
 
 class AnthropicModel:
-    def __init__(self, model, max_tokens=4096, client=None, sleep=time.sleep):
+    def __init__(self, model, max_tokens=16000, client=None, sleep=time.sleep):
         import anthropic
         self._anthropic = anthropic
         self.client = client or anthropic.Anthropic()
@@ -150,7 +150,7 @@ def main(argv=None):
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--no-image", action="store_true")
     p.add_argument("--no-rule", action="store_true")
-    p.add_argument("--max-tokens", type=int, default=4096)
+    p.add_argument("--max-tokens", type=int, default=16000)
     p.add_argument("--out", default=str(DEFAULT_OUT))
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)

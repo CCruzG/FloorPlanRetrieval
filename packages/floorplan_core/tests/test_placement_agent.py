@@ -82,7 +82,7 @@ def test_tools_and_prompt(inp001b):
     names = [t["name"] for t in m.calls[0]["tools"]]
     assert names == ["move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
                      "set_connection", "undo_last", "finish"]
-    assert A.PROMPT_VERSION == "p3"
+    assert A.PROMPT_VERSION == "p4"
     assert "set_line" in A.SYSTEM_PROMPT and "Keep circulation" in A.SYSTEM_PROMPT
     assert "Do not finish with a deficit moved from one room to another." in A.SYSTEM_PROMPT
     assert "Checks are judged when you finish" in A.SYSTEM_PROMPT
@@ -346,3 +346,21 @@ def test_margin_tolerance_one_mm(monkeypatch):
             "b": {"side_margin_m": 0.0989, "area_margin_m2": 1.0}}
     monkeypatch.setattr(A, "room_margins", lambda obs: fake)
     assert set(A._tight_rooms({})) == {"b"}
+
+
+def test_group_primary_margin_uses_sensor_union(inp001b, rule001b):
+    """001b: bedroom to the lit corner, kitchen opened to the hallway, y1 moved (live run
+    2026-11-20_001b_5). The living primary's bbox side is 2.79 m, but the sensor judges the
+    living group + open kitchen union, where a 3.1 m square fits; r_2's 0.096 m is real."""
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_agent as A
+    s = G.run_steps(inp001b, rule001b["steps"] + [
+        {"tool": "swap_rooms", "params": {"a": "r_3", "b": "r_2"}},
+        {"tool": "set_connection", "params": {"u": "r_3", "v": "r_0/circ1", "type": "open"}},
+        {"tool": "set_line", "params": {"line": "y1", "coord_m": 8.36}}])
+    assert s["stopped_at"] is None
+    bbox_only = A._tight_rooms(s["observation"])
+    assert "r_0/primary" in bbox_only
+    tight = A._tight_rooms(s["observation"], plan=s["plan"], spec=s["spec"])
+    assert "r_0/primary" not in tight
+    assert "r_2" in tight
