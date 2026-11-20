@@ -187,3 +187,170 @@ def test_place_route(plate):
     assert c.post("/compose_plate/export", json={"record": d["record"]}).status_code == 200
     m = c.post("/compose_plate/massing", json={"record": d["record"], "storeys": 2, "floor_to_floor_m": 3.1})
     assert m.status_code == 200 and m.get_json()["prisms"]
+
+
+# -- a single unit (unit_ids) ----------------------------------------------------------------
+
+def test_single_unit_only_runs_that_unit():
+    comp = make_composed(("generated", "generated", "generated"))
+    comp, rep = PU.place_units(comp, lambda j: fake_runner({**j, "unit_id": "u1"}) if j["unit_id"] == "u2" else fake_runner(j),
+                               workers=1, unit_ids=["u1"])
+    assert [r["unit_id"] for r in rep["units"]] == ["u1"] and rep["units"][0]["status"] == "placed"
+    assert comp.slots["u1"].status == C.PLACED
+    for uid in ("u2", "u3"):
+        assert comp.slots[uid].placement is None and comp.slots[uid].status == C.GENERATED
+    with pytest.raises(ValueError):
+        PU.place_units(comp, fake_runner, workers=1, unit_ids=["u9"])
+
+
+def test_job_carries_start_info():
+    """A generated slot starts from its candidate: no start steps, start.edit none."""
+    comp = make_composed(("generated",))
+    seen = {}
+
+    def runner(job):
+        seen.update(job)
+        return fake_runner({**job, "unit_id": "u1"})
+    PU.place_units(comp, runner, workers=1)
+    assert seen["start_steps"] == [] and seen["start"]["edit"] == "none" and seen["start"]["carried"]
+
+
+def test_edited_slot_with_connections_starts_from_them():
+    """The connection edits of the Unit tab (slot.options) are base inputs of the fix."""
+    comp = make_composed(("generated",))
+    slot = comp.slots["u1"]
+    slot.options = {**slot.options, "connections": [{"u": "r_1", "v": "r_2", "type": "door"}]}
+    base = PU.base_inputs_for_slot(unit("u1"), slot)
+    assert base["connections"] == [{"u": "r_1", "v": "r_2", "type": "door"}]
+
+
+# -- starting from an edit (integration, test-plate-002) --------------------------------------
+
+def _edited_slot(comp, uid, base, steps, swap=None, placement=None):
+    """Set slot `uid` to the state base (+ swap) + steps, as the Unit tab leaves it (status edited)."""
+    from packages.floorplan_core import graph_tools as G
+    slot = comp.slots[uid]
+    b = {**base, "swap": list(swap)} if swap else base
+    out = G.run_steps(b, steps)
+    assert out["stopped_at"] is None
+    rank = int((slot.chosen or {}).get("rank") or 1)
+    src = next(c["plan"] for c in slot.candidates if c["rank"] == rank)
+    slot.plan = C.plan_record({**out["plan"], "room_edges": out["room_edges"]}, src)
+    slot.sensors = C.sensors_record(out["sensors"])
+    slot.status = C.EDITED
+    slot.placement = placement
+    return out
+
+
+def _geom(plan):
+    return PU._plan_sig(plan)
+
+
+@needs_data
+def test_unit_tab_swap_is_carried(plate):
+    from packages.floorplan_core import graph_tools as G
+    S, rec = plate
+    comp = C.from_record(copy.deepcopy(rec))
+    unit_ = next(u for u in comp.assembler["units"] if str(u["id"]) == "u2")
+    base = PU.base_inputs_for_slot(unit_, comp.slots["u2"])
+    ids = [r["id"] for r in base["fp"]["rooms"]]
+    pair = None
+    plain = _geom(G.run_steps(base, [])["plan"])
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            out = G.run_steps({**base, "swap": [a, b]}, [])
+            if not PU._same_geometry(_geom(out["plan"]), plain):
+                pair = [a, b]
+                break
+        if pair:
+            break
+    assert pair, "no swap changes the plan"
+    _edited_slot(comp, "u2", base, [], swap=pair)
+    before = copy.deepcopy(comp.slots["u2"].plan)
+    comp, rep = PU.place_units(comp, workers=1, unit_ids=["u2"])
+    pl = comp.slots["u2"].placement
+    assert [r["unit_id"] for r in rep["units"]] == ["u2"]
+    assert "start" in pl, pl
+    assert pl["status"] != "error", pl
+    assert pl["start"]["edit"] == "swap" and pl["start"]["carried"] and set(pl["start"]["swap"]) == set(pair)
+    # a swapped plan often needs the model; either way the record says the swap was the start
+    assert pl["status"] in ("placed", "needs_model")
+    if pl["status"] == "placed":
+        assert pl["pre_plan"] == before  # the edited plan is what the fix is compared with
+        b = {**base, "swap": pl["start"]["swap"]}
+        assert PU._reproduces(b, pl["steps"], _geom(comp.slots["u2"].plan))
+        assert not PU._reproduces(base, pl["steps"], _geom(comp.slots["u2"].plan))
+    else:
+        assert comp.slots["u2"].plan == before and comp.slots["u2"].status == C.EDITED
+    # the steps of the run are built on the swap: they replay under it without a stop
+    b = {**base, "swap": pl["start"]["swap"]}
+    assert G.run_steps(b, pl["steps"])["stopped_at"] is None
+
+
+@needs_data
+def test_earlier_steps_stay_in_the_final_steps(plate):
+    from packages.floorplan_core import graph_tools as G
+    S, rec = plate
+    comp = C.from_record(copy.deepcopy(rec))
+    unit_ = next(u for u in comp.assembler["units"] if str(u["id"]) == "u2")
+    base = PU.base_inputs_for_slot(unit_, comp.slots["u2"])
+    # a swap_rooms step made before (a previous placement's steps), then the slot is edited again
+    names = {r["id"]: r for r in base["fp"]["rooms"]}
+    swap_step = None
+    ids = list(names)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            st = [{"tool": "swap_rooms", "params": {"a": a, "b": b}}]
+            if G.run_steps(base, st)["stopped_at"] is None:
+                swap_step = st
+                break
+        if swap_step:
+            break
+    assert swap_step
+    pre = {"status": PU.PLACED, "steps": swap_step, "pre_plan": comp.slots["u2"].plan,
+           "pre_sensors": comp.slots["u2"].sensors}
+    _edited_slot(comp, "u2", base, swap_step, placement=pre)
+    comp, rep = PU.place_units(comp, workers=1, unit_ids=["u2"])
+    pl = comp.slots["u2"].placement
+    assert pl["start"]["edit"] == "placement" and pl["start"]["n_start_steps"] == 1
+    assert pl["steps"][0] == swap_step[0]
+    assert pl["pre_plan"] == pre["pre_plan"]  # no new edit: the first pre-fix plan stays
+    assert PU._reproduces(base, pl["steps"], _geom(comp.slots["u2"].plan))
+
+
+@needs_data
+def test_fix_again_is_stable_and_unreproducible_edit_is_reported(plate):
+    S, rec = plate
+    comp = C.from_record(copy.deepcopy(rec))
+    comp, _ = PU.place_units(comp, workers=1, unit_ids=["u2"])
+    first = copy.deepcopy(comp.slots["u2"].placement)
+    assert first["status"] == "placed" and first["start"]["edit"] == "none"
+    comp, _ = PU.place_units(comp, workers=1, unit_ids=["u2"])
+    second = comp.slots["u2"].placement
+    assert second["start"]["edit"] == "placement" and second["steps"] == first["steps"]
+    # an edit nothing can rebuild: one room moved by hand
+    slot = comp.slots["u2"]
+    slot.plan = copy.deepcopy(slot.plan)
+    slot.plan["rooms"][0]["polygon"] = [[x + 0.01, y] for x, y in slot.plan["rooms"][0]["polygon"]]
+    slot.status = C.EDITED
+    comp, _ = PU.place_units(comp, workers=1, unit_ids=["u2"])
+    st = comp.slots["u2"].placement["start"]
+    assert st["edit"] == "not_carried" and st["carried"] is False and st["note"]
+
+
+@needs_data
+def test_place_route_unit_ids(plate):
+    S, rec = plate
+    c = S.app.test_client()
+    assert c.post("/compose_plate/place", json={"record": rec, "unit_ids": []}).status_code == 400
+    assert c.post("/compose_plate/place", json={"record": rec, "unit_ids": "u2"}).status_code == 400
+    assert c.post("/compose_plate/place", json={"record": rec, "unit_ids": ["u99"]}).status_code == 400
+    r = c.post("/compose_plate/place", json={"record": rec, "unit_ids": ["u2"]})
+    assert r.status_code == 200
+    d = r.get_json()
+    assert [u["unit_id"] for u in d["units"]] == ["u2"] and d["units"][0]["status"] == "placed"
+    slots = d["record"]["slots"]
+    assert slots["u2"]["status"] == "placed" and slots["u2"]["placement"]["pre_plan"]
+    for uid in slots:
+        if uid != "u2":
+            assert slots[uid]["status"] == rec["slots"][uid]["status"] and slots[uid]["placement"] is None

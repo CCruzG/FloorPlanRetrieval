@@ -3,6 +3,9 @@
 // the four plate steps on test-plate-002 (assemble, generate all units, fix placement, generate 3D)
 // reach the 3D tab with a building, the 3D render panel shows only the demo fields and, with no
 // OPENAI_API_KEY on the server, Generate Render shows a clear message and sends no /render request.
+// Single-unit fix (2026-11-20): per-unit "fix" button in the Floor plate tab (body has unit_ids, only that unit runs);
+// in the Unit tab, open u1, pick rank 2 and generate (an edit), click "fix placement": the request carries only u1,
+// the slot keeps rank 2, the status line shows sensors before to after and seconds, and the badge shows the new sensors.
 // Then the dev checkbox turns every tab and tool back on. Real assertions; exit 1 on any failure.
 // Starts its own backend and Vite on ports 5028 / 5199 (the other e2e scripts use 5022-5027, 5193-5198).
 // FLOOR_PLATE_LIBRARY is a temp copy of the G0 fixture; the real file is never touched.
@@ -118,6 +121,26 @@ async function portFree(port) {
     let renderReqs = 0;
     page.on('request', (r) => { if (r.url().endsWith('/render')) renderReqs++; });
 
+    await page.addInitScript(() => {
+      window.__texts = [];
+      const P = CanvasRenderingContext2D.prototype;
+      const ft = P.fillText;
+      P.fillText = function (...a) {
+        if (this.canvas && this.canvas.id === 'main-canvas') window.__texts.push(String(a[0]));
+        return ft.apply(this, a);
+      };
+      const cr = P.clearRect;
+      P.clearRect = function (...a) {
+        if (this.canvas && this.canvas.id === 'main-canvas' && a[0] === 0 && a[1] === 0) window.__texts = [];
+        return cr.apply(this, a);
+      };
+    });
+    const texts = () => page.evaluate(() => window.__texts.slice());
+    let placeReqs = [];
+    let placeRes = [];
+    page.on('request', (r) => { if (r.url().endsWith('/compose_plate/place')) { try { placeReqs.push(JSON.parse(r.postData())); } catch (e) { placeReqs.push(null); } } });
+    page.on('response', async (r) => { if (r.url().endsWith('/compose_plate/place')) { try { placeRes.push(await r.json()); } catch (e) { placeRes.push(null); } } });
+
     await page.goto(APP);
     await sleep(1500);
     check('dev checkbox is off', !(await page.isChecked('#chk-dev')));
@@ -162,6 +185,55 @@ async function portFree(port) {
     await page.waitForFunction(() => /^fixed|failed|error|HTTP/i.test(document.getElementById('fpl-step-status-3').textContent), null, { timeout: 300000 });
     const s3 = await page.textContent('#fpl-step-status-3');
     check('3 fix placement: status says fixed', /^fixed/.test(s3), s3);
+    check('all-units fix sent no unit_ids', placeReqs.length === 1 && placeReqs[0] && placeReqs[0].unit_ids === undefined, JSON.stringify(placeReqs.map((q) => q && q.unit_ids)));
+
+    // single unit from the Floor plate tab: the per-unit fix button beside the open button
+    const units = asmRes.units;
+    const fixBtns = await page.$$eval('#fpl-unit-buttons .fpl-unit-fix', (bs) => bs.map((b) => b.offsetParent !== null));
+    check('a visible "fix" button per unit in demo mode', fixBtns.length === units.length && fixBtns.every(Boolean), JSON.stringify(fixBtns));
+    const u2id = units[units.length - 1].id;
+    const nBefore = placeReqs.length;
+    await page.click(`#fpl-unit-buttons .fpl-unit-fix[data-fix="${u2id}"]`);
+    for (let i = 0; i < 1800 && placeRes.length <= nBefore; i++) await sleep(100);
+    const r1 = placeRes[nBefore];
+    check('per-unit fix sends unit_ids with that unit only', JSON.stringify(placeReqs[nBefore] && placeReqs[nBefore].unit_ids) === JSON.stringify([u2id]), JSON.stringify(placeReqs[nBefore] && placeReqs[nBefore].unit_ids));
+    check('per-unit fix: only that unit in the response', r1 && r1.units.length === 1 && r1.units[0].unit_id === u2id, JSON.stringify(r1 && r1.units.map((u) => u.unit_id)));
+    await sleep(300);
+    const st1 = await page.textContent('#fpl-step-status-3');
+    check('per-unit fix: step 3 line shows unit, before to after sensors and seconds', st1.startsWith(u2id) && /→/.test(st1) && / s/.test(st1), st1);
+
+    // single unit from the Unit tab: open u1, make an edit (rank 2 + generate), fix placement
+    await page.click('#fpl-unit-buttons button[data-unit="u1"]');
+    await sleep(900);
+    check('Unit tab active after open', await page.evaluate(() => document.getElementById('tab-2d').classList.contains('active')));
+    check('"fix placement" visible in the Unit tab in demo mode', await vis('#btn-fix-placement'));
+    await page.locator('.result-card').nth(1).click();
+    await sleep(500);
+    const gp = page.waitForResponse((r) => r.url().endsWith('/generate'), { timeout: 120000 });
+    await page.evaluate(() => document.getElementById('btn-generate').click());
+    await gp;
+    await sleep(900);
+    const nBefore2 = placeReqs.length;
+    await page.click('#btn-fix-placement');
+    for (let i = 0; i < 1800 && placeRes.length <= nBefore2; i++) await sleep(100);
+    const r2 = placeRes[nBefore2];
+    check('fix placement sends unit_ids [u1]', JSON.stringify(placeReqs[nBefore2] && placeReqs[nBefore2].unit_ids) === '["u1"]', JSON.stringify(placeReqs[nBefore2] && placeReqs[nBefore2].unit_ids));
+    check('fix placement: the request slot carries the edit (rank 2, status edited)', placeReqs[nBefore2].record.slots.u1.chosen.rank === 2 && placeReqs[nBefore2].record.slots.u1.status === 'edited');
+    check('fix placement: response has only u1', r2 && r2.units.length === 1 && r2.units[0].unit_id === 'u1', JSON.stringify(r2 && r2.units.map((u) => u.unit_id)));
+    const slot1 = r2.record.slots.u1;
+    check('slot u1 updated: placement record with sensors before and after', slot1.placement && slot1.placement.sensors_before && slot1.placement.sensors_after && slot1.placement.start, JSON.stringify(slot1.placement && Object.keys(slot1.placement)));
+    check('slot u1 keeps rank 2', slot1.chosen.rank === 2, JSON.stringify(slot1.chosen));
+    await sleep(800);
+    const fixTxt = await page.textContent('#unit-fix-status');
+    check('Unit tab status shows status, sensors before to after, seconds', /(placed|needs_model|error)/.test(fixTxt) && /→/.test(fixTxt) && / s/.test(fixTxt), fixTxt);
+
+    // back to plate: the badge shows the sensors of the slot after the fix
+    await page.click('#btn-back-to-plate');
+    await sleep(1200);
+    const sumry = slot1.sensors && slot1.sensors.summary;
+    const want = `u1 ${units.find((u) => u.id === 'u1').type} ${sumry.passed}/${sumry.total}`;
+    const bad = (await texts()).filter((t) => /^u\d+ \S+ \d+\/\d+/.test(t));
+    check('badge of u1 shows the sensors after the fix', bad.some((t) => t.startsWith(want)), JSON.stringify({ want, bad }));
 
     await page.click('#fpl-btn-build3d');
     await page.waitForFunction(() => document.getElementById('tab-3d').classList.contains('active') && window.__viewer3D && window.__viewer3D.lastBuild && window.__viewer3D.lastBuild.source === 'building', null, { timeout: 60000 });

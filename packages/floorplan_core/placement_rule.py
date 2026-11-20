@@ -83,8 +83,13 @@ def _candidates(state, rid, margin_m):
                 continue
             e = edge_of[x["id"]]
             pu, pv = pos[str(e["u"])][ai], pos[str(e["v"])][ai]
+            if pv == pu:  # both nodes on one coordinate (a swapped plan): t cannot move this wall
+                steps = None
+                break
             t = (x["coord"] + sign * deficit_u - pu) / (pv - pu)
             steps.append({"tool": "set_t", "params": {"wall": x["id"], "t": round(t, 6)}})
+        if steps is None:
+            continue
         out.append({"room": rid, "wall": w["id"], "line": w["line"], "sign": sign, "steps": steps})
     return out
 

@@ -162,7 +162,7 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       console.log('hard-fail units (red badges expected):', redExpected);
       await page.screenshot({ path: path.join(SHOT_DIR, `compose_${pid}_before.png`) });
       check(tag('export button shown after generate'), await page.isVisible('#fpl-btn-export'));
-      check(tag('assembler overlay kept (4+ unit buttons still present)'), (await page.$$('#fpl-unit-buttons button')).length === units.length);
+      check(tag('assembler overlay kept (4+ unit buttons still present)'), (await page.$$('#fpl-unit-buttons button[data-unit]')).length === units.length);
 
       // drill down into u1
       retrieveReqs = 0;

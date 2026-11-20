@@ -10,6 +10,11 @@ Slot after a run (slot.placement): {status: placed | needs_model | error, agent_
 steps, n_rule_steps, sensors_before, sensors_after, search, error}; a placed slot also keeps
 `pre_plan` and `pre_sensors` (the plan and sensors before the fix). Timing is not stored in the
 record, so serial and parallel runs give the same record; it is in the report.
+
+A run starts from the slot's current state (`start_for_slot`): the chosen candidate with the slot's
+connection edits as base inputs, plus either the steps of an earlier placement or a swap made in the
+Unit tab, whichever reproduces the slot's plan exactly. A plan that none of them reproduces is not
+carried: the run starts from the candidate and `placement.start.carried` is false.
 """
 from __future__ import annotations
 
@@ -60,19 +65,88 @@ def base_inputs_for_slot(unit: Dict[str, Any], slot: C.Slot) -> Dict[str, Any]:
         "requirements": slot.requirements,
         "swap": None, "mm_per_unit": None,
         "area_lift": opts.get("area_lift", True), "core_block": opts.get("core_block", True),
-        "connections": None, "precedence": None, "node_pos": None, "t_override": None,
+        "connections": [dict(c) for c in opts.get("connections") or []] or None,
+        "precedence": [dict(c) for c in opts.get("precedence") or []] or None,
+        "node_pos": None, "t_override": None,
         "expand_nodes": opts.get("expand_nodes"),
         "source_grid": opts.get("source_grid") or False,
     }
 
 
+# -- the state a run starts from --------------------------------------------------------
+
+_TOL = 1e-4  # app units (18 m per unit): 2 mm
+
+
+def _plan_sig(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """room id -> (label, polygon). The label is part of it: swap_rooms moves labels, not walls."""
+    return {str(r.get("id")): (str(r.get("type")), r.get("polygon") or []) for r in (plan or {}).get("rooms") or []}
+
+
+def _same_geometry(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    if a.keys() != b.keys():
+        return False
+    for k in a:
+        if a[k][0] != b[k][0] or len(a[k][1]) != len(b[k][1]):
+            return False
+        for p, q in zip(a[k][1], b[k][1]):
+            if abs(p[0] - q[0]) > _TOL or abs(p[1] - q[1]) > _TOL:
+                return False
+    return True
+
+
+def _reproduces(base: Dict[str, Any], steps: List[Dict[str, Any]], target: Dict[str, Any]) -> bool:
+    """True when the base inputs and steps realise the target room geometry."""
+    from packages.floorplan_core import graph_tools as G
+    try:
+        out = G.run_steps(base, steps)
+    except Exception:  # noqa: BLE001 - a start that cannot run is not a match
+        return False
+    return out["stopped_at"] is None and _same_geometry(_plan_sig(out["plan"]), target)
+
+
+def start_for_slot(unit: Dict[str, Any], slot: C.Slot):
+    """-> (base_inputs, start_steps, start). The state a placement run builds on.
+    A generated slot starts from its candidate. An edited or placed slot starts from its plan when
+    the plan can be rebuilt from the base inputs (candidate, generator options, connection edits)
+    plus one of: no extra edit; the steps of an earlier placement (with its swap); a swap of two
+    rooms made in the Unit tab. The geometry must match the slot's plan, so the start is checked
+    by replay. Otherwise the run starts from the candidate and `carried` is false.
+    start = {edit: none | placement | swap | not_carried, carried, swap, n_start_steps, note}."""
+    base = base_inputs_for_slot(unit, slot)
+    start = {"edit": "none", "carried": True, "swap": None, "n_start_steps": 0, "note": None}
+    if slot.status not in (C.EDITED, C.PLACED) or not (slot.plan or {}).get("rooms"):
+        return base, [], start
+    target = _plan_sig(slot.plan)
+    if _reproduces(base, [], target):
+        return base, [], start
+    pl = slot.placement or {}
+    if pl.get("status") == PLACED and pl.get("steps"):
+        prev_swap = ((pl.get("start") or {}).get("swap")) or None
+        b = {**base, "swap": list(prev_swap)} if prev_swap else base
+        steps = [dict(x) for x in pl["steps"]]
+        if _reproduces(b, steps, target):
+            return b, steps, {**start, "edit": "placement", "swap": prev_swap, "n_start_steps": len(steps)}
+    ids = [str(r.get("id")) for r in (base["fp"].get("rooms") or [])]
+    for i, a in enumerate(ids):
+        for c in ids[i + 1:]:
+            b = {**base, "swap": [a, c]}
+            if _reproduces(b, [], target):
+                return b, [], {**start, "edit": "swap", "swap": [a, c]}
+    start.update(edit="not_carried", carried=False,
+                 note="the plan could not be rebuilt from the candidate, the options and a swap or earlier "
+                      "steps; the fix starts from the candidate")
+    return base, [], start
+
+
 # -- the per-unit runner (rule and search, no model) -----------------------------------
 
 def run_unit(job: Dict[str, Any]) -> Dict[str, Any]:
-    """job = {unit_id, base_inputs, limits}. -> result dict (JSON-safe). Runs in a worker."""
+    """job = {unit_id, base_inputs, limits, start_steps?, start?}. -> result dict (JSON-safe). Runs in a worker."""
     from packages.floorplan_core import placement_agent as PA
     tr, S = PA.run_no_model(job["base_inputs"], case=job["unit_id"],
-                            search_opts=job.get("limits") or LIMITS)
+                            search_opts=job.get("limits") or LIMITS,
+                            start_steps=job.get("start_steps"))
     st = tr["status"]
     state = S.state
     plan = dict(state["plan"])
@@ -92,7 +166,7 @@ def run_unit(job: Dict[str, Any]) -> Dict[str, Any]:
         "sensors_before": (tr.get("rule") or {}).get("sensors_before") or PA._summary(state["sensors"]),
         "sensors_after": tr["final_sensors"],
         "search": {"evaluated": sr.get("evaluated"), "exhausted": sr.get("exhausted")} if sr else None,
-        "plan": plan, "sensors": state["sensors"],
+        "plan": plan, "sensors": state["sensors"], "start": job.get("start"),
     })
 
 
@@ -110,11 +184,15 @@ def apply_result(slot: C.Slot, result: Dict[str, Any]) -> C.Slot:
         slot.placement = {"status": ERROR, "error": result["error"]}
         return slot
     rec = {k: result.get(k) for k in ("agent_status", "reason", "steps", "n_rule_steps",
-                                      "sensors_before", "sensors_after", "search")}
+                                      "sensors_before", "sensors_after", "search", "start")}
     if result["status"] == PLACED:
         prev = slot.placement if (slot.placement or {}).get("status") == PLACED else None
         rank = int((slot.chosen or {}).get("rank") or 1)
         source = next((c.get("plan") for c in slot.candidates if c.get("rank") == rank), None) or {}
+        # pre_plan is kept across re-runs while the plan is the earlier fix; after an edit made
+        # since, it is the edited plan (the state this fix started from).
+        if prev is not None and slot.status != C.PLACED and (result.get("start") or {}).get("edit") != "placement":
+            prev = None
         rec.update(status=PLACED,
                    pre_plan=prev["pre_plan"] if prev else slot.plan,
                    pre_sensors=prev["pre_sensors"] if prev else slot.sensors)
@@ -147,20 +225,31 @@ def default_workers(n_units: int) -> int:
 def place_units(composed: C.ComposedPlate, runner: Callable = run_unit,
                 workers: Optional[int] = None, limits: Optional[Dict[str, Any]] = None,
                 initializer: Optional[Callable] = None, initargs: tuple = (),
-                mp_context: Any = None):
+                mp_context: Any = None, unit_ids: Optional[List[str]] = None):
     """Fix the placement of every unit with a generated plan. `runner(job) -> result` is
     injected (picklable when workers > 1). workers None: min(units, cpu_count - 1); 1: serial,
     in this process. Modifies `composed` and returns (composed, report). The report is
     {units: [{unit_id, status, sensors_before, sensors_after, steps, n_steps, seconds, error,
-    reason}], wall_s, workers}. A unit that raises is recorded with its error; others continue."""
+    reason, start}], wall_s, workers}. A unit that raises is recorded with its error; others continue.
+    `unit_ids`: run only these units (ValueError on an unknown id); None runs every unit. Each
+    unit starts from its current state (`start_for_slot`)."""
     units = {str(u["id"]): u for u in composed.assembler.get("units", [])}
+    only = None
+    if unit_ids is not None:
+        only = [str(x) for x in unit_ids]
+        unknown = [x for x in only if x not in composed.slots]
+        if unknown:
+            raise ValueError(f"unknown unit id: {', '.join(unknown)}")
     jobs, rows = {}, {}
     for uid, slot in composed.slots.items():
+        if only is not None and uid not in only:
+            continue
         try:
             if uid not in units:
                 raise ValueError(f"slot {uid} has no assembled unit")
-            jobs[uid] = {"unit_id": uid, "base_inputs": base_inputs_for_slot(units[uid], slot),
-                         "limits": dict(limits or LIMITS)}
+            base, start_steps, start = start_for_slot(units[uid], slot)
+            jobs[uid] = {"unit_id": uid, "base_inputs": base, "limits": dict(limits or LIMITS),
+                         "start_steps": start_steps, "start": start}
         except ValueError as exc:
             rows[uid] = ({"error": str(exc)}, 0.0)
             if slot.status in (C.PENDING, C.FAILED):
@@ -192,6 +281,8 @@ def place_units(composed: C.ComposedPlate, runner: Callable = run_unit,
     wall = round(time.perf_counter() - t0, 3)
     report_units: List[Dict[str, Any]] = []
     for uid, slot in composed.slots.items():
+        if only is not None and uid not in only:
+            continue
         if uid in done:
             res, secs = done[uid]
         elif rows.get(uid):
@@ -211,5 +302,6 @@ def place_units(composed: C.ComposedPlate, runner: Callable = run_unit,
             "sensors_before": pl.get("sensors_before"), "sensors_after": pl.get("sensors_after"),
             "steps": pl.get("steps") or [], "n_steps": len(pl.get("steps") or []),
             "seconds": secs, "error": pl.get("error"), "reason": pl.get("reason"),
+            "start": pl.get("start"),
         })
     return composed, {"units": report_units, "wall_s": wall, "workers": n}

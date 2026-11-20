@@ -117,7 +117,7 @@ async function portFree(port) {
     await sleep(600);
     check('assemble ok', lastResponse && lastResponse.status === 'ok', lastResponse && lastResponse.reason);
     const units = lastResponse ? lastResponse.units : [];
-    const btns = await page.$$eval('#fpl-unit-buttons button', (bs) => bs.map((b) => b.textContent));
+    const btns = await page.$$eval('#fpl-unit-buttons button[data-unit]', (bs) => bs.map((b) => b.textContent));
     check('one open-button per unit', btns.length === units.length && units.length > 0, JSON.stringify(btns));
     console.log('buttons:', JSON.stringify(btns));
     const u = units.find((x) => x.id === 'u4') || units[units.length - 1];

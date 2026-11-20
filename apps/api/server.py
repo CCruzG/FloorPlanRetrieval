@@ -2204,7 +2204,9 @@ def compose_plate_export():
 @app.route("/compose_plate/place", methods=["POST"])
 def compose_plate_place():
     """Placement for all units (ARCHITECTURE.md, "Placement for all units"). Body: {record,
-    workers?} (record as /compose_plate/export takes it). Each unit with a generated plan goes
+    workers?, unit_ids?} (record as /compose_plate/export takes it; unit_ids: a list of unit ids,
+    only those run; absent: every unit). Each unit starts from its current state (edits kept
+    when the plan can be rebuilt; slot.placement.start says which). Each unit with a generated plan goes
     through the placement rule and search (no model call), units in parallel in worker
     processes. A unit that passes becomes status "placed" with its fixed plan; one that does not
     keeps its plan and records needs_model in slot.placement. Response: {status:"ok", record,
@@ -2218,17 +2220,26 @@ def compose_plate_place():
     workers = body.get("workers")
     if workers is not None and (isinstance(workers, bool) or not isinstance(workers, int) or workers < 1):
         return jsonify({"error": "workers must be a whole number of 1 or more"}), 400
+    unit_ids = body.get("unit_ids")
+    if unit_ids is not None and (not isinstance(unit_ids, list) or not unit_ids
+                                 or not all(isinstance(x, str) for x in unit_ids)):
+        return jsonify({"error": "unit_ids must be a non-empty list of unit ids"}), 400
     try:
         composed = compose.from_record(body["record"])
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+    if unit_ids is not None:
+        unknown = [x for x in unit_ids if x not in composed.slots]
+        if unknown:
+            return jsonify({"error": f"unknown unit id: {', '.join(unknown)}"}), 400
     try:
         ctx = multiprocessing.get_context("fork")  # spawn would re-run the launching script
     except ValueError:
         ctx = None
     try:
         composed, report = place_units.place_units(
-            composed, workers=workers, initializer=place_units.warm_worker, mp_context=ctx)
+            composed, workers=workers, initializer=place_units.warm_worker, mp_context=ctx,
+            unit_ids=unit_ids)
     except Exception as exc:
         logger.exception("compose_plate/place failed")
         return jsonify({"error": str(exc)}), 500

@@ -290,7 +290,7 @@ def test_null_handover_skips_model(inp001b, monkeypatch):
     from packages.floorplan_core import placement_agent as A
     from packages.floorplan_core import graph_tools as G
     s = A._summary(G.run_steps(inp001b, [])["sensors"])
-    monkeypatch.setattr(A, "rule_pass", lambda b: {
+    monkeypatch.setattr(A, "rule_pass", lambda b, steps=None: {
         "steps": [], "handover": None, "log": [], "sensors_before": s, "sensors_after": s,
         "out_of_scope": []})
     m = Scripted([finish("solved")])

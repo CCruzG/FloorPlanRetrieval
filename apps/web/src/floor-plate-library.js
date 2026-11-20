@@ -321,7 +321,7 @@ export function createFloorPlateLibrary({
 
   // ── plate assembler (POST /assemble_floor_plate) ──────────────────────────
   const MIX_TYPES=['1B1b','2B1b','2B2b','3B2b'];
-  const MIX_DEFAULT={'1B1b':1,'2B1b':1,'2B2b':0,'3B2b':0};
+  const MIX_DEFAULT={'1B1b':1,'2B1b':1,'2B2b':1,'3B2b':0};
 
   // Plate steps (2026-11-20): 1 assemble plate, 2 generate all units, 3 fix placement (all units),
   // 4 generate 3D. Each step has a status line (#fpl-step-status-N). Mix weights sit in a closed
@@ -444,6 +444,8 @@ export function createFloorPlateLibrary({
     checkReady();
     render();
     activeUnit=u.id;
+    const fxs=$('unit-fix-status');
+    if(fxs)fxs.textContent='';
     const slot=composed?.slots?.[u.id];
     if(slot){
       enterSlot?.(slot);
@@ -460,6 +462,7 @@ export function createFloorPlateLibrary({
     setComposedView?.(null);
     showBuilding?.(null);
     syncReturn();
+    syncFixButtons();
   }
 
   function sensorsRecord(sensors){
@@ -502,6 +505,15 @@ export function createFloorPlateLibrary({
 
   function pushView(){
     setComposedView?.(composed,viewFromRecord);
+    syncFixButtons();
+  }
+
+  // Per-unit "fix" buttons (Floor plate tab): shown for a unit whose slot holds a plan.
+  function syncFixButtons(){
+    doc.querySelectorAll('#fpl-unit-buttons .fpl-unit-fix').forEach((b)=>{
+      const slot=composed?.slots?.[b.dataset.fix];
+      b.style.display=(slot&&slot.plan&&SLOT_DONE.includes(slot.status)&&slot.status!=='failed')?'':'none';
+    });
   }
 
   function readMix(){
@@ -572,33 +584,83 @@ export function createFloorPlateLibrary({
   // model, units in parallel); the returned record replaces the composed one, so the badges, the
   // plate drawing and "build 3D" use the fixed plans. Elapsed seconds show while it runs.
   const fmtS=(x)=>x&&typeof x.passed==='number'?`${x.passed}/${x.total}`:'-';
-  async function placeAll(){
-    const btn=$('fpl-btn-place');
-    let timer=null;
+  // One line per fixed unit: status, sensors before to after, seconds, and what the run started from.
+  function unitLine(u){
+    const st=u.start;
+    const from=st&&st.edit&&st.edit!=='none'?(st.carried===false?' · your edit was not carried':` · from your ${st.edit==='swap'?'swap':'earlier fix'}`):'';
+    return `${u.unit_id} ${u.status} ${fmtS(u.sensors_before)} → ${fmtS(u.sensors_after)} · ${u.seconds} s`+from+(u.error?` · ${u.error}`:'');
+  }
+  // Post the record to /compose_plate/place. ids: unit ids to fix, or null for every unit. The returned
+  // record replaces the composed one; `onTick(seconds)` runs twice a second while it waits.
+  async function postPlace(ids,onTick){
+    const t0=Date.now();
+    onTick?.(0);
+    const timer=setInterval(()=>onTick?.((Date.now()-t0)/1000),500);
     try{
-      if(!composed)throw new Error('generate all units first');
-      if(btn)btn.disabled=true;
-      const t0=Date.now();
-      const tick=()=>{
-        const msg=`fixing placement… ${((Date.now()-t0)/1000).toFixed(0)} s`;
-        setComposeStatus(msg);setStep(3,msg);
-      };
-      tick();
-      timer=setInterval(tick,500);
-      const res=await api('POST','/compose_plate/place',{record:composed});
-      clearInterval(timer);timer=null;
+      const body={record:composed};
+      if(ids)body.unit_ids=ids;
+      const res=await api('POST','/compose_plate/place',body);
       if(res.status!=='ok'||!res.record)throw new Error(res.error||'no result');
       composed=res.record;
       showBuilding?.(null);
       pushView();
-      const lines=(res.units||[]).map((u)=>
-        `${u.unit_id} ${u.status} ${fmtS(u.sensors_before)} → ${fmtS(u.sensors_after)} · ${u.seconds} s`+
-        (u.error?` · ${u.error}`:''));
-      setComposeStatus(`placement fixed in ${((Date.now()-t0)/1000).toFixed(1)} s (${res.workers} workers)\n${lines.join('\n')}`);
-      setStep(3,`fixed in ${((Date.now()-t0)/1000).toFixed(1)} s`);
+      return {res,seconds:(Date.now()-t0)/1000};
+    }finally{clearInterval(timer);}
+  }
+  async function placeAll(){
+    const btn=$('fpl-btn-place');
+    try{
+      if(!composed)throw new Error('generate all units first');
+      if(btn)btn.disabled=true;
+      const {res,seconds}=await postPlace(null,(t)=>{
+        const msg=`fixing placement… ${t.toFixed(0)} s`;
+        setComposeStatus(msg);setStep(3,msg);
+      });
+      setComposeStatus(`placement fixed in ${seconds.toFixed(1)} s (${res.workers} workers)\n${(res.units||[]).map(unitLine).join('\n')}`);
+      setStep(3,`fixed in ${seconds.toFixed(1)} s`);
       setStep(4,'not run (plans changed)');
     }catch(err){setComposeStatus(err.message,true);setStep(3,err.message,true);}
-    finally{if(timer)clearInterval(timer);if(btn)btn.disabled=false;}
+    finally{if(btn)btn.disabled=false;}
+  }
+  // Per-unit "fix" in the Floor plate tab: the unit's slot as it is now (edits kept when they can be rebuilt).
+  async function placeOne(uid,fixBtn){
+    try{
+      if(!composed)throw new Error('generate all units first');
+      if(fixBtn)fixBtn.disabled=true;
+      const {res,seconds}=await postPlace([uid],(t)=>{
+        const msg=`fixing ${uid}… ${t.toFixed(0)} s`;
+        setComposeStatus(msg);setStep(3,msg);
+      });
+      const row=(res.units||[])[0];
+      setComposeStatus(`${uid} fixed in ${seconds.toFixed(1)} s\n${row?unitLine(row):''}`);
+      setStep(3,row?unitLine(row):`${uid} fixed`,!!(row&&row.error));
+      setStep(4,'not run (plans changed)');
+    }catch(err){setComposeStatus(err.message,true);setStep(3,err.message,true);}
+    finally{if(fixBtn)fixBtn.disabled=false;}
+  }
+  // "fix placement" in the Unit tab: write the tab's work into the slot (as "back to plate" does),
+  // fix that unit, show the fixed plan in the tab. The sensors before and after and the seconds show
+  // under the button.
+  async function fixInUnit(){
+    const btn=$('btn-fix-placement');
+    const st=$('unit-fix-status');
+    const uid=activeUnit;
+    try{
+      if(!uid||!composed?.slots?.[uid])throw new Error('open a unit from the plate first');
+      if(btn)btn.disabled=true;
+      if(st){st.style.color='var(--muted)';st.textContent='fixing…';}
+      const work=await captureSlot?.();
+      if(work)writeWork(composed.slots[uid],work);
+      const {res,seconds}=await postPlace([uid],(t)=>{if(st)st.textContent=`fixing placement… ${t.toFixed(0)} s`;});
+      const row=(res.units||[])[0];
+      if(st)st.textContent=row?unitLine(row).replace(/^\S+ /,''):`fixed in ${seconds.toFixed(1)} s`;
+      if(row&&row.error&&st)st.style.color='var(--red)';
+      const slot=composed.slots[uid];
+      if(slot)enterSlot?.(slot);   // the tab shows the fixed plan (and, when not fixed, the plan it had)
+      setStep(4,'not run (plans changed)');
+    }catch(err){
+      if(st){st.style.color='var(--red)';st.textContent=err.message;}
+    }finally{if(btn)btn.disabled=false;}
   }
 
   // "build 3D": storeys, floor-to-floor and maximum height go in the record's options; the
@@ -655,6 +717,18 @@ export function createFloorPlateLibrary({
     if(lbl)lbl.textContent=activeUnit?`unit ${activeUnit} opened from the plate`:'';
   }
 
+  // The unit tab's work written into a slot (status edited).
+  function writeWork(slot,work){
+    slot.requirements=work.requirements;
+    slot.candidates=work.candidates;
+    slot.chosen=work.chosen;
+    slot.plan=work.plan;
+    slot.options=work.options;
+    slot.sensors=sensorsRecord(work.sensors);
+    slot.status='edited';
+    slot.error=null;
+  }
+
   // Write the unit's current selection, generated plan, sensors and options into its slot
   // (status edited), then show the plate. With no generated plan and no selection the slot
   // is left as it was.
@@ -665,16 +739,7 @@ export function createFloorPlateLibrary({
       if(btn)btn.disabled=true;
       if(slot){
         const work=await captureSlot?.();
-        if(work){
-          slot.requirements=work.requirements;
-          slot.candidates=work.candidates;
-          slot.chosen=work.chosen;
-          slot.plan=work.plan;
-          slot.options=work.options;
-          slot.sensors=sensorsRecord(work.sensors);
-          slot.status='edited';
-          slot.error=null;
-        }
+        if(work)writeWork(slot,work);
       }
       activeUnit=null;
       pushView();
@@ -719,12 +784,23 @@ export function createFloorPlateLibrary({
     wrap.id='fpl-unit-buttons';
     wrap.style.cssText='display:flex;flex-direction:column;gap:2px;margin-top:4px';
     units.forEach((u)=>{
+      const row=doc.createElement('div');
+      row.style.cssText='display:flex;gap:3px;align-items:stretch';
       const b=doc.createElement('button');
       b.className='clear-btn';
+      b.style.flex='1';
       b.dataset.unit=u.id;
       b.textContent=`open ${u.id} (${u.type}, ${Math.round(u.area)} m²)`;
       b.addEventListener('click',()=>openUnit(u));
-      wrap.appendChild(b);
+      const fx=doc.createElement('button');
+      fx.className='clear-btn fpl-unit-fix';
+      fx.style.cssText='display:none;flex:0 0 auto;width:auto;padding:0 8px';
+      fx.dataset.fix=u.id;
+      fx.textContent='fix';
+      fx.title=`fix the placement of ${u.id} only (rule and search, no model); keeps your edits when they can be rebuilt`;
+      fx.addEventListener('click',()=>placeOne(u.id,fx));
+      row.appendChild(b);row.appendChild(fx);
+      wrap.appendChild(row);
     });
     out.after(wrap);
     const box=doc.createElement('div');
@@ -875,6 +951,7 @@ export function createFloorPlateLibrary({
     $('fpl-btn-update')?.addEventListener('click',updateLoaded);
     $('fpl-north')?.addEventListener('input',()=>render());
     $('btn-back-to-plate')?.addEventListener('click',backToPlate);
+    $('btn-fix-placement')?.addEventListener('click',fixInUnit);
   }
   buildAssembleBlock();
   bind();

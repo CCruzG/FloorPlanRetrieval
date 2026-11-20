@@ -222,8 +222,10 @@ class Session:
     with tool calls from the Claude Code CLI."""
 
     def __init__(self, base_inputs, budget=None, with_image=True, use_rule=True, case=None,
-                 out_dir=None, model_name=None, use_search=True, search_opts=None):
+                 out_dir=None, model_name=None, use_search=True, search_opts=None,
+                 start_steps=None):
         self.t0 = time.perf_counter()
+        self.start_steps = [dict(s) for s in (start_steps or [])]  # edits the run builds on
         self.search_opts = dict(search_opts or {})
         self.base_inputs, self.with_image, self.use_rule = base_inputs, with_image, use_rule
         self.use_search = use_search
@@ -266,7 +268,7 @@ class Session:
         no model call (status no_handover or solved_by_search); the transcript is then in `self.tr`."""
         tr = self.tr
         if self.use_rule:
-            rp = rule_pass(self.base_inputs)
+            rp = rule_pass(self.base_inputs, steps=self.start_steps or None)
             self.steps, self.handover = [dict(s) for s in rp["steps"]], rp["handover"]
             tr["rule"] = {"steps": rp["steps"], "handover": self.handover,
                           "sensors_before": rp["sensors_before"],
@@ -431,13 +433,14 @@ class Session:
 
 # -- the loop --------------------------------------------------------------------------
 
-def run_no_model(base_inputs, case=None, search_opts=None, with_image=False):
+def run_no_model(base_inputs, case=None, search_opts=None, with_image=False, start_steps=None):
     """Rule and search, no model call (2026-11-20). -> (transcript, session). Status: no_handover
     (the rule left nothing failing), solved_by_search, or needs_model (the search did not pass;
     the state is the rule's). `search_opts` goes to placement_search.search (max_candidates,
-    time_budget_s, max_depth). `session.state` holds the final plan, sensors and room_edges."""
+    time_budget_s, max_depth). `start_steps`: steps already on the plan (edits); the rule starts
+    from them and they head the returned steps. `session.state` holds the final plan, sensors and room_edges."""
     S = Session(base_inputs, with_image=with_image, case=case, use_search=True,
-                search_opts=search_opts)
+                search_opts=search_opts, start_steps=start_steps)
     first = S.start()
     if first is not None:
         S.finish_run("needs_model", "rule and search left a failing check; no model call")
