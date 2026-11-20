@@ -427,6 +427,7 @@ export function initGridTest({ getAppState }) {
     // boundary
     ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
     if (S.entrance) { const [ex, ey] = W2S(...S.entrance); ctx.fillStyle = '#eab308'; ctx.fillRect(ex - 4, ey - 4, 8, 8); }
+    if (resultOn()) { drawResult(poly); return; }
     if (!S.rg || !S.placed) return;
     const { x0, x1, y0, y1 } = S.view;
     // source positions (faint reference)
@@ -493,8 +494,16 @@ export function initGridTest({ getAppState }) {
       ctx.textAlign = 'left';
     }
     // adjacency edges
-    for (const e of S.edges) {
-      const u = S.pos[e.u], v = S.pos[e.v];
+    drawEdgeList(S.edges, (id) => S.pos[id]);
+    // nodes
+    const label = Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label]));
+    drawNodeList(S.rg.nodes.map((n) => ({ id: n.id, label: label[n.id], pos: S.pos[n.id] })));
+    drawBadges();
+  }
+
+  function drawEdgeList(edges, posOf) {
+    for (const e of edges) {
+      const u = posOf(e.u), v = posOf(e.v);
       if (!u || !v) continue;
       const [ax, ay] = W2S(...u), [bx, by] = W2S(...v);
       ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
@@ -506,21 +515,93 @@ export function initGridTest({ getAppState }) {
         ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.strokeStyle = 'rgba(248,250,252,.85)'; ctx.lineWidth = 5; ctx.globalAlpha = 0.5; ctx.stroke(); ctx.globalAlpha = 1;
       }
     }
-    // nodes
-    const label = Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label]));
+  }
+  function drawNodeList(nodes) {
     ctx.font = '10px monospace'; ctx.textAlign = 'left';
-    for (const n of S.rg.nodes) {
-      const [sx, sy] = W2S(...S.pos[n.id]);
+    for (const n of nodes) {
+      if (!n.pos) continue;
+      const [sx, sy] = W2S(...n.pos);
       ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2);
       ctx.fillStyle = S.drag && S.drag.id === n.id ? '#f8fafc' : '#0f172a'; ctx.fill();
       ctx.strokeStyle = S.selNodes.includes(n.id) ? '#facc15' : '#e2e8f0'; ctx.lineWidth = S.selNodes.includes(n.id) ? 4 : 2; ctx.stroke();
-      ctx.fillStyle = '#e2e8f0'; ctx.fillText(`${n.id}${label[n.id] ? ' ' + label[n.id] : ''}`, sx + 10, sy + 3);
+      ctx.fillStyle = '#e2e8f0'; ctx.fillText(`${n.id}${n.label ? ' ' + n.label : ''}`, sx + 10, sy + 3);
     }
+  }
+
+  // result view: the final state of the last /graph_tools/run (agent steps never change the local state)
+  const resultOn = () => !!(S.run && !S.run.error && S.run.rooms && S.run.observation && S.run.spec_nodes && el('gt-showresult').checked);
+  function polyCentroid(pts) {
+    let a = 0, cx = 0, cy = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % pts.length];
+      const k = x0 * y1 - x1 * y0; a += k; cx += (x0 + x1) * k; cy += (y0 + y1) * k;
+    }
+    if (Math.abs(a) < 1e-12) return [pts[0][0], pts[0][1]];
+    return [cx / (3 * a), cy / (3 * a)];
+  }
+  function runRoomAt(x, y) {
+    if (!resultOn()) return null;
+    for (const r of S.run.rooms) if (r.polygon && r.polygon.length >= 3 && pointInPoly(r.polygon, x, y)) return String(r.id);
+    return null;
+  }
+  const runLabel = (id) => { const o = S.run.observation.rooms[id]; return o ? o.label : (S.run.rooms.find((r) => String(r.id) === id) || {}).type; };
+  // what the result view draws: final rooms (by label), nodes (label, position), edges, lines, badges (run sensors)
+  function resultModel() {
+    if (!resultOn()) return null;
+    const R = S.run, obs = R.observation, mp = obs.units.m_per_unit;
+    const rooms = R.rooms.filter((r) => r.polygon && r.polygon.length >= 3).map((r) => ({ id: String(r.id), label: runLabel(String(r.id)), polygon: r.polygon }));
+    const nodes = R.spec_nodes.map((n) => ({ id: String(n.id), label: n.label, pos: (R.node_pos || {})[n.id] || n.pos }));
+    const lines = Object.entries(obs.lines || {}).filter(([, l]) => l.coord_m !== null && l.coord_m !== undefined)
+      .map(([id, l]) => ({ id, axis: l.axis, fixed: l.fixed, coordinate: l.coord_m / mp }));
+    const badges = rooms.filter((r) => obs.rooms[r.id]).map((r) => ({ id: r.id, at: polyCentroid(r.polygon), failing: obs.rooms[r.id].failing.map((c) => c.sensor) }));
+    return { rooms, nodes, lines, badges, edges: R.edges || [], sensors: R.sensors.summary };
+  }
+  function drawResult(poly) {
+    const M = resultModel();
+    for (const r of M.rooms) {
+      const id = r.id, col = fillFor(r.label);
+      ctx.beginPath(); poly(r.polygon);
+      ctx.globalAlpha = 0.42; ctx.fillStyle = col; ctx.fill();
+      ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.lineWidth = S.hoverRoom === id ? 4.5 : 3; ctx.stroke();
+    }
+    ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
+    if (S.entrance) { const [ex, ey] = W2S(...S.entrance); ctx.fillStyle = '#eab308'; ctx.fillRect(ex - 4, ey - 4, 8, 8); }
+    const { x0, x1, y0, y1 } = S.view;
+    for (const ln of M.lines) {
+      const c = ln.coordinate;
+      ctx.beginPath(); ctx.strokeStyle = ln.fixed ? '#64748b' : '#38bdf8'; ctx.lineWidth = 1.2; ctx.setLineDash(ln.fixed ? [6, 4] : [3, 3]);
+      if (ln.axis === 'x') { const [a, b] = W2S(c, y0), [, d] = W2S(c, y1); ctx.moveTo(a, b); ctx.lineTo(a, d); }
+      else { const [a, b] = W2S(x0, c), [e] = W2S(x1, c); ctx.moveTo(a, b); ctx.lineTo(e, b); }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    const at = Object.fromEntries(M.nodes.map((n) => [n.id, n.pos]));
+    drawEdgeList(M.edges, (id) => at[id]);
+    drawNodeList(M.nodes);
     drawBadges();
   }
 
   // sensor badge per room at its region centre: green = no check fails, red = names of the failing checks
   function drawBadges() {
+    if (resultOn()) {
+      ctx.font = '10px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const b of resultModel().badges) {
+        const [sx, sy] = W2S(...b.at);
+        if (!b.failing.length) {
+          ctx.beginPath(); ctx.arc(sx, sy, 7, 0, Math.PI * 2); ctx.fillStyle = '#16a34a'; ctx.fill();
+          ctx.strokeStyle = '#052e16'; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = '#f0fdf4'; ctx.fillText('\u2713', sx, sy + 0.5);
+        } else {
+          const txt = b.failing.join(', ');
+          const w = ctx.measureText(txt).width + 12;
+          ctx.fillStyle = '#dc2626'; ctx.beginPath(); ctx.roundRect(sx - w / 2, sy - 8, w, 16, 6); ctx.fill();
+          ctx.strokeStyle = '#450a0a'; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = '#fef2f2'; ctx.fillText(txt, sx, sy + 0.5);
+        }
+      }
+      ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+      return;
+    }
     if (!S.cells || !S.sensors || !S.sensors.rooms || !el('gt-showcells').checked) return;
     ctx.font = '10px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const [id, reg] of Object.entries(S.cells.regions)) {
@@ -598,6 +679,7 @@ export function initGridTest({ getAppState }) {
   el('gt-showcells').onchange = () => { draw(); readout(); };
   el('gt-showsrc').onchange = draw;
   el('gt-showrun').onchange = draw;
+  el('gt-showresult').onchange = () => { showSensors(); draw(); readout(); };
 
   // live sensors (POST /relative_grid/sensors): debounced 150 ms after the last change, newest response wins
   function scheduleSensors() {
@@ -633,6 +715,12 @@ export function initGridTest({ getAppState }) {
   }
   function showSensors() {
     const box = el('gt-sensors');
+    if (resultOn()) {
+      const sm = S.run.sensors.summary, bad = S.run.sensors.checks.filter((c) => !c.ok);
+      box.textContent = `sensors (run result) ${sm.passed}/${sm.total}  gates_pass ${sm.gates_pass}` +
+        (bad.length ? '\nfailing: ' + bad.map((c) => c.sensor + (c.failing_rooms && c.failing_rooms.length ? ` [${c.failing_rooms.join(',')}]` : '')).join(', ') : '');
+      return;
+    }
     const d = S.sensors;
     if (!S.rg) { box.textContent = 'sensors: waiting for a grid'; return; }
     if (!d) { box.textContent = 'sensors: running…'; return; }
@@ -716,13 +804,13 @@ export function initGridTest({ getAppState }) {
   const f2 = (v) => (v === null || v === undefined ? 'n/a' : Number(v).toFixed(2));
   function pushStep(tool, params, undo) {
     S.steps.push({ tool, params, undo });
-    S.run = null; showRun(); renderTools(); draw();
+    S.run = null; showRun(); showSensors(); renderTools(); draw(); readout();
   }
   function recordMove(id, from, to) { pushStep('move_node', { id, pos: to }, { kind: 'pos', id, from }); }
   function recordSetT(wall, t) {
     const last = S.steps[S.steps.length - 1];
     if (!el('gt-rec').checked) return;
-    if (last && last.tool === 'set_t' && last.params.wall === wall) { last.params.t = t; S.run = null; showRun(); renderTools(); return; }
+    if (last && last.tool === 'set_t' && last.params.wall === wall) { last.params.t = t; S.run = null; showRun(); showSensors(); renderTools(); return; }
     const p = S.rg.pairs.flatMap((q) => q.walls).find((w) => w.id === wall);
     pushStep('set_t', { wall, t }, { kind: 'tov', wall, had: Object.prototype.hasOwnProperty.call(S.tOv, wall), from: p ? p.t : null });
   }
@@ -864,7 +952,11 @@ export function initGridTest({ getAppState }) {
   el('gt-t-adj-rm').onclick = () => adjacency(false);
   el('gt-t-undo').onclick = () => {
     const st = S.steps.pop(); if (!st) return;
-    const u = st.undo || {};
+    if (!st.undo) {                    // applied by a run (agent or run button): nothing local to undo, re-run the rest
+      if (!S.clearing) { S.run = null; showRun(); renderTools(); if (S.steps.length) runTools(); else { showSensors(); draw(); readout(); } }
+      return;
+    }
+    const u = st.undo;
     if (u.kind === 'pos') S.pos[u.id] = u.from.slice();
     else if (u.kind === 'swap') restoreSwap(u);
     else if (u.kind === 'tov') {      // the slider override goes back to the last remaining step for this wall
@@ -878,17 +970,22 @@ export function initGridTest({ getAppState }) {
       if (u.rgBefore) { S.rg.pairs = u.rgBefore.pairs; S.rg.lines = u.rgBefore.lines; renderT(); }
     }
     else if (u.kind === 'conn' && u.before) S.edges[u.i] = u.before;
-    S.run = null; showRun(); replace(); renderTools(); draw(); readout();
+    S.run = null; showRun(); showSensors(); replace(); renderTools(); draw(); readout();
   };
-  el('gt-t-clear').onclick = () => { while (S.steps.length) el('gt-t-undo').onclick(); };
+  el('gt-t-clear').onclick = () => {
+    S.clearing = true;
+    try { while (S.steps.length) el('gt-t-undo').onclick(); } finally { S.clearing = false; }
+    S.run = null; showRun(); renderTools(); showSensors(); draw(); readout();
+  };
   function renderTools() {
     el('gt-tsel').textContent = S.selNodes.length ? 'selected: ' + S.selNodes.join(', ') : 'click two nodes to select';
     const log = S.run && S.run.log ? S.run.log : [];
     el('gt-steps').textContent = S.steps.length ? S.steps.map((st, i) => {
       const l = log[i];
       const mark = !l ? '  ' : l.rejected ? 'X ' : 'ok';
+      const by = !st.undo ? (S.agent && st.agent ? ' [agent, applied by run]' : ' [applied by run]') : '';
       const pr = Object.entries(st.params).map(([k, v]) => `${k}=${Array.isArray(v) ? '[' + v.map((q) => Number(q).toFixed(3)) + ']' : typeof v === 'number' ? Number(v).toFixed(3) : v}`).join(' ');
-      return `${mark} ${i + 1}. ${st.tool} ${pr}` + (l && l.rejected ? `\n     rejected: ${l.rejected}` : '') + (l && l.warnings && l.warnings.length ? `\n     ${l.warnings.join(' ')}` : '');
+      return `${mark} ${i + 1}. ${st.tool} ${pr}${by}` + (l && l.rejected ? `\n     rejected: ${l.rejected}` : '') + (l && l.warnings && l.warnings.length ? `\n     ${l.warnings.join(' ')}` : '');
     }).join('\n') : 'no steps';
   }
   async function runTools() {
@@ -905,7 +1002,7 @@ export function initGridTest({ getAppState }) {
       }, { timeoutMs: 120000 });
       if (seq !== S.runSeq) return;
       if (data.error) throw new Error(data.error);
-      S.run = data;
+      S.run = data; el('gt-showresult').checked = true;
       status(`run: ${S.steps.length} step(s), sensors ${data.sensors.summary.passed}/${data.sensors.summary.total}` + (data.stopped_at !== null ? `, stopped at step ${data.stopped_at + 1}` : ''), data.stopped_at !== null ? 'warn' : 'ok');
     } catch (err) {
       if (seq !== S.runSeq) return;
@@ -913,7 +1010,7 @@ export function initGridTest({ getAppState }) {
       S.run = { error: err.message };
       status(`run failed (${err.message})`, 'err');
     }
-    renderTools(); showRun(); draw();
+    renderTools(); showRun(); showSensors(); draw(); readout();
   }
   el('gt-t-run').onclick = runTools;
 
@@ -967,7 +1064,7 @@ export function initGridTest({ getAppState }) {
     }
     if (!data || seq !== S.runSeq) return;       // a newer request (agent or run) owns the panel
     S.agent = data;
-    S.steps = data.steps.map(({ tool, params }) => ({ tool, params, undo: null }));
+    S.steps = data.steps.map(({ tool, params }) => ({ tool, params, undo: null, agent: true }));
     status(`agent ${data.status}: ${data.steps.length} step(s) loaded, running them`, data.status === 'solved' || data.status === 'no_handover' ? 'ok' : 'warn');
     showAgent(); renderTools();
     await runTools();
@@ -997,6 +1094,14 @@ export function initGridTest({ getAppState }) {
   // readout
   function readout() {
     const box = el('gt-readout');
+    if (resultOn()) {
+      const o = S.hoverRoom ? S.run.observation.rooms[S.hoverRoom] : null;
+      if (!o) { box.textContent = 'hover a room (run result)'; return; }
+      box.textContent = [`room ${S.hoverRoom} ${o.label || ''} (run result): ${o.failing.length ? o.failing.length + ' check(s) fail' : 'no check fails'}`,
+        `area ${f2(o.area_m2)} m2, min side ${f2(o.min_side_m)} m, min edge ${f2(o.min_edge_m)} m, min area ${f2(o.min_area_m2)} m2`,
+        ...o.failing.map((c) => `FAIL ${c.sensor}  margin ${f2(c.margin)}  ${c.text || ''}`)].join('\n');
+      return;
+    }
     const h = S.hover;
     if (!h && S.hoverRoom && S.sensors && S.sensors.rooms && S.sensors.rooms[S.hoverRoom]) {
       const id = S.hoverRoom, r = S.sensors.rooms[id];
@@ -1029,6 +1134,10 @@ export function initGridTest({ getAppState }) {
   const mouse = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   function hitNode(sx, sy) {
     if (!S.rg) return null;
+    if (resultOn()) {
+      for (const n of S.run.spec_nodes) { const p = (S.run.node_pos || {})[n.id] || n.pos; const [x, y] = W2S(...p); if (Math.hypot(x - sx, y - sy) <= 10) return String(n.id); }
+      return null;
+    }
     for (const n of S.rg.nodes) { const [x, y] = W2S(...S.pos[n.id]); if (Math.hypot(x - sx, y - sy) <= 10) return n.id; }
     return null;
   }
@@ -1097,14 +1206,18 @@ export function initGridTest({ getAppState }) {
       return;
     }
     if (S.drag) {
-      if (Math.hypot(sx - S.drag.sx, sy - S.drag.sy) >= 3) S.drag.moved = true;
+      if (Math.hypot(sx - S.drag.sx, sy - S.drag.sy) >= 3 && !S.drag.moved) {
+        S.drag.moved = true;
+        if (S.run) { S.run = null; showRun(); renderTools(); showSensors(); }      // a manual edit returns to the local state
+      }
       S.pos[S.drag.id] = S2W(sx, sy);
       replace(); draw(); readout();
       return;
     }
-    const h = hitLine(sx, sy);
+    const on = resultOn();
+    const h = on ? null : hitLine(sx, sy);
     const [wx, wy] = S2W(sx, sy);
-    const room = S.cells ? S.cells.roomAt(wx, wy) : null;
+    const room = on ? runRoomAt(wx, wy) : (S.cells ? S.cells.roomAt(wx, wy) : null);
     const changed = JSON.stringify(h) !== JSON.stringify(S.hover) || room !== S.hoverRoom;
     S.hover = h; S.hoverRoom = room;
     canvas.style.cursor = hitNode(sx, sy) ? 'grab' : 'default';
@@ -1126,7 +1239,7 @@ export function initGridTest({ getAppState }) {
   window.addEventListener('resize', () => { if (panel.style.display !== 'none') { fitView(); draw(); } });
 
   // test hook: lets the e2e script read the live state without a debug route
-  window.__gridTest = { state: S, placeLines, computeCells, generate, runSensors, runTools, runAgent, toggleSelect };
+  window.__gridTest = { state: S, resultModel, placeLines, computeCells, generate, runSensors, runTools, runAgent, toggleSelect };
 
   refreshLibrary(); renderTools();
   return {

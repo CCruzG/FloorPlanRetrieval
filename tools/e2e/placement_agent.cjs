@@ -4,7 +4,7 @@
 // Env: API_PORT (5027), WEB_PORT (5197), TRANSCRIPT (a 001b transcript, default
 // data/outputs/agent/2026-11-20_001b_1.json), LIB (boundary_library.json), SHOT_DIR, PLAYWRIGHT_PATH.
 // Flow: import the library, load test_boundary_001b, retrieve, mode replay, choose the transcript,
-// click "run agent"; check the status line, the step list, the agent log and the overlay (the
+// click "run agent"; then the result view (canvas model: labels, positions, badges from the run), a swap+move run, undo, clear. Check the status line, the step list, the agent log and the overlay (the
 // returned steps ran through /graph_tools/run and the sensors equal the transcript's final sensors).
 // Exit: 0 pass, 1 assertion failed, 3 Playwright not found.
 const fs = require('fs');
@@ -114,6 +114,56 @@ async function portFree(port) { try { await fetch(`http://127.0.0.1:${port}/`); 
     check('observation overlay visible', st.obs === 'block');
     check('agent log shows status, sensors and why', st.agentShown === 'block' && st.agent.includes(`agent ${tr.status}`) && /sensors before \d+\/\d+.*; after \d+\/\d+/.test(st.agent) && /why:/.test(st.agent), st.agent);
     check('button enabled and elapsed text cleared', !st.btn && st.a_status === '', `${st.btn} ${st.a_status}`);
+    // result view: the canvas shows the run's final state
+    const rv = await page.evaluate(() => {
+      const g = window.__gridTest, S = g.state, m = g.resultModel();
+      const fail = (S.run.sensors.checks || []).filter((c) => !c.ok);
+      return { on: document.getElementById('gt-showresult').checked, model: !!m, nbadge: m ? m.badges.length : -1,
+               badRooms: m ? m.badges.filter((b) => b.failing.length).map((b) => b.id).sort() : [],
+               runBad: [...new Set(fail.flatMap((c) => c.failing_rooms || []))].sort(),
+               badNames: m ? [...new Set(m.badges.flatMap((b) => b.failing))].sort() : [], runNames: fail.map((c) => c.sensor).sort(),
+               passed: m ? m.sensors.passed : -1, panel: document.getElementById('gt-sensors').textContent,
+               stepsText: document.getElementById('gt-steps').textContent };
+    });
+    check('show result is on after the run and the model exists', rv.on && rv.model, JSON.stringify(rv));
+    check('badges come from the run sensors', rv.nbadge > 0 && rv.passed === tr.final_sensors.passed && rv.badRooms.every((id) => rv.runBad.includes(id)), JSON.stringify(rv));
+    check('sensor panel reads the run result', rv.panel.includes('run result') && rv.panel.includes(`${tr.final_sensors.passed}/`), rv.panel);
+    check('agent steps are marked as applied by the run', rv.stepsText.includes('applied by run'), rv.stepsText);
+
+    // a step list the panel did not apply itself: swap r_2 and r_3, move r_4; the canvas model shows the final label and position
+    const before = await page.evaluate(() => { const S = window.__gridTest.state; return { lab: Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label])), ids: S.rg.nodes.map((n) => n.id), pos: (S.pos['r_4'] || []).slice() }; });
+    const mv = [before.pos[0] + 0.03, before.pos[1]];
+    await page.evaluate(([mv]) => { const S = window.__gridTest.state; S.steps = [{ tool: 'swap_rooms', params: { a: 'r_2', b: 'r_3' }, undo: null }, { tool: 'move_node', params: { id: 'r_4', pos: mv }, undo: null }]; }, [mv]);
+    const res2 = page.waitForResponse((r) => r.url().endsWith('/graph_tools/run'), { timeout: 120000 });
+    await page.click('#gt-t-run');
+    await res2;
+    await sleep(600);
+    const sw = await page.evaluate(() => {
+      const g = window.__gridTest, S = g.state, m = g.resultModel();
+      const n = (id) => (m ? m.nodes.find((q) => q.id === id) : null) || {};
+      return { stopped: S.run.stopped_at, l2: n('r_2').label, l3: n('r_3').label, p0: n('r_4').pos, localL2: S.rg.nodes.find((q) => q.id === 'r_2').label,
+               roomL2: m ? (m.rooms.find((q) => q.id === 'r_2') || {}).label : null, localPos: S.pos['r_4'].slice() };
+    });
+    check('swap ran (no rejection)', sw.stopped === null, JSON.stringify(sw));
+    check('canvas model shows the swapped labels', sw.l2 === before.lab['r_3'] && sw.l3 === before.lab['r_2'] && sw.roomL2 === before.lab['r_3'], JSON.stringify([sw, before.lab]));
+    check('canvas model shows the final node position', sw.p0 && Math.abs(sw.p0[0] - mv[0]) < 1e-6 && Math.abs(sw.p0[1] - mv[1]) < 1e-6, JSON.stringify([sw.p0, mv]));
+    check('local state is untouched by the run', sw.localL2 === before.lab['r_2'] && Math.abs(sw.localPos[0] - before.pos[0]) < 1e-9);
+    await page.uncheck('#gt-showresult');
+    const off = await page.evaluate(() => ({ m: window.__gridTest.resultModel(), panel: document.getElementById('gt-sensors').textContent }));
+    check('show result off returns to the local view', off.m === null && !off.panel.includes('run result'), off.panel);
+    await page.check('#gt-showresult');
+    // undo last on a run-applied step: drop it and re-run the rest
+    const res3 = page.waitForResponse((r) => r.url().endsWith('/graph_tools/run'), { timeout: 120000 });
+    await page.click('#gt-t-undo');
+    const r3 = await (await res3).json();
+    await sleep(600);
+    const un = await page.evaluate(() => { const g = window.__gridTest, S = g.state, m = g.resultModel(); return { steps: S.steps.map((x) => x.tool), p0: m ? m.nodes.find((q) => q.id === 'r_4').pos : null, l2: m ? m.nodes.find((q) => q.id === 'r_2').label : null }; });
+    check('undo re-ran the remaining steps', un.steps.length === 1 && un.steps[0] === 'swap_rooms' && r3.log.length === 1, JSON.stringify([un, r3.log.length]));
+    check('result view updated after undo', un.p0 && Math.abs(un.p0[0] - before.pos[0]) < 1e-6 && un.l2 === before.lab['r_3'], JSON.stringify([un, before]));
+    await page.click('#gt-t-clear');
+    await sleep(300);
+    const cl = await page.evaluate(() => { const g = window.__gridTest; return { steps: g.state.steps.length, run: g.state.run, m: g.resultModel() }; });
+    check('clear returns to the local state', cl.steps === 0 && cl.run === null && cl.m === null, JSON.stringify(cl));
     check('no page errors', errors.length === 0, errors.join(' | '));
     await page.screenshot({ path: path.join(SHOT_DIR, 'placement_agent_replay.png') });
     code = failed ? 1 : 0;
