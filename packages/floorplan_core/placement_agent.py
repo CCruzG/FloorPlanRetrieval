@@ -1,7 +1,8 @@
 """Placement agent loop (C4, 2026-11-19). Brain: no network, no anthropic import.
 
-`run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None, out_dir=None)
--> transcript dict`. `model(system, messages, tools) -> response` is injected; the response is
+`run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None, out_dir=None,
+model_name=None, use_search=True) -> transcript dict`. After the rule pass, a handover starts
+placement_search.search; a passing candidate ends the run as `solved_by_search` with no model call. `model(system, messages, tools) -> response` is injected; the response is
 an Anthropic Messages dict: {"content": [text | tool_use blocks], "stop_reason", "usage"}.
 State = the list of accepted steps (the rule's steps first); `run_steps` replays it.
 `replay(base_inputs, transcript) -> sensors` reproduces the final sensors.
@@ -24,6 +25,8 @@ PROMPT_VERSION = "p5"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
+# Search time budget per unit (2026-11-20): 001b needs about 19 states at 0.25-0.5 s each.
+SEARCH_BUDGET_S = 15.0
 DEFAULT_BUDGET = {"max_tool_calls": 16, "max_bad_calls": 8, "max_input_tokens": 150_000}
 
 SYSTEM_PROMPT = """You repair the room placement of one apartment unit. You work on a Spec (rooms as nodes, walls between them) through tools. After each step the harness realises the plan and runs the sensors.
@@ -219,9 +222,10 @@ class Session:
     with tool calls from the Claude Code CLI."""
 
     def __init__(self, base_inputs, budget=None, with_image=True, use_rule=True, case=None,
-                 out_dir=None, model_name=None):
+                 out_dir=None, model_name=None, use_search=True):
         self.t0 = time.perf_counter()
         self.base_inputs, self.with_image, self.use_rule = base_inputs, with_image, use_rule
+        self.use_search = use_search
         self.case, self.out_dir = case, out_dir
         self.bud = dict(DEFAULT_BUDGET)
         self.bud.update(budget or {})
@@ -233,8 +237,9 @@ class Session:
             "render_version": RENDER_VERSION,
             "inputs": {"case": case, "plan_id": fp.get("id", fp.get("plan_id")),
                        "rank": base_inputs.get("rank"), "input_hash": _input_hash(base_inputs),
-                       "with_image": with_image, "use_rule": use_rule, "budget": self.bud},
-            "rule": None, "initial": None, "turns": [], "steps": [], "n_rule_steps": 0,
+                       "with_image": with_image, "use_rule": use_rule,
+                       "use_search": use_search, "budget": self.bud},
+            "rule": None, "search": None, "initial": None, "turns": [], "steps": [], "n_rule_steps": 0,
             "final_sensors": None, "status": None, "reason": None, "finish": None,
             "checks_fixed": [], "checks_broken": [], "claimed_solved_false": False,
             "model_steps_attempted": [], "reverted": False,
@@ -257,7 +262,7 @@ class Session:
 
     def start(self):
         """Rule pass. -> first message content (text + PNG), or None when the run ended with
-        no model call (status no_handover); the transcript is then in `self.tr`."""
+        no model call (status no_handover or solved_by_search); the transcript is then in `self.tr`."""
         tr = self.tr
         if self.use_rule:
             rp = rule_pass(self.base_inputs)
@@ -274,8 +279,27 @@ class Session:
         if self.use_rule and self.handover is None:
             self.finish_run("no_handover", "rule pass left no failing check")
             return None
+        found = ""
+        if self.use_rule and self.use_search:
+            from .placement_search import search
+            res = search(self.base_inputs, self.steps, time_budget_s=SEARCH_BUDGET_S)
+            best = res["best"]
+            tr["search"] = {"evaluated": res["evaluated"], "wall_s": res["wall_s"],
+                            "exhausted": res["exhausted"],
+                            "top": [{"steps": c["steps"], "score": c["score"],
+                                     "passes": c["passes"]} for c in res["candidates"][:3]]}
+            if best is not None and best["passes"]:
+                tr["search"]["solved"] = True
+                self.steps = self.steps + [dict(s) for s in best["steps"]]
+                self.n_rule = tr["n_rule_steps"] = len(self.steps)  # steps made in code
+                self.state = self.start_state = G.run_steps(self.base_inputs, self.steps)
+                tr["steps"] = self.steps
+                self.finish_run("solved_by_search", f"search: {res['evaluated']} states in "
+                                f"{res['wall_s']} s, {len(best['steps'])} step(s)")
+                return None
+            found = _search_text(res)
         digest = _state_text(self.state, self.handover, self.start_circ)
-        first = [{"type": "text", "text": _first_text(self.handover, digest, self.n_rule)}]
+        first = [{"type": "text", "text": _first_text(self.handover, digest, self.n_rule, found)}]
         img_name = None
         if self.with_image:
             png = _image(self.state, self.case)
@@ -406,9 +430,9 @@ class Session:
 # -- the loop --------------------------------------------------------------------------
 
 def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None,
-        out_dir=None, model_name=None):
+        out_dir=None, model_name=None, use_search=True):
     S = Session(base_inputs, budget, with_image, use_rule, case, out_dir,
-                model_name or getattr(model, "name", None))
+                model_name or getattr(model, "name", None), use_search)
     tr, bud = S.tr, S.bud
     first = S.start()
     if first is None:
@@ -454,11 +478,31 @@ def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=No
         messages.append({"role": "user", "content": results})
 
 
-def _first_text(handover, digest, n_rule):
+def _first_text(handover, digest, n_rule, search_text=""):
     head = (f"The rule pass applied {n_rule} step(s) before you. Its handover is below."
             if n_rule or handover else "No rule pass ran. State is the unit as generated.")
     ho = "Handover: none." if handover is None else "Handover: " + _compact(handover, 2500)
-    return f"{head}\n{ho}\n\nCurrent state:\n{digest}"
+    extra = f"\n\n{search_text}" if search_text else ""
+    return f"{head}\n{ho}{extra}\n\nCurrent state:\n{digest}"
+
+
+def _search_text(res):
+    """Search results for the first message: the top 3 candidates that beat the start state.
+    A candidate is a step list from the current state; you may build on it."""
+    top = [c for c in res["candidates"] if c.get("improves")][:3]
+    head = (f"Search results: code tried {res['evaluated']} step sequences of up to 2 moves "
+            f"(each followed by the rule's repair) in {res['wall_s']} s; none passes all checks "
+            f"with every room at margin 0.10 m.")
+    if not top:
+        return head + " None improves on the current state."
+    lines = [head + " Best candidates (not applied; you may build on them):"]
+    for i, c in enumerate(top, 1):
+        sc = c["score"]
+        fail = "; ".join(n for n in c["notes"] if n.startswith(("failing", "under margin"))) or "none"
+        lines.append(f"{i}. steps {_compact(c['steps'], 900)}\n   sensors {sc['sensors_passed']}/"
+                     f"{sc['sensors_total']}, gates_pass {str(sc['gates_pass']).lower()}, "
+                     f"circulation {sc['circulation_m2']:g} m2; still failing: {fail}")
+    return "\n".join(lines)
 
 
 def _ok_content(state, handover, lead, fixed, broken, case, with_image, res, add_image,

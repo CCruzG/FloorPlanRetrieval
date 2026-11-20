@@ -78,9 +78,10 @@ class Handler:
         if self.closed and not (name == "get_start" and self.first is None):
             return [{"type": "text", "text": ENDED_TEXT}], True
         if name == "get_start":
-            if self.first is None:  # no_handover: run already closed in start()
-                return [{"type": "text", "text": "The rule pass left no failing check. "
-                         + ENDED_TEXT}], False
+            if self.first is None:  # no_handover or solved_by_search: closed in start()
+                tr = self.session.tr
+                return [{"type": "text", "text": f"No model step needed ({tr['status']}: "
+                         f"{tr['reason']}). " + ENDED_TEXT}], False
             return _to_mcp(self.first), False
         known = {t["name"] for t in A._tools()}
         if name not in known:
@@ -96,14 +97,16 @@ class Handler:
         return content, err
 
 
-def build(case, out_dir, no_image=False, no_rule=False, model_name=None, inputs_file=None):
+def build(case, out_dir, no_image=False, no_rule=False, model_name=None, inputs_file=None,
+          no_search=False):
     import run_placement_agent as R
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries the protocol
         # inputs_file: base inputs from the app request (JSON), instead of a named case
         inputs = (json.loads(Path(inputs_file).read_text()) if inputs_file
                   else R.build_cases([case])[case])
         S = A.Session(inputs, with_image=not no_image, use_rule=not no_rule, case=case,
-                      out_dir=out_dir, model_name=model_name)
+                      out_dir=out_dir, model_name=model_name,
+                      use_search=not no_search)
         first = S.start()
     return S, first
 
@@ -144,6 +147,7 @@ def main(argv=None):
     p.add_argument("--model-name", default=None)
     p.add_argument("--no-image", action="store_true")
     p.add_argument("--no-rule", action="store_true")
+    p.add_argument("--no-search", action="store_true")
     p.add_argument("--inputs", default=None, help="JSON file with the base inputs (app route)")
     a = p.parse_args(argv)
 
@@ -155,7 +159,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     h = Handler(None, None, on_close,
                 factory=lambda: build(a.case, a.out, a.no_image, a.no_rule, a.model_name,
-                                       a.inputs))
+                                       a.inputs, a.no_search))
     try:
         asyncio.run(serve(h))
     finally:  # CLI gone without finish: close the run

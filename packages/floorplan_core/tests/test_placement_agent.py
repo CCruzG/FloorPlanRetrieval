@@ -47,6 +47,14 @@ def finish(status="solved", reason="done"):
     return resp(use("finish", {"status": status, "reason": reason}))
 
 
+@pytest.fixture(autouse=True)
+def _no_search(request, monkeypatch):
+    """The loop tests run without the search stage (it has its own tests, test_placement_search)."""
+    from packages.floorplan_core import placement_search
+    monkeypatch.setattr(placement_search, "search", lambda *a, **k: {
+        "candidates": [], "best": None, "evaluated": 0, "wall_s": 0.0, "exhausted": True})
+
+
 @pytest.fixture(scope="module")
 def D():
     import diag_placement_rule as D

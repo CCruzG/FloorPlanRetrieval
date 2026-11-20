@@ -1572,6 +1572,7 @@ def _placement_response(tr, base, wall_s, replayed=None):
         "claimed_solved_false": bool(tr.get("claimed_solved_false")),
         "reverted": bool(tr.get("reverted")),
         "transcript_path": tr.get("transcript_path"), "wall_s": round(wall_s, 2),
+        "search": tr.get("search"),
     }
 
 
@@ -1581,12 +1582,15 @@ def placement_agent_run_route():
     Body: the /graph_tools/run body (fp, boundary, entrance_point, typed_edges, requirements,
     expand_nodes, ...; `steps` is ignored) plus `mode`: "replay" | "cli" | "local" and, for
     replay, `transcript` (a transcript dict or a file name under data/outputs/agent/).
+    `use_search` (default true): a search between the rule and the model; a passing candidate
+    ends the run as status "solved_by_search" with no model call. false turns it off.
     replay: returns the transcript's steps; no model call. cli: `claude -p` through the MCP
     server (subscription; 300 s). local: Ollama, qwen3.8:27b. cli and local write a transcript
     with case name "app".
     Response: {status, reason, steps (rule steps first), n_rule_steps, turns [{tool, params,
     why, accepted, summary}], sensors_before, final_sensors, checks_fixed, checks_broken,
-    claimed_solved_false, reverted, transcript_path, wall_s}. A CLI or Ollama failure gives
+    claimed_solved_false, reverted, transcript_path, wall_s, search {evaluated, wall_s,
+    exhausted, top} or null}. A CLI or Ollama failure gives
     HTTP 200 with status "model_error" and the error text in `reason`.
     """
     import json as _json
@@ -1602,6 +1606,7 @@ def placement_agent_run_route():
     if err:
         return err
     from packages.floorplan_core import placement_agent
+    use_search = body.get("use_search") is not False
     t0 = _time.perf_counter()
     if mode == "replay":
         tr = body.get("transcript")
@@ -1632,7 +1637,8 @@ def placement_agent_run_route():
         R = _placement_tools_module()
         if mode == "cli":
             from types import SimpleNamespace
-            a = SimpleNamespace(model=PLACEMENT_CLI_MODEL, no_image=False, no_rule=False)
+            a = SimpleNamespace(model=PLACEMENT_CLI_MODEL, no_image=False, no_rule=False,
+                                no_search=not use_search)
             r = R.run_cli("app", base, a, PLACEMENT_AGENT_OUT, timeout_s=PLACEMENT_CLI_TIMEOUT_S)
             tr = r["tr"]
         else:
@@ -1640,7 +1646,7 @@ def placement_agent_run_route():
             client = anthropic.Anthropic(base_url=PLACEMENT_LOCAL_URL, api_key="local", timeout=900)
             model = R.AnthropicModel(PLACEMENT_LOCAL_MODEL, 16000, client=client)
             tr = placement_agent.run(base, model, case="app", out_dir=PLACEMENT_AGENT_OUT,
-                                     model_name=PLACEMENT_LOCAL_MODEL)
+                                     model_name=PLACEMENT_LOCAL_MODEL, use_search=use_search)
     except Exception as exc:  # noqa: BLE001 - CLI or Ollama failure: status, not a 500
         logger.exception("placement_agent/run failed (%s)", mode)
         return model_error(f"{type(exc).__name__}: {exc}")

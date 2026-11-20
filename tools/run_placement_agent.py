@@ -152,6 +152,13 @@ def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None):
         srv.append("--no-image")
     if a.no_rule:
         srv.append("--no-rule")
+    no_search = bool(getattr(a, "no_search", False))
+    if no_search:
+        srv.append("--no-search")
+    if not a.no_rule and not no_search:  # a search that solves the unit needs no CLI run
+        S0 = A.Session(inputs, with_image=False, case=case, out_dir=out_dir, model_name=a.model)
+        if S0.start() is None and S0.tr["status"] == "solved_by_search":
+            return _result(case, inputs, S0.tr)
     if case not in CASES:
         (tmp / "inputs.json").write_text(json.dumps(inputs, default=str))
         srv += ["--inputs", str(tmp / "inputs.json")]
@@ -238,10 +245,17 @@ def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None):
     if tr.get("transcript_path"):
         Path(tr["transcript_path"]).write_text(json.dumps(tr, indent=2, default=str))
     shutil.rmtree(tmp, ignore_errors=True)
+    return _result(case, inputs, tr)
+
+
+def _result(case, inputs, tr):
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_agent as A
     before = (tr["rule"]["sensors_before"] if tr["rule"]
               else A._summary(G.run_steps(inputs, [])["sensors"]))
     ho = (tr["rule"] or {}).get("handover") or {}
-    return {"case": case, "tr": tr, "before": before, "replay_ok": A.replay(inputs, tr) == tr["final_sensors"],
+    return {"case": case, "tr": tr, "before": before,
+            "replay_ok": A.replay(inputs, tr) == tr["final_sensors"],
             "handover": ho.get("reason"),
             "calls": sum(len(t["tool_calls"]) for t in tr["turns"]),
             "model_steps": len(tr["steps"]) - tr["n_rule_steps"]}
@@ -257,15 +271,9 @@ def run_case(case, inputs, model, a, out_dir):
     from packages.floorplan_core import graph_tools as G
     from packages.floorplan_core import placement_agent as A
     tr = A.run(inputs, model, budget=None, with_image=not a.no_image, use_rule=not a.no_rule,
-               case=case, out_dir=out_dir, model_name=getattr(model, "name", None))
-    before = (tr["rule"]["sensors_before"] if tr["rule"]
-              else A._summary(G.run_steps(inputs, [])["sensors"]))
-    ok = A.replay(inputs, tr) == tr["final_sensors"]
-    ho = (tr["rule"] or {}).get("handover") or {}
-    return {"case": case, "tr": tr, "before": before, "replay_ok": ok,
-            "handover": ho.get("reason"),
-            "calls": sum(len(t["tool_calls"]) for t in tr["turns"]),
-            "model_steps": len(tr["steps"]) - tr["n_rule_steps"]}
+               case=case, out_dir=out_dir, model_name=getattr(model, "name", None),
+               use_search=not getattr(a, "no_search", False))
+    return _result(case, inputs, tr)
 
 
 def _cli_part(tr):
@@ -309,6 +317,8 @@ def main(argv=None):
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--no-image", action="store_true")
     p.add_argument("--no-rule", action="store_true")
+    p.add_argument("--no-search", action="store_true",
+                   help="skip the search stage between the rule and the model")
     p.add_argument("--max-tokens", type=int, default=16000)
     p.add_argument("--out", default=str(DEFAULT_OUT))
     p.add_argument("--dry-run", action="store_true")

@@ -48,6 +48,23 @@ def circulation_m2(obs):
     return round(tot, 4)
 
 
+def line_target(room, axis, coord):
+    """Target for moving a free line (m). -> (need, d, tgt). need = min edge + TARGET_M - min
+    side (None when the room lacks either); d = +1 when the line lies above the room's node on
+    `axis`, else -1 (None without a node position); tgt = coord + d * need when need > EPS,
+    else None. Shared by the digest and placement_search."""
+    need = None
+    if room.get("min_edge_m") is not None and room.get("min_side_m") is not None:
+        need = room["min_edge_m"] + TARGET_M - room["min_side_m"]
+    ai = 0 if axis == "x" else 1
+    npos = room["pos_m"][ai] if room.get("pos_m") else None
+    if coord is None or npos is None:
+        return need, None, None
+    d = 1.0 if coord > npos else -1.0
+    tgt = coord + d * need if need is not None and need > EPS else None
+    return need, d, tgt
+
+
 def _line_guidance(obs, rid, room, axis, cands):
     """Per candidate line: current coordinate, allowed range, bbox-estimate target for the
     failing room and bbox-estimate limits for the other rooms on the line. Metres."""
@@ -55,9 +72,6 @@ def _line_guidance(obs, rid, room, axis, cands):
     walls = sorted(obs["walls"], key=lambda w: str(w["id"]))
     lines = obs.get("lines") or {}
     out, seen = [], set()
-    need = None
-    if room.get("min_edge_m") is not None and room.get("min_side_m") is not None:
-        need = room["min_edge_m"] + TARGET_M - room["min_side_m"]
     for c in cands:
         ln = c["line"]
         if ln in seen:
@@ -74,10 +88,8 @@ def _line_guidance(obs, rid, room, axis, cands):
         npos = room["pos_m"][ai] if room.get("pos_m") else None
         if coord is None or npos is None:
             continue
-        d = 1.0 if coord > npos else -1.0
-        tgt = None
+        need, d, tgt = line_target(room, axis, coord)
         if need is not None and need > EPS:
-            tgt = coord + d * need
             line = f"      target {_n(tgt)} m: {rid} reaches min edge + {TARGET_M:g} m (bbox estimate, line moves {'up' if d > 0 else 'down'} by {_n(need)} m)"
             if rng and not (rng[0] - EPS <= tgt <= rng[1] + EPS):
                 line += "; outside range"

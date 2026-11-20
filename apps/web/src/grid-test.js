@@ -1048,6 +1048,7 @@ export function initGridTest({ getAppState }) {
     const head = [`agent ${d.status}${d.reason ? ': ' + d.reason : ''}`,
       `sensors before ${sens(d.sensors_before)}; after ${sens(d.final_sensors)}${d.reverted ? '; REVERTED to the rule state' : ''}${d.claimed_solved_false ? '; solved claim false' : ''}`,
       `${d.steps.length} steps (${d.n_rule_steps} rule), fixed ${(d.checks_fixed || []).join(', ') || '-'}, broken ${(d.checks_broken || []).join(', ') || '-'}, ${d.wall_s} s`];
+    if (d.search) head.push(`search: ${d.search.evaluated} states in ${d.search.wall_s} s${d.status === 'solved_by_search' ? ', solved' : ''}`);
     const rows = (d.turns || []).map((t, i) => {
       const pr = Object.entries(t.params || {}).map(([k, v]) => `${k}=${typeof v === 'number' ? Number(v).toFixed(3) : JSON.stringify(v)}`).join(' ');
       return `${t.accepted ? 'ok' : 'X '} ${i + 1}. ${t.tool} ${pr}\n     why: ${t.why || ''}\n     ${t.summary || ''}`;
@@ -1086,7 +1087,7 @@ export function initGridTest({ getAppState }) {
     if (!data || seq !== S.runSeq) return;       // a newer request (agent or run) owns the panel
     S.agent = data;
     S.steps = data.steps.map(({ tool, params }) => ({ tool, params, undo: null, agent: true }));
-    status(`agent ${data.status}: ${data.steps.length} step(s) loaded, running them`, data.status === 'solved' || data.status === 'no_handover' ? 'ok' : 'warn');
+    status(`agent ${data.status}: ${data.steps.length} step(s) loaded, running them`, data.status === 'solved' || data.status === 'no_handover' || data.status === 'solved_by_search' ? 'ok' : 'warn');
     showAgent(); renderTools();
     await runTools();
   }

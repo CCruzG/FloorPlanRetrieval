@@ -83,12 +83,16 @@ def test_cli_patched(client, body, recorded, monkeypatch, D):
     seen = {}
 
     def fake(case, inputs, a, out_dir, init_only=False, timeout_s=None):
-        seen.update(case=case, keys=sorted(inputs), timeout=timeout_s, model=a.model)
+        seen.update(case=case, keys=sorted(inputs), timeout=timeout_s, model=a.model,
+                    no_search=a.no_search)
         return {"tr": recorded}
 
     monkeypatch.setattr(R, "run_cli", fake)
     d = client.post("/placement_agent/run", json={**body, "mode": "cli"}).get_json()
     assert seen["case"] == "app" and seen["timeout"] == 300 and set(KEYS) <= set(seen["keys"])
+    assert seen["no_search"] is False
+    client.post("/placement_agent/run", json={**body, "mode": "cli", "use_search": False})
+    assert seen["no_search"] is True
     assert d["status"] == "solved" and d["steps"] == recorded["steps"] and d["wall_s"] >= 0
 
     def boom(*a, **k):
@@ -115,7 +119,7 @@ def test_local_patched(client, body, monkeypatch, tmp_path):
                     "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 1}}
 
     monkeypatch.setattr(R, "AnthropicModel", Scripted)
-    d = client.post("/placement_agent/run", json={**body, "mode": "local"}).get_json()
+    d = client.post("/placement_agent/run", json={**body, "mode": "local", "use_search": False}).get_json()
     assert made["model"] == "qwen3.8:27b" and "11434" in made["base_url"]
     assert d["status"] == "stuck" and d["reason"] == "scripted" and d["reverted"] is False
     assert d["transcript_path"] and Path(d["transcript_path"]).parent == tmp_path
@@ -126,5 +130,23 @@ def test_local_patched(client, body, monkeypatch, tmp_path):
             raise ConnectionError("ollama down")
 
     monkeypatch.setattr(R, "AnthropicModel", Failing)
-    d = client.post("/placement_agent/run", json={**body, "mode": "local"}).get_json()
+    d = client.post("/placement_agent/run", json={**body, "mode": "local", "use_search": False}).get_json()
     assert d["status"] == "model_error" and "ollama down" in d["reason"]
+
+
+def test_local_search_solves_without_model(client, body, monkeypatch):
+    """Default use_search: the search solves test-plate-002 u2; the model is never called."""
+    import run_placement_agent as R
+
+    class Never:
+        def __init__(self, model, max_tokens, client=None, **kw):
+            self.name = model
+
+        def __call__(self, *a):
+            raise AssertionError("the model must not be called")
+
+    monkeypatch.setattr(R, "AnthropicModel", Never)
+    d = client.post("/placement_agent/run", json={**body, "mode": "local"}).get_json()
+    assert d["status"] == "solved_by_search" and d["final_sensors"]["gates_pass"]
+    assert d["turns"] == [] and d["search"]["solved"] and d["search"]["evaluated"] > 0
+    assert d["n_rule_steps"] == len(d["steps"])
