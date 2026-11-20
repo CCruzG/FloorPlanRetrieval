@@ -126,7 +126,7 @@ function fitSimilarity(M, A) {
     };
 
     // ── 1. section visibility ───────────────────────────────────────────────
-    await page.goto(APP);
+    await page.goto(`${APP}/?dev=true`);
     await sleep(1500);
     check('section hidden in the Unit tab', !(await page.isVisible('#fpl-section')));
     await openFpTab();

@@ -112,6 +112,7 @@ def client_config():
                 "workflow_filename": DEFAULT_COMFY_WORKFLOW_FILENAME,
                 "openai_model": DEFAULT_OPENAI_MODEL,
                 "openai_quality": DEFAULT_OPENAI_QUALITY,
+                "openai_key_set": bool(os.getenv("OPENAI_API_KEY", "").strip()),
             },
             "descriptors": {
                 "shape_dim": SHAPE_DIM,

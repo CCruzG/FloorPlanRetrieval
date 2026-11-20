@@ -27,6 +27,14 @@ export function createRenderPipeline({
     return promptConfig;
   }
 
+  const demoMode=()=>!document.body.classList.contains('dev');
+  function showDemoMsg(text){
+    const el=document.getElementById('render-demo-msg');
+    if(!el||!demoMode())return;
+    el.textContent=text||'';
+    el.classList.toggle('show',!!text);
+  }
+
   function getDefaultWorkflowName(){
     return renderRequestState.workflowDefaultName||'comfyui-sdxl-depth-multi-workflow.json';
   }
@@ -68,7 +76,8 @@ export function createRenderPipeline({
       (renderCaptureState.silhouetteDataUrl||renderCaptureState.maskDataUrl)
     );
     const hasCapture=backend==='comfy' ? hasComfyCapture : hasCommonCapture;
-    btn.disabled=!hasCapture||!!renderRequestState.isRendering;
+    // demo mode captures the maps itself when Generate Render is clicked
+    btn.disabled=(demoMode()?false:!hasCapture)||!!renderRequestState.isRendering;
   }
 
   function updateCapturePanel(){
@@ -712,7 +721,7 @@ export function createRenderPipeline({
         requestBody.preview_data_url=renderCaptureState.previewDataUrl;
         const keyEl=document.getElementById('render-openai-key');
         const keyVal=(keyEl?.value||'').trim();
-        if(keyVal)requestBody.openai_api_key=keyVal;
+        if(keyVal&&!demoMode())requestBody.openai_api_key=keyVal;   // demo mode sends no key; the server uses OPENAI_API_KEY
       }
 
       const resp=await postJsonWithTimeout('/render',requestBody,200000);
@@ -731,8 +740,12 @@ export function createRenderPipeline({
       renderRequestState.lastResultMeta=meta;
       updateRenderResultUI(resultDataUrl,meta);
       setViewer3DStatus('Render generated successfully.');
+      showDemoMsg('');
     }catch(err){
       setViewer3DStatus(`Render failed: ${err.message}`);
+      showDemoMsg(/api key|OPENAI_API_KEY/i.test(String(err.message))
+        ?'No OpenAI key on the server. Set OPENAI_API_KEY in the server environment and restart it.'
+        :`Render failed: ${err.message}`);
     }finally{
       renderRequestState.isRendering=false;
       updateRenderReadiness();

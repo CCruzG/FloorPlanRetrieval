@@ -159,8 +159,21 @@ let arapRectifiedIndex=null;
 // output vlm_refine.py was built and validated against.
 let arapFilledIndex=null;
 
-devMode.enabled=new URLSearchParams(window.location.search).get('dev')==='true';
-devMode.panelVisible=devMode.enabled;
+// Dev UI flag (2026-11-20): off = demo mode (only the demo path shows), on = every tool. Order:
+// ?dev=true / ?dev=false, then the header checkbox's value kept in localStorage, then off.
+const DEV_UI_KEY='fpr-dev-ui';
+function initialDevUi(){
+  try{
+    const q=new URLSearchParams(window.location.search).get('dev');
+    if(q==='true')return true;
+    if(q==='false')return false;
+  }catch(_e){/* no URL access */}
+  try{return window.localStorage.getItem(DEV_UI_KEY)==='1';}catch(_e){return false;}
+}
+let devUi=initialDevUi();
+document.body.classList.toggle('dev',devUi);
+devMode.enabled=devUi;
+devMode.panelVisible=devUi;
 
 // ── Fit tab state ──────────────────────────────────────────────────────────
 const fitState={
@@ -2029,6 +2042,7 @@ Select a requirement info button to view how its check is measured.
     const tg=document.createElement('button');
     tg.id='fp-dev-toggle';tg.type='button';tg.className='mode-btn';
     tg.textContent='dev panel';
+    tg.classList.add('dev-only');
     tg.style.marginBottom='6px';
     tg.addEventListener('click',()=>{
       devMode.panelVisible=!devMode.panelVisible;
@@ -2574,6 +2588,7 @@ async function loadServerConfig(){
         ? renderCfg.comfy_url.trim()
         : currentCfg.comfyUrl,
     };
+    if(typeof renderCfg.openai_key_set==='boolean')renderRequestState.openaiKeySet=renderCfg.openai_key_set;
     if(typeof renderCfg.workflow_filename==='string'&&renderCfg.workflow_filename.trim()){
       renderRequestState.workflowDefaultName=renderCfg.workflow_filename.trim();
     }
@@ -2624,7 +2639,8 @@ const {
   getGeneratedPlan:()=>(generatedRooms&&generatedRooms.length&&lastGenResp?.frame
     ?{rooms:generatedRooms,windows:lastGenResp.windows||[],boundary:lastGenResp.frame.boundary}:null),
   // the composed building (Floor plate tab, "build 3D") when the 3D tab was reached from the Floor plate tab
-  getBuilding:()=>(composedBuilding&&tabBefore3d==='fp'?{building:composedBuilding,seq:buildingSeq}:null),
+  // demo mode: the 3D tab always shows the building from step 4
+  getBuilding:()=>(composedBuilding&&(tabBefore3d==='fp'||!devUi)?{building:composedBuilding,seq:buildingSeq}:null),
 });
 window.__viewer3D=viewer3D; // debug and E2E hooks
 window.__renderCaptureState=renderCaptureState;
@@ -2704,8 +2720,10 @@ function clearBoundary(){
 }
 
 function setViewTab(tab,opts={}){
+  if(!devUi&&(tab==='fit'||tab==='grid'))tab='fp';   // demo mode has no Fit or grid test tab
   if(tab==='3d'&&activeTab!=='3d')tabBefore3d=activeTab;
   activeTab=tab;
+  document.body.dataset.tab=tab;
   const panel2d=document.getElementById('panel-2d');
   const panel3d=document.getElementById('panel-3d');
   const tabFp=document.getElementById('tab-fp');
@@ -2760,6 +2778,7 @@ function setViewTab(tab,opts={}){
     if(panel)panel.classList.remove('show');
     resize();
   }else{
+    if(!devUi)renderRequestState.backend='openai';   // demo mode renders through OpenAI, key from the server
     document.querySelectorAll('input[name="render-backend"]').forEach(el=>{
       el.checked=el.value===renderRequestState.backend;
       el.onchange=()=>{
@@ -2773,6 +2792,43 @@ function setViewTab(tab,opts={}){
     refreshStructuredPromptPreview();
     sync3DSceneIfNeeded(!!opts.triggerBuild);
   }
+}
+
+// Demo mode: the backend is OpenAI, the key comes from the server environment, the maps are
+// captured here (no Capture Maps button). Dev mode: as before.
+async function onGenerateRenderClick(){
+  if(devUi){generateRenderMock();return;}
+  const msgEl=document.getElementById('render-demo-msg');
+  const say=(t)=>{if(msgEl){msgEl.textContent=t||'';msgEl.classList.toggle('show',!!t);}};
+  say('');
+  renderRequestState.backend='openai';
+  document.querySelectorAll('input[name="render-backend"]').forEach((el)=>{el.checked=el.value==='openai';});
+  if(renderRequestState.openaiKeySet===false){
+    const m='No OpenAI key on the server. Set OPENAI_API_KEY in the server environment and restart it.';
+    say(m);setViewer3DStatus(m);return;
+  }
+  captureDepthAndPreview();
+  if(!renderCaptureState.depthDataUrl){
+    const m='Nothing to render yet. Generate the 3D building first.';
+    say(m);setViewer3DStatus(m);return;
+  }
+  await generateRenderMock();
+}
+
+function applyDevUi(on,{persist=true}={}){
+  devUi=!!on;
+  document.body.classList.toggle('dev',devUi);
+  const chk=document.getElementById('chk-dev');
+  if(chk)chk.checked=devUi;
+  if(persist){try{window.localStorage.setItem(DEV_UI_KEY,devUi?'1':'0');}catch(_e){/* storage blocked */}}
+  if(!devUi&&activeTab!=='fp')devMode.enabled=false;
+  else if(devUi)devMode.enabled=true;
+  const mixDet=document.getElementById('fpl-mix-details');
+  if(mixDet)mixDet.open=devUi;   // closed in demo mode, open as before in dev mode
+  const empty=document.getElementById('viewer-3d-empty');
+  if(empty)empty.textContent=devUi?'Select a retrieved plan, then click Generate 3D.':'Build the plate, then use step 4 (generate 3D) on the Floor plate tab.';
+  if(!devUi&&(activeTab==='fit'||activeTab==='grid'))setViewTab('fp');
+  else render();
 }
 
 function onGenerate3DClick(){
@@ -4513,6 +4569,9 @@ function copyTextToClipboard(text){
 
 function wirePhase1UI(){
   setupDevModeUI();
+  document.getElementById('chk-dev')?.addEventListener('change',(e)=>applyDevUi(e.target.checked));
+  applyDevUi(devUi,{persist:false});
+  if(!devUi)setViewTab('fp');   // demo mode opens on the Floor plate tab
   const on=(id,eventName,handler)=>{
     const el=document.getElementById(id);
     if(el)el.addEventListener(eventName,handler);
@@ -4620,7 +4679,7 @@ function wirePhase1UI(){
   on('btn-check-comfy','click',()=>checkComfyConnection());
   on('workflow-file','change',(e)=>loadWorkflowOverride(e.target));
   on('btn-clear-workflow','click',()=>clearWorkflowOverride());
-  on('btn-generate-render','click',()=>generateRenderMock());
+  on('btn-generate-render','click',()=>onGenerateRenderClick());
   on('btn-collapse-capture','click',()=>togglePanelCollapse('capture-panel','capture-body','btn-collapse-capture'));
   on('capture-view-select','change',(e)=>setCaptureView(e.target.value));
   on('btn-download-capture','click',()=>downloadLatestCaptureBundle());

@@ -360,6 +360,19 @@ input[type=range] { width:100%; accent-color:var(--accent); cursor:pointer; }
 #btn-copy-sensors { border:1px solid var(--border2); background:transparent; color:var(--muted); font-family:var(--mono); font-size:9px; letter-spacing:0.04em; text-transform:none; padding:2px 6px; border-radius:3px; cursor:pointer; line-height:1.4; }
 #btn-copy-sensors:hover { border-color:var(--accent); color:var(--accent); }
 
+/* ── Demo mode (2026-11-20): body.dev shows everything; without it only the demo path ─ */
+#dev-toggle { display:flex; align-items:center; gap:4px; font-size:10px; color:var(--muted); cursor:pointer; user-select:none; margin-left:12px; }
+#dev-toggle input { accent-color:var(--accent); cursor:pointer; margin:0; }
+body:not(.dev) .dev-only,
+body:not(.dev) #fp-dev-panel,
+body:not(.dev) #fp-dev-toggle { display:none !important; }
+body:not(.dev)[data-tab="fp"] .unit-only,
+body:not(.dev)[data-tab="2d"] .plate-only,
+body:not(.dev)[data-tab="3d"] .unit-only,
+body:not(.dev)[data-tab="3d"] .plate-only { display:none !important; }
+#render-demo-msg { display:none; margin-top:6px; font-size:10px; line-height:1.4; color:#b91c1c; }
+#render-demo-msg.show { display:block; }
+
 /* ── Collapsible sidebar drawers (parameters, dev / legacy) ──────────── */
 details.ss > summary { list-style:none; cursor:pointer; font-size:11px; letter-spacing:0.12em; text-transform:uppercase; color:var(--muted); display:flex; align-items:center; gap:7px; user-select:none; }
 details.ss > summary::-webkit-details-marker { display:none; }
@@ -376,12 +389,13 @@ details.ss[open] > summary { margin-bottom:8px; }
 <div id="header">
   <h1>floor plan retrieval</h1>
   <span id="hdr-status">load index to begin</span>
+  <label id="dev-toggle" title="show every tool (dev) or only the demo path"><input type="checkbox" id="chk-dev"> dev</label>
 </div>
 
 <div id="body">
 
   <div id="sidebar">
-    <div class="ss">
+    <div class="ss plate-only" id="draw-section">
       <div class="sl">draw</div>
       <div class="hint">
         <kbd>click</kbd> add vertex<br>
@@ -391,7 +405,7 @@ details.ss[open] > summary { margin-bottom:8px; }
       </div>
       <button class="mode-btn" id="btn-draw-boundary">&#x270F;&#xFE0F; draw boundary</button>
       <button class="clear-btn" id="btn-clear-boundary">clear boundary</button>
-      <button class="mode-btn" id="btn-measure-mode" title="click two points to measure the distance between them">
+      <button class="mode-btn dev-only" id="btn-measure-mode" title="click two points to measure the distance between them">
         &#x1F4D0; measure
       </button>
       <div id="entrance-controls" style="display:none;margin-top:6px;border-top:1px solid var(--border);padding-top:6px">
@@ -403,11 +417,11 @@ details.ss[open] > summary { margin-bottom:8px; }
           clear entrance
         </button>
         <div id="entrance-info" style="font-size:9px;color:var(--muted);margin-top:3px;display:none"></div>
-        <div class="sl" style="margin-top:8px;margin-bottom:4px">boundary edges</div>
-        <button class="mode-btn" id="btn-edge-type-mode">
+        <div class="sl dev-only" style="margin-top:8px;margin-bottom:4px">boundary edges</div>
+        <button class="mode-btn dev-only" id="btn-edge-type-mode">
           &#9707; edge types
         </button>
-        <div style="font-size:9px;color:var(--muted);margin-top:3px;line-height:1.6">
+        <div class="dev-only" style="font-size:9px;color:var(--muted);margin-top:3px;line-height:1.6">
           <span style="color:#22c55e">&#9632;</span> exterior &nbsp;
           <span style="color:#64748b">&#9632;</span> inter-tenancy &nbsp;
           <span style="color:#eab308">&#9632;</span> hallway
@@ -415,7 +429,7 @@ details.ss[open] > summary { margin-bottom:8px; }
       </div>
     </div>
 
-    <div class="ss" id="lib-section">
+    <div class="ss dev-only" id="lib-section">
       <div class="sl">boundary library</div>
       <button class="clear-btn" id="btn-save-boundary" style="width:100%;margin-bottom:6px">+ add current boundary</button>
       <div id="lib-list" style="display:flex;flex-direction:column;gap:4px;margin-bottom:6px"></div>
@@ -446,13 +460,13 @@ details.ss[open] > summary { margin-bottom:8px; }
       <div id="fpl-list" style="display:flex;flex-direction:column;gap:5px;margin-top:4px"></div>
     </div>
 
-    <div class="ss" id="unit-return" style="display:none">
+    <div class="ss unit-only" id="unit-return" style="display:none">
       <div class="sl">plate composition</div>
       <div id="unit-return-label" style="font-size:10px;color:var(--muted);margin-bottom:4px"></div>
       <button class="run-btn" id="btn-back-to-plate" style="margin-top:0">back to plate</button>
     </div>
 
-    <div class="ss">
+    <div class="ss unit-only" id="requirements-section">
       <div class="sl">requirements</div>
       <div class="stat" title="area of the drawn boundary; updates while drawing">
         <span class="stat-k">boundary area</span><span class="stat-v" id="s-boundary-area">—</span>
@@ -483,9 +497,9 @@ details.ss[open] > summary { margin-bottom:8px; }
       </div>
     </div>
 
-    <div class="ss">
+    <div class="ss unit-only" id="retrieve-section">
       <div class="sl">retrieve</div>
-      <div class="field">
+      <div class="field dev-only">
         <label><input type="checkbox" id="chk-graph" checked>
         show graph</label>
         <label><input type="checkbox" id="chk-plan-geom" checked>
@@ -493,7 +507,7 @@ details.ss[open] > summary { margin-bottom:8px; }
         <label><input type="checkbox" id="chk-draw-walls" checked>
         draw walls</label>
       </div>
-      <details class="ss" style="padding:0;border:none;margin-bottom:8px">
+      <details class="ss dev-only" style="padding:0;border:none;margin-bottom:8px">
         <summary>weights &amp; results</summary>
         <div class="field" style="margin-top:8px">
           <label>results <span id="v-topn">5</span></label>
@@ -513,33 +527,33 @@ details.ss[open] > summary { margin-bottom:8px; }
         </div>
       </details>
       <button class="run-btn" id="run-btn" disabled>retrieve</button>
-      <button class="clear-btn" id="btn-feasibility-check" style="width:100%;margin-top:4px">&#9683; check fit (pre-analysis)</button>
-      <div id="feasibility-result" style="font-size:10px;margin-top:4px;line-height:1.55"></div>
+      <button class="clear-btn dev-only" id="btn-feasibility-check" style="width:100%;margin-top:4px">&#9683; check fit (pre-analysis)</button>
+      <div id="feasibility-result" class="dev-only" style="font-size:10px;margin-top:4px;line-height:1.55"></div>
     </div>
 
-    <div class="ss">
+    <div class="ss dev-only">
       <div class="sl">swap</div>
       <button class="clear-btn" id="btn-swap-nodes" style="width:100%" disabled>swap selected rooms</button>
       <button class="clear-btn" id="btn-swap-reset" style="width:100%;margin-top:4px;display:none">reset swap</button>
       <div id="swap-readout" style="font-size:10px;margin-top:4px;line-height:1.5"></div>
     </div>
 
-    <div class="ss" id="generate-section" style="display:none">
+    <div class="ss unit-only" id="generate-section" style="display:none">
       <div class="sl">stage 0 · generate from nodes</div>
       <button class="clear-btn" id="btn-generate" style="width:100%" disabled>generate geometry from nodes</button>
-      <button class="clear-btn" id="btn-generate-swap" style="width:100%;margin-top:4px" disabled>generate + swap selected</button>
-      <button class="clear-btn" id="btn-generate-reset" style="width:100%;margin-top:4px;display:none">reset generate</button>
-      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="one rectangle per node: hallway arms become spaces open to the living area. Off: one rectangle per room."><input type="checkbox" id="chk-node-generate" checked> generate from node graph</label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="relative: procedural realiser (cells from the walls' split ratios; sizes are judged by the sensors, not solved). grid: the generator's own solve.">realiser
+      <button class="clear-btn dev-only" id="btn-generate-swap" style="width:100%;margin-top:4px" disabled>generate + swap selected</button>
+      <button class="clear-btn dev-only" id="btn-generate-reset" style="width:100%;margin-top:4px;display:none">reset generate</button>
+      <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="one rectangle per node: hallway arms become spaces open to the living area. Off: one rectangle per room."><input type="checkbox" id="chk-node-generate" checked> generate from node graph</label>
+      <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="relative: procedural realiser (cells from the walls' split ratios; sizes are judged by the sensors, not solved). grid: the generator's own solve.">realiser
         <select id="sel-realiser" style="font-size:10px">
           <option value="relative" selected>relative</option>
           <option value="grid">grid</option>
         </select>
       </label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="experiment: grid lines at the retrieved plan's walls, cells owned by its rooms, widths kept close to it. Tested with placement off."><input type="checkbox" id="chk-source-grid" checked> grid from source walls</label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer"><input type="checkbox" id="chk-area-lift" checked> min_area lift (step 3)</label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:4px;cursor:pointer"><input type="checkbox" id="chk-core-block" checked> core block (step 3 · min_edge on a room rectangle)</label>
-      <label style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:4px;cursor:pointer">core placement (step 0 places cores, moves nodes)
+      <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="experiment: grid lines at the retrieved plan's walls, cells owned by its rooms, widths kept close to it. Tested with placement off."><input type="checkbox" id="chk-source-grid" checked> grid from source walls</label>
+      <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer"><input type="checkbox" id="chk-area-lift" checked> min_area lift (step 3)</label>
+      <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:4px;cursor:pointer"><input type="checkbox" id="chk-core-block" checked> core block (step 3 · min_edge on a room rectangle)</label>
+      <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:4px;cursor:pointer">core placement (step 0 places cores, moves nodes)
         <select id="sel-core-placement" style="font-size:10px">
           <option value="off" selected>off</option>
           <option value="greedy">greedy</option>
@@ -550,7 +564,7 @@ details.ss[open] > summary { margin-bottom:8px; }
       <div id="generate-readout" style="font-size:10px;margin-top:4px;line-height:1.5"></div>
     </div>
 
-    <div class="ss" id="moves-section" style="display:none">
+    <div class="ss dev-only" id="moves-section" style="display:none">
       <div class="sl">stage 2 · moves</div>
       <button class="clear-btn" id="btn-propose-moves" style="width:100%">propose moves</button>
       <div id="moves-candidates" style="font-size:10px;margin-top:6px;line-height:1.5"></div>
@@ -562,7 +576,7 @@ details.ss[open] > summary { margin-bottom:8px; }
       </div>
     </div>
 
-    <details class="ss" id="decompose-section">
+    <details class="ss dev-only" id="decompose-section">
       <summary>decompose (RPlan)</summary>
       <label style="display:flex;align-items:center;justify-content:space-between;font-size:10px;gap:6px">plan id
         <input type="number" id="dc-plan-id" min="0" max="80790" value="0" style="width:90px;font-family:var(--mono);font-size:11px">
@@ -608,7 +622,7 @@ details.ss[open] > summary { margin-bottom:8px; }
       <div id="dc-readout" style="font-size:10px;margin-top:6px;line-height:1.5;white-space:pre-wrap;max-height:260px;overflow:auto"></div>
     </details>
 
-    <details class="ss" id="dev-drawer">
+    <details class="ss dev-only" id="dev-drawer">
       <summary>dev / legacy</summary>
 
       <div class="sl">index</div>
@@ -642,16 +656,16 @@ details.ss[open] > summary { margin-bottom:8px; }
     <div id="view-tabs">
       <button class="view-tab" id="tab-fp">Floor plate</button>
       <button class="view-tab active" id="tab-2d">Unit</button>
-      <button class="view-tab" id="tab-fit">Fit</button>
-      <button class="view-tab" id="tab-3d">3D View</button>
-      <button class="view-tab" id="tab-grid">grid test</button>
+      <button class="view-tab dev-only" id="tab-fit">Fit</button>
+      <button class="view-tab" id="tab-3d">3D render</button>
+      <button class="view-tab dev-only" id="tab-grid">grid test</button>
     </div>
 
     <div id="panel-2d" class="view-panel">
       <div id="canvas-wrap">
         <canvas id="main-canvas"></canvas>
         <canvas id="decompose-canvas" style="display:none;position:absolute;inset:0;width:100%;height:100%;background:var(--bg);z-index:5"></canvas>
-        <button id="btn-generate-3d">Generate 3D</button>
+        <button id="btn-generate-3d" class="dev-only">Generate 3D</button>
         <div id="coord-disp"></div>
         <div id="canvas-hud"></div>
         <div id="canvas-hint">click "draw boundary" to begin</div>
@@ -687,7 +701,7 @@ details.ss[open] > summary { margin-bottom:8px; }
               <div id="room-areas" style="font-size:11px;line-height:1.6"></div>
             </div>
 
-            <div class="ss">
+            <div class="ss dev-only">
               <div class="sl">stats</div>
               <div class="stat"><span class="stat-k">index</span><span class="stat-v" id="s-idx">—</span></div>
               <div class="stat"><span class="stat-k">plans loaded</span><span class="stat-v" id="s-pls">0</span></div>
@@ -769,7 +783,7 @@ details.ss[open] > summary { margin-bottom:8px; }
     <div id="panel-3d" class="view-panel">
       <div id="viewer-3d-toolbar">
         <button class="clear-btn" id="btn-rebuild-scene" style="margin:0;width:auto;padding:5px 8px">Rebuild Scene</button>
-        <button class="clear-btn" id="btn-capture-maps" style="margin:0;width:auto;padding:5px 8px">Capture Maps</button>
+        <button class="clear-btn dev-only" id="btn-capture-maps" style="margin:0;width:auto;padding:5px 8px">Capture Maps</button>
         <span id="viewer-3d-status">Switch to 3D to initialize viewer.</span>
       </div>
       <div id="viewer-3d"></div>
@@ -832,18 +846,18 @@ details.ss[open] > summary { margin-bottom:8px; }
           <label for="render-prompt">Notes</label>
           <textarea id="render-prompt" placeholder="Add details: facade rhythm, glazing ratio, landscaping, people scale, camera mood..."></textarea>
         </div>
-        <div class="render-row">
+        <div class="render-row dev-only">
           <label id="render-prompt-preview-label" for="render-prompt-preview">Prompt preview (CLIP)</label>
           <textarea id="render-prompt-preview" readonly spellcheck="false" aria-label="Structured prompt preview"></textarea>
         </div>
-        <div class="render-row">
+        <div class="render-row dev-only">
           <label>Backend</label>
           <div id="backend-switch">
             <label><input type="radio" name="render-backend" value="openai"> OpenAI (cloud)</label>
             <label><input type="radio" name="render-backend" value="comfy" checked> ComfyUI (local)</label>
           </div>
         </div>
-        <div class="render-row" id="comfy-row" style="display:none;">
+        <div class="render-row dev-only" id="comfy-row" style="display:none;">
           <label for="render-comfy-url">ComfyUI</label>
           <div id="comfy-tools">
             <input id="render-comfy-url" type="text" value="http://127.0.0.1:8188" spellcheck="false">
@@ -859,15 +873,15 @@ details.ss[open] > summary { margin-bottom:8px; }
             <div id="comfy-status">Use Check to validate local ComfyUI.</div>
           </div>
         </div>
-        <div class="render-row" id="openai-row-api-key">
+        <div class="render-row dev-only" id="openai-row-api-key">
           <label for="render-openai-key">OpenAI Key</label>
           <input id="render-openai-key" type="password" placeholder="sk-… (or set OPENAI_API_KEY on server)" autocomplete="off" spellcheck="false">
         </div>
-        <div class="render-row" id="openai-row-model">
+        <div class="render-row dev-only" id="openai-row-model">
           <label for="render-openai-model">OpenAI Model</label>
           <input id="render-openai-model" type="text" value="gpt-image-2.5-flare" spellcheck="false">
         </div>
-        <div class="render-row" id="openai-row-quality">
+        <div class="render-row dev-only" id="openai-row-quality">
           <label for="render-openai-quality">Quality</label>
           <select id="render-openai-quality">
             <option value="low">low</option>
@@ -876,7 +890,7 @@ details.ss[open] > summary { margin-bottom:8px; }
             <option value="auto">auto</option>
           </select>
         </div>
-        <div class="render-row" id="python-row-resolution">
+        <div class="render-row dev-only" id="python-row-resolution">
           <label>Image Size</label>
           <div id="python-grid-resolution">
             <input id="py-width" type="number" min="256" max="2048" step="64" value="1024" placeholder="width">
@@ -884,7 +898,7 @@ details.ss[open] > summary { margin-bottom:8px; }
             <input id="py-height" type="number" min="256" max="2048" step="64" value="1024" placeholder="height">
           </div>
         </div>
-        <div class="render-row" id="render-row-frame-toggle">
+        <div class="render-row dev-only" id="render-row-frame-toggle">
           <label for="toggle-frame-guide">Frame</label>
           <label style="width:auto;padding-top:0;display:flex;align-items:center;gap:6px;color:#374151;">
             <input id="toggle-frame-guide" type="checkbox" checked>
@@ -892,13 +906,14 @@ details.ss[open] > summary { margin-bottom:8px; }
           </label>
         </div>
         <button id="btn-generate-render">Generate Render</button>
+        <div id="render-demo-msg"></div>
         <div id="render-result">
           <img id="render-result-img" alt="Generated render output">
           <div id="render-result-meta"></div>
         </div>
         </div>
       </div>
-      <div id="capture-panel">
+      <div id="capture-panel" class="dev-only">
         <div class="panel-head" style="margin-bottom:6px;">
           <div id="capture-title" style="margin-bottom:0;">Latest Capture</div>
           <button class="panel-collapse-btn" id="btn-collapse-capture">-</button>
@@ -968,7 +983,7 @@ details.ss[open] > summary { margin-bottom:8px; }
         <div id="results-empty">run retrieval to see results</div>
       </div>
       <button class="clear-btn" id="btn-draw-architectural" style="margin:8px;flex-shrink:0">draw architecturally &rarr;</button>
-      <details style="margin:0 8px 8px;flex-shrink:0;border-top:1px solid var(--border);padding-top:8px">
+      <details class="dev-only" style="margin:0 8px 8px;flex-shrink:0;border-top:1px solid var(--border);padding-top:8px">
         <summary style="font-size:10px;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);cursor:pointer;user-select:none">ARAP debug (legacy)</summary>
         <div class="hint" style="margin:6px 0 4px">drawn on canvas, not a separate renderer</div>
         <button class="clear-btn" id="btn-arap-align-canvas" style="width:100%;margin-bottom:4px">1 &middot; align (similarity_align)</button>

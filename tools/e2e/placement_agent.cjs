@@ -73,7 +73,7 @@ async function portFree(port) { try { await fetch(`http://127.0.0.1:${port}/`); 
     page.on('request', (r) => { if (r.url().endsWith('/placement_agent/run')) { try { agentReq = JSON.parse(r.postData() || '{}'); } catch (e) { agentReq = {}; } } });
     page.on('response', async (r) => { if (r.url().endsWith('/placement_agent/run')) { try { agentRes = await r.json(); } catch (e) { /* ignore */ } } });
 
-    await page.goto(APP);
+    await page.goto(`${APP}/?dev=true`);
     await sleep(1200);
     await page.setInputFiles('#fi-import-library', LIB);
     await sleep(500);

@@ -100,7 +100,7 @@ async function portFree(port) {
       };
     });
 
-    await page.goto(APP);
+    await page.goto(`${APP}/?dev=true`);
     await sleep(1500);
     await page.click('#tab-fp');
     await page.waitForSelector('#fpl-section', { state: 'visible', timeout: 5000 });

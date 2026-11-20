@@ -33,7 +33,7 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'ok
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 200)); });
   page.on('pageerror', (e) => errors.push('pageerror ' + String(e.message).slice(0, 200)));
   try {
-    await page.goto(APP);
+    await page.goto(`${APP}/?dev=true`);
     await page.waitForTimeout(1200);
     await page.setInputFiles('#fi-import-library', LIB);   // fills the same localStorage library the sidebar uses
     await page.waitForTimeout(500);

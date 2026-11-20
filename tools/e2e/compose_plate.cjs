@@ -117,7 +117,7 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
     for (const pid of PLATES) {
       console.log(`--- ${pid}`);
       const tag = (n) => `${n} [${pid}]`;
-      await page.goto(APP);
+      await page.goto(`${APP}/?dev=true`);
       await sleep(1500);
       await page.click('#tab-fp');
       await page.waitForSelector('#fpl-section', { state: 'visible', timeout: 5000 });
