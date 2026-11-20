@@ -270,7 +270,7 @@ The reasoning tier of the placement stage. It works on what the rule hands over 
 
 **Tools.** `schemas()` (`move_node`, `set_t`, `set_line`, `swap_rooms`, `set_adjacency`, `set_connection`), plus `undo_last {}` (drops the last accepted step) and `finish {status: solved | stuck | needs_topology, reason, rooms}`. `needs_topology` means the fix needs a change the tools cannot make (another room count, a different entrance, a room added or removed); `reason` names it. The harness checks a `solved` claim: any failing check, or a `min_room_size` margin under 0.10 m, records `claimed_solved_false`.
 
-**Goal given to the model.** Clear the failing checks; leave no passing check broken at finish; `min_room_size` margin >= 0.10 m; keep circulation as small as possible (p2); fewest steps; stop with `needs_topology` rather than shuffle a deficit between rooms. The prompt states what each sensor means, the minimum values (no source standard named, p2) and what each tool keeps fixed.
+**Goal given to the model.** Clear the failing checks; leave no passing check broken at finish; `min_room_size` margin >= 0.10 m; keep circulation as small as possible (p2); fewest steps; stop with `needs_topology` rather than finish with a deficit moved between rooms. p3 (2026-11-20): checks are judged at finish, so a step may break a check that a later step repairs (swap, then `set_line`); a fix the model proposes must be tried before `needs_topology`. The prompt states what each sensor means, the minimum values (no source standard named, p2) and what each tool keeps fixed.
 
 **Budgets.** 16 tool calls, of which at most 8 are `undo_last` or rejected; 150k input tokens. A limit stops the run with status `budget`. Values to revisit after C2 measures replay cost.
 

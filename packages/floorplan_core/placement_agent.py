@@ -20,7 +20,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p2"
+PROMPT_VERSION = "p3"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -34,7 +34,9 @@ Goal, in order:
 3. Give every room a min_room_size margin of at least 0.10 m (min side minus min edge).
 4. Keep circulation (hallways and circulation space) as small as possible. Do not make a room smaller to enlarge circulation unless the larger circulation enables a door (shared wall of at least 0.9 m) or an adjacency.
 5. Use the fewest steps.
-6. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not move a deficit from one room to another.
+6. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
+
+Checks are judged when you finish, not after each step. A step may break a check if a later step repairs it. A swap_rooms that leaves a room too small is a valid first step: the room then appears as failing, with line targets, and set_line can enlarge it. If you propose a swap or a combination of tools as the fix, try it before you stop. Stop with needs_topology only when no sequence of the tools can work, and say which sequences you tried.
 
 Sensors (all judge the realised plan):
 - reachability: every room can be reached from the entry room through doors or open edges.

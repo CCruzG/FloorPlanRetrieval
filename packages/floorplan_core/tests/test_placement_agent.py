@@ -82,9 +82,10 @@ def test_tools_and_prompt(inp001b):
     names = [t["name"] for t in m.calls[0]["tools"]]
     assert names == ["move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
                      "set_connection", "undo_last", "finish"]
-    assert A.PROMPT_VERSION == "p2"
+    assert A.PROMPT_VERSION == "p3"
     assert "set_line" in A.SYSTEM_PROMPT and "Keep circulation" in A.SYSTEM_PROMPT
-    assert "Do not move a deficit from one room to another." in A.SYSTEM_PROMPT
+    assert "Do not finish with a deficit moved from one room to another." in A.SYSTEM_PROMPT
+    assert "Checks are judged when you finish" in A.SYSTEM_PROMPT
     assert all({"name", "description", "input_schema"} <= set(t) for t in m.calls[0]["tools"])
     assert m.calls[0]["system"] == A.SYSTEM_PROMPT
     assert len(A.SYSTEM_PROMPT.split()) < 1100
