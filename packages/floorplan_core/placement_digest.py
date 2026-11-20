@@ -8,9 +8,10 @@ ordered by id. Open components use the id-prefix groups the sensors use (nodes `
 """
 from . import graph_tools as G  # noqa: F401  (observation shape owner)
 
-DIGEST_VERSION = "d2"
+DIGEST_VERSION = "d3"
 EPS = 1e-6
-MARGIN_M = 0.10  # target and limit margin over the min edge (m)
+MARGIN_M = 0.10  # limit margin over the min edge (m): where another room falls to the check margin
+TARGET_M = 0.11  # target margin (m): 0.01 m over the check, since the bbox estimate can land ~2 mm short (2026-11-20)
 
 
 def _n(v):
@@ -56,7 +57,7 @@ def _line_guidance(obs, rid, room, axis, cands):
     out, seen = [], set()
     need = None
     if room.get("min_edge_m") is not None and room.get("min_side_m") is not None:
-        need = room["min_edge_m"] + MARGIN_M - room["min_side_m"]
+        need = room["min_edge_m"] + TARGET_M - room["min_side_m"]
     for c in cands:
         ln = c["line"]
         if ln in seen:
@@ -77,12 +78,12 @@ def _line_guidance(obs, rid, room, axis, cands):
         tgt = None
         if need is not None and need > EPS:
             tgt = coord + d * need
-            line = f"      target {_n(tgt)} m: {rid} reaches min edge + {MARGIN_M:g} m (bbox estimate, line moves {'up' if d > 0 else 'down'} by {_n(need)} m)"
+            line = f"      target {_n(tgt)} m: {rid} reaches min edge + {TARGET_M:g} m (bbox estimate, line moves {'up' if d > 0 else 'down'} by {_n(need)} m)"
             if rng and not (rng[0] - EPS <= tgt <= rng[1] + EPS):
                 line += "; outside range"
             out.append(line)
         elif need is not None:
-            out.append(f"      target: {rid} is already at min edge + {MARGIN_M:g} m on this axis")
+            out.append(f"      target: {rid} is already at min edge + {TARGET_M:g} m on this axis")
         others = []
         for w in on:
             for x in w["pair"]:

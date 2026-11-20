@@ -73,7 +73,7 @@ def test_deterministic(inp001b):
     from packages.floorplan_core.placement_digest import observe_digest, DIGEST_VERSION
     st = _state(inp001b)
     assert observe_digest(st["observation"]) == observe_digest(_state(inp001b)["observation"])
-    assert DIGEST_VERSION == "d2"
+    assert DIGEST_VERSION == "d3"
 
 
 def test_d2_001b_shows_target_limit_range_and_circulation(inp001b):
@@ -89,7 +89,7 @@ def test_d2_001b_shows_target_limit_range_and_circulation(inp001b):
     assert f"CIRCULATION {round(circ, 2):g} m2" in d and "change +1.00 m2" in d
     # numbers: kitchen r_2 is short on y; its target is the line coordinate moved by the deficit
     r2 = obs["rooms"]["r_2"]
-    need = r2["min_edge_m"] + 0.10 - r2["min_side_m"]
+    need = r2["min_edge_m"] + 0.11 - r2["min_side_m"]  # TARGET_M (d3)
     assert f"by {round(need, 2):g} m" in d
     # a range is printed for every candidate line
     for w in obs["walls"]:
