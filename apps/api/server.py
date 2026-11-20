@@ -2200,6 +2200,40 @@ def compose_plate_export():
         return jsonify({"error": str(exc)}), 400
 
 
+@app.route("/compose_plate/place", methods=["POST"])
+def compose_plate_place():
+    """Placement for all units (ARCHITECTURE.md, "Placement for all units"). Body: {record,
+    workers?} (record as /compose_plate/export takes it). Each unit with a generated plan goes
+    through the placement rule and search (no model call), units in parallel in worker
+    processes. A unit that passes becomes status "placed" with its fixed plan; one that does not
+    keeps its plan and records needs_model in slot.placement. Response: {status:"ok", record,
+    units: [{unit_id, status, sensors_before, sensors_after, steps, n_steps, seconds, error,
+    reason}], wall_s, workers}."""
+    import multiprocessing
+    from packages.floor_plate_design import compose, place_units
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("record"), dict):
+        return jsonify({"error": "record required"}), 400
+    workers = body.get("workers")
+    if workers is not None and (isinstance(workers, bool) or not isinstance(workers, int) or workers < 1):
+        return jsonify({"error": "workers must be a whole number of 1 or more"}), 400
+    try:
+        composed = compose.from_record(body["record"])
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        ctx = multiprocessing.get_context("fork")  # spawn would re-run the launching script
+    except ValueError:
+        ctx = None
+    try:
+        composed, report = place_units.place_units(
+            composed, workers=workers, initializer=place_units.warm_worker, mp_context=ctx)
+    except Exception as exc:
+        logger.exception("compose_plate/place failed")
+        return jsonify({"error": str(exc)}), 500
+    return jsonify({"status": "ok", "record": compose.to_record(composed), **compose._jsonable(report)})
+
+
 @app.route("/compose_plate/massing", methods=["POST"])
 def compose_plate_massing():
     """Body: {record, storeys, floor_to_floor_m, ground_floor_to_floor_m?, max_height_m?,

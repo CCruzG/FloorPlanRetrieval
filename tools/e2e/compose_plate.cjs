@@ -247,6 +247,27 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       b = await badges();
       check(tag(`${target.id} edited after return`), b.some((t) => t.startsWith(`${target.id} `) && / edited$/.test(t)), JSON.stringify(b));
       summary[pid].final = b.slice();
+
+      // fix placement (all units): rule and search on every unit, no model call
+      check(tag('fix-placement button shown after generate'), await page.isVisible('#fpl-btn-place'));
+      const placeP = page.waitForResponse((r) => r.url().endsWith('/compose_plate/place'), { timeout: 180000 });
+      await page.click('#fpl-btn-place');
+      await sleep(1200);
+      const runningTxt = await page.textContent('#fpl-compose-status');
+      check(tag('elapsed seconds shown while running'), /fixing placement/.test(runningTxt), runningTxt);
+      const placeRes = await (await placeP).json();
+      await sleep(1000);
+      check(tag('place ok, one row per unit'), placeRes.status === 'ok' && placeRes.units.length === units.length, JSON.stringify(placeRes).slice(0, 200));
+      const pstat = await page.textContent('#fpl-compose-status');
+      check(tag('status lists each unit with sensors before and after'), units.every((u) => new RegExp(`${u.id} (placed|needs_model|error|skipped) .*→`).test(pstat)), pstat);
+      b = await badges();
+      check(tag('still one badge per unit after placement'), b.length === units.length, JSON.stringify(b));
+      for (const u of placeRes.units) {
+        if (u.status !== 'placed') continue;
+        const want = `${u.unit_id} ${units.find((x) => x.id === u.unit_id).type} ${u.sensors_after.passed}/${u.sensors_after.total}`;
+        check(tag(`${u.unit_id} badge shows the new sensors`), b.some((t) => t.startsWith(want)), JSON.stringify([want, b]));
+      }
+      summary[pid].placed = placeRes.units.map((u) => `${u.unit_id} ${u.status} ${u.seconds}s`);
     }
     check('no page errors', pageErrors.length === 0, JSON.stringify(pageErrors));
     check('no dialogs', dialogs.length === 0, JSON.stringify(dialogs));

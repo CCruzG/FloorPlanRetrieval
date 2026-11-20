@@ -407,7 +407,7 @@ export function createFloorPlateLibrary({
   }
 
   // ── plate composition: generate all, drill-down return, export ────────────
-  const SLOT_DONE=['generated','failed','edited'];
+  const SLOT_DONE=['generated','failed','edited','placed'];
 
   function resetComposition(){
     composed=null;assembledUnits=[];activeUnit=null;plateStash=null;
@@ -512,8 +512,38 @@ export function createFloorPlateLibrary({
       if(ex)ex.style.display='';
       const bw=$('fpl-build-wrap');
       if(bw)bw.style.display='flex';
+      const pb=$('fpl-btn-place');
+      if(pb)pb.style.display='';
     }catch(err){setComposeStatus(err.message,true);}
     finally{if(btn)btn.disabled=false;}
+  }
+
+  // "fix placement (all units)": the record goes to /compose_plate/place (rule and search, no
+  // model, units in parallel); the returned record replaces the composed one, so the badges, the
+  // plate drawing and "build 3D" use the fixed plans. Elapsed seconds show while it runs.
+  const fmtS=(x)=>x&&typeof x.passed==='number'?`${x.passed}/${x.total}`:'-';
+  async function placeAll(){
+    const btn=$('fpl-btn-place');
+    let timer=null;
+    try{
+      if(!composed)throw new Error('generate all units first');
+      if(btn)btn.disabled=true;
+      const t0=Date.now();
+      const tick=()=>setComposeStatus(`fixing placement… ${((Date.now()-t0)/1000).toFixed(0)} s`);
+      tick();
+      timer=setInterval(tick,500);
+      const res=await api('POST','/compose_plate/place',{record:composed});
+      clearInterval(timer);timer=null;
+      if(res.status!=='ok'||!res.record)throw new Error(res.error||'no result');
+      composed=res.record;
+      showBuilding?.(null);
+      pushView();
+      const lines=(res.units||[]).map((u)=>
+        `${u.unit_id} ${u.status} ${fmtS(u.sensors_before)} → ${fmtS(u.sensors_after)} · ${u.seconds} s`+
+        (u.error?` · ${u.error}`:''));
+      setComposeStatus(`placement fixed in ${((Date.now()-t0)/1000).toFixed(1)} s (${res.workers} workers)\n${lines.join('\n')}`);
+    }catch(err){setComposeStatus(err.message,true);}
+    finally{if(timer)clearInterval(timer);if(btn)btn.disabled=false;}
   }
 
   // "build 3D": storeys, floor-to-floor and maximum height go in the record's options; the
@@ -662,6 +692,11 @@ export function createFloorPlateLibrary({
     const genRow=doc.createElement('div');
     genRow.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap';
     genRow.appendChild(gen);genRow.appendChild(balLbl);genRow.appendChild(rLbl);
+    const pl=doc.createElement('button');
+    pl.id='fpl-btn-place';pl.className='clear-btn';pl.style.cssText='margin-top:0;display:none';
+    pl.title='rule and search on every unit (no model); units run in parallel';
+    pl.textContent='fix placement (all units)';
+    pl.addEventListener('click',placeAll);
     const ex=doc.createElement('button');
     ex.id='fpl-btn-export';ex.className='clear-btn';ex.style.cssText='margin-top:0;display:none';
     ex.textContent='export composed plate';
@@ -691,7 +726,7 @@ export function createFloorPlateLibrary({
     b3.textContent='build 3D';
     b3.addEventListener('click',buildBuilding);
     bw.appendChild(row);bw.appendChild(b3);
-    box.appendChild(genRow);box.appendChild(ex);box.appendChild(bw);box.appendChild(st);
+    box.appendChild(genRow);box.appendChild(pl);box.appendChild(ex);box.appendChild(bw);box.appendChild(st);
     wrap.after(box);
   }
 

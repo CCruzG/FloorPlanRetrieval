@@ -8,7 +8,8 @@ Units: assembler output is in plate metres. Slot plans are kept in app units (no
 1 unit = METRES_PER_UNIT metres), the units /retrieve and /generate use. to_export()
 converts plan geometry to plate metres.
 
-Status transitions: pending -> generated | failed; generated | failed | edited -> edited.
+Status transitions: pending -> generated | failed; generated | failed | edited | placed -> edited;
+generated | edited | placed -> placed (placement fixed by rule and search, place_units.py).
 """
 from __future__ import annotations
 
@@ -19,13 +20,14 @@ from typing import Any, Callable, Dict, List, Optional
 
 METRES_PER_UNIT = 18.0
 
-PENDING, GENERATED, FAILED, EDITED = "pending", "generated", "failed", "edited"
-STATUSES = (PENDING, GENERATED, FAILED, EDITED)
+PENDING, GENERATED, FAILED, EDITED, PLACED = "pending", "generated", "failed", "edited", "placed"
+STATUSES = (PENDING, GENERATED, FAILED, EDITED, PLACED)
 _ALLOWED = {
     PENDING: {GENERATED, FAILED},
-    GENERATED: {EDITED},
+    GENERATED: {EDITED, PLACED},
     FAILED: {EDITED},
-    EDITED: {EDITED},
+    EDITED: {EDITED, PLACED},
+    PLACED: {EDITED, PLACED},
 }
 
 # Generator options used for every unit in a first pass (the app defaults, with the
@@ -53,6 +55,9 @@ class Slot:
     sensors: Optional[Dict[str, Any]] = None
     status: str = PENDING
     error: Optional[str] = None
+    # Result of the last placement run (place_units.py): status placed | needs_model | error,
+    # steps, sensors before and after, and, once placed, the pre-fix plan and sensors.
+    placement: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -243,6 +248,7 @@ def slot_to_dict(slot: Slot, full: bool = True) -> Dict[str, Any]:
         "candidates": [c if full else {k: v for k, v in c.items() if k != "plan"} for c in slot.candidates],
         "chosen": slot.chosen, "plan": slot.plan, "options": slot.options,
         "sensors": slot.sensors, "status": slot.status, "error": slot.error,
+        "placement": slot.placement,
     }
     return _jsonable(d)
 
@@ -265,7 +271,8 @@ def from_record(rec: Dict[str, Any]) -> ComposedPlate:
         slots[str(uid)] = Slot(
             unit_id=str(d.get("unit_id", uid)), requirements=d.get("requirements") or {},
             candidates=list(d.get("candidates") or []), chosen=d.get("chosen"), plan=d.get("plan"),
-            options=d.get("options") or {}, sensors=d.get("sensors"), status=status, error=d.get("error"))
+            options=d.get("options") or {}, sensors=d.get("sensors"), status=status, error=d.get("error"),
+            placement=d.get("placement"))
     return ComposedPlate(assembler=rec.get("assembler") or {}, slots=slots,
                          options=rec.get("options") or {}, created=rec.get("created") or now_iso())
 
@@ -293,6 +300,11 @@ def _plan_export(plan: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _placement_export(pl: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The placement record without the pre-fix plan (a plan in app units)."""
+    return {k: v for k, v in pl.items() if k != "pre_plan"} if pl else None
+
+
 def to_export(composed: ComposedPlate) -> Dict[str, Any]:
     """JSON-safe export. Room polygons and node positions are in plate metres
     (normalised x METRES_PER_UNIT). Candidates keep plan id, rank and distance only."""
@@ -303,6 +315,7 @@ def to_export(composed: ComposedPlate) -> Dict[str, Any]:
             "candidates": [{k: c.get(k) for k in ("plan_id", "rank", "dist")} for c in s.candidates],
             "chosen": s.chosen, "plan": _plan_export(s.plan), "options": s.options,
             "sensors": s.sensors, "status": s.status, "error": s.error,
+            "placement": _placement_export(s.placement),
         }
     return _jsonable({
         "created": composed.created, "options": composed.options,
