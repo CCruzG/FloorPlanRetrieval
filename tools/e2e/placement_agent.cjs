@@ -67,6 +67,7 @@ async function portFree(port) { try { await fetch(`http://127.0.0.1:${port}/`); 
     browser = await pw.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
     const errors = [];
+    page.on('console', (m) => { if (m.type() === 'error') errors.push('console ' + m.text().slice(0, 200)); });
     page.on('pageerror', (e) => errors.push('pageerror ' + String(e.message).slice(0, 200)));
     let agentReq = null, agentRes = null;
     page.on('request', (r) => { if (r.url().endsWith('/placement_agent/run')) { try { agentReq = JSON.parse(r.postData() || '{}'); } catch (e) { agentReq = {}; } } });
@@ -129,6 +130,15 @@ async function portFree(port) { try { await fetch(`http://127.0.0.1:${port}/`); 
     check('badges come from the run sensors', rv.nbadge > 0 && rv.passed === tr.final_sensors.passed && rv.badRooms.every((id) => rv.runBad.includes(id)), JSON.stringify(rv));
     check('sensor panel reads the run result', rv.panel.includes('run result') && rv.panel.includes(`${tr.final_sensors.passed}/`), rv.panel);
     check('agent steps are marked as applied by the run', rv.stepsText.includes('applied by run'), rv.stepsText);
+
+    // walls, doors, windows on the result view
+    const wl = await page.evaluate(() => { const g = window.__gridTest; const lbl = document.getElementById('gt-drawwalls-lbl'); return { vis: lbl.style.display !== 'none', on: document.getElementById('gt-drawwalls').checked, w: g.wallStats() }; });
+    check('walls checkbox shown and on in the result view', wl.vis && wl.on, JSON.stringify(wl));
+    check('wall geometry has polygons, doors > 0 and windows > 0', wl.w && wl.w.polygons > 0 && wl.w.doors > 0 && wl.w.windows > 0, JSON.stringify(wl.w));
+    await page.uncheck('#gt-drawwalls');
+    check('walls off gives no wall stats', (await page.evaluate(() => window.__gridTest.wallStats())) === null);
+    await page.check('#gt-drawwalls');
+    await page.screenshot({ path: path.join(SHOT_DIR, 'placement_agent_walls.png') });
 
     // a step list the panel did not apply itself: swap r_2 and r_3, move r_4; the canvas model shows the final label and position
     const before = await page.evaluate(() => { const S = window.__gridTest.state; return { lab: Object.fromEntries(S.rg.nodes.map((n) => [n.id, n.label])), ids: S.rg.nodes.map((n) => n.id), pos: (S.pos['r_4'] || []).slice() }; });

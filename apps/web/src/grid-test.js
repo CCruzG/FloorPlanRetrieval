@@ -5,6 +5,8 @@
 // view shows the relative realiser's walls (see ARCHITECTURE.md "Grid test tab"). The server builds the grid
 // (POST /relative_grid); the browser only places lines.
 import { postJsonWithTimeout } from './retrieval.js';
+import { wallGeometryForPlan, MM_PER_APP_UNIT } from './plan-drawing-adapter.js';
+import { drawWallGeometry } from './plan-drawing-renderer.js';
 
 const LIB_KEY = 'fp_boundary_library';   // same key as boundary-editor.js
 
@@ -392,6 +394,7 @@ export function initGridTest({ getAppState }) {
 
   // drawing
   function draw() {
+    syncWallsBox();
     ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
     ctx.clearRect(0, 0, S.cw, S.ch);
     if (!S.view) {
@@ -425,7 +428,7 @@ export function initGridTest({ getAppState }) {
       ctx.globalAlpha = 1;
     }
     // boundary
-    ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
+    if (!wallsOn()) { ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke(); }
     if (S.entrance) { const [ex, ey] = W2S(...S.entrance); ctx.fillStyle = '#eab308'; ctx.fillRect(ex - 4, ey - 4, 8, 8); }
     if (resultOn()) { drawResult(poly); return; }
     if (!S.rg || !S.placed) return;
@@ -556,15 +559,32 @@ export function initGridTest({ getAppState }) {
     const badges = rooms.filter((r) => obs.rooms[r.id]).map((r) => ({ id: r.id, at: polyCentroid(r.polygon), failing: obs.rooms[r.id].failing.map((c) => c.sensor) }));
     return { rooms, nodes, lines, badges, edges: R.edges || [], sensors: R.sensors.summary };
   }
+  function syncWallsBox() { el('gt-drawwalls-lbl').style.display = resultOn() ? '' : 'none'; }
+  // wall poche, door leaves and glazing of the run's final plan (plan-drawing-adapter); cached per run
+  const wallsOn = () => resultOn() && !!el('gt-drawwalls').checked;
+  function runWalls() {
+    if (!S.run || S.run.error) return null;
+    if (S.run._walls === undefined) {
+      try { S.run._walls = wallGeometryForPlan(S.run); } catch (e) { console.warn('wall drawing failed', e); S.run._walls = null; }
+    }
+    return S.run._walls;
+  }
   function drawResult(poly) {
     const M = resultModel();
+    const walls = wallsOn() ? runWalls() : null;
     for (const r of M.rooms) {
       const id = r.id, col = fillFor(r.label);
       ctx.beginPath(); poly(r.polygon);
       ctx.globalAlpha = 0.42; ctx.fillStyle = col; ctx.fill();
-      ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.lineWidth = S.hoverRoom === id ? 4.5 : 3; ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (!walls) { ctx.strokeStyle = col; ctx.lineWidth = S.hoverRoom === id ? 4.5 : 3; ctx.stroke(); }
     }
-    ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
+    if (walls) {
+      const k = (S.run.frame && S.run.frame.mm_per_unit) || MM_PER_APP_UNIT;
+      drawWallGeometry(ctx, walls, ([x, y]) => W2S(x / k, y / k));
+    } else {
+      ctx.beginPath(); poly(S.boundary); ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.stroke();
+    }
     if (S.entrance) { const [ex, ey] = W2S(...S.entrance); ctx.fillStyle = '#eab308'; ctx.fillRect(ex - 4, ey - 4, 8, 8); }
     const { x0, x1, y0, y1 } = S.view;
     for (const ln of M.lines) {
@@ -679,7 +699,8 @@ export function initGridTest({ getAppState }) {
   el('gt-showcells').onchange = () => { draw(); readout(); };
   el('gt-showsrc').onchange = draw;
   el('gt-showrun').onchange = draw;
-  el('gt-showresult').onchange = () => { showSensors(); draw(); readout(); };
+  el('gt-showresult').onchange = () => { syncWallsBox(); showSensors(); draw(); readout(); };
+  el('gt-drawwalls').onchange = draw;
 
   // live sensors (POST /relative_grid/sensors): debounced 150 ms after the last change, newest response wins
   function scheduleSensors() {
@@ -1002,7 +1023,7 @@ export function initGridTest({ getAppState }) {
       }, { timeoutMs: 120000 });
       if (seq !== S.runSeq) return;
       if (data.error) throw new Error(data.error);
-      S.run = data; el('gt-showresult').checked = true;
+      S.run = data; el('gt-showresult').checked = true; syncWallsBox();
       status(`run: ${S.steps.length} step(s), sensors ${data.sensors.summary.passed}/${data.sensors.summary.total}` + (data.stopped_at !== null ? `, stopped at step ${data.stopped_at + 1}` : ''), data.stopped_at !== null ? 'warn' : 'ok');
     } catch (err) {
       if (seq !== S.runSeq) return;
@@ -1239,7 +1260,7 @@ export function initGridTest({ getAppState }) {
   window.addEventListener('resize', () => { if (panel.style.display !== 'none') { fitView(); draw(); } });
 
   // test hook: lets the e2e script read the live state without a debug route
-  window.__gridTest = { state: S, resultModel, placeLines, computeCells, generate, runSensors, runTools, runAgent, toggleSelect };
+  window.__gridTest = { state: S, resultModel, wallStats: () => { const g = wallsOn() ? runWalls() : null; return g ? { polygons: g.wallPolygons.length, doors: g.doors.length, windows: (g.windows || []).length } : null; }, placeLines, computeCells, generate, runSensors, runTools, runAgent, toggleSelect };
 
   refreshLibrary(); renderTools();
   return {
