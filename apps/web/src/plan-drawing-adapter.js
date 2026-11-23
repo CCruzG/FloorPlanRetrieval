@@ -14,7 +14,7 @@ import { METRES_PER_UNIT } from './constants.js';
 import { computeWallGeometry } from './plan-drawing-renderer.js';
 
 export const MM_PER_APP_UNIT = METRES_PER_UNIT * 1000;
-export const WALL_THICKNESS_MM = { external: 200, shared_wall: 150, facing_corridor: 150, internal: 100 };
+export const WALL_THICKNESS_MM = { external: 200, shared_wall: 150, facing_corridor: 150, internal: 100, rail: 40 };
 const COLLINEAR_MM = 1;   // two edges closer than this to one line count as collinear
 const MIN_OVERLAP_MM = 20; // a shared stretch shorter than this is not a wall
 
@@ -45,16 +45,48 @@ export function planToDrawingFixture(plan, opts = {}) {
   const bUnits = opts.boundary || frame.boundary || [];
   const types = opts.edgeTypes || frame.edge_types || [];
   const polygon = bUnits.map(([x, y]) => [x * k, y * k]);
-  const typedEdges = polygon.map((p, i) => ({
-    start: p, end: polygon[(i + 1) % polygon.length], type: types[i] || 'external',
-  }));
-
   const rooms = {};
   for (const r of plan.rooms || []) {
     if ((r.polygon || []).length < 3) continue;
     rooms[String(r.id)] = { polygon: r.polygon.map(([x, y]) => [x * k, y * k]), type: r.type };
   }
   const ids = Object.keys(rooms);
+
+  // Boundary edges. A stretch that a balcony's side lies on becomes a 'rail' (40 mm), not a wall:
+  // the edge is split where the balcony starts and ends. The walls between the balcony and its
+  // neighbours are internal edges and stay.
+  const balconyIds = new Set(ids.filter((id) => rooms[id].type === 'balcony'));
+  const typedEdges = [];
+  polygon.forEach((p, i) => {
+    const q = polygon[(i + 1) % polygon.length];
+    const type = types[i] || 'external';
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const ux = len ? (q[0] - p[0]) / len : 0;
+    const uy = len ? (q[1] - p[1]) / len : 0;
+    const spans = [];
+    for (const id of balconyIds) {
+      const pb = rooms[id].polygon;
+      for (let b = 0; b < pb.length; b++) {
+        const seg = overlap(p, q, pb[b], pb[(b + 1) % pb.length]);
+        if (!seg) continue;
+        const t0 = (seg[0][0] - p[0]) * ux + (seg[0][1] - p[1]) * uy;
+        const t1 = (seg[1][0] - p[0]) * ux + (seg[1][1] - p[1]) * uy;
+        spans.push([Math.min(t0, t1), Math.max(t0, t1)]);
+      }
+    }
+    if (!spans.length) { typedEdges.push({ start: p, end: q, type }); return; }
+    spans.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const s of spans) {
+      const last = merged[merged.length - 1];
+      if (last && s[0] <= last[1] + 1) last[1] = Math.max(last[1], s[1]); else merged.push([...s]);
+    }
+    const at = (t) => (t <= 0 ? p : t >= len ? q : [p[0] + ux * t, p[1] + uy * t]);
+    let cur = 0;
+    const push = (a, b, ty) => { if (b - a > 1e-6) typedEdges.push({ start: at(a), end: at(b), type: ty }); };
+    for (const [a, b] of merged) { push(cur, a, type); push(a, b, 'rail'); cur = b; }
+    push(cur, len, type);
+  });
   const openPairs = new Set();
   for (const e of plan.edges || []) {
     if (e.connection === 2) openPairs.add([String(e.u), String(e.v)].sort().join('|'));
@@ -99,7 +131,7 @@ export function planToDrawingFixture(plan, opts = {}) {
 
   // Windows (plan.windows, from the Generator): centre, width and the contact run's ends, in mm.
   // The wall's thickness follows the boundary edge the window sits on.
-  const windows = (plan.windows || []).map((w) => ({
+  const windows = (plan.windows || []).filter((w) => !balconyIds.has(String(w.room))).map((w) => ({
     room: w.room, kind: 'window', wall: w.wall.map(([x, y]) => [x * k, y * k]),
     centre: [w.centre[0] * k, w.centre[1] * k], width: w.width_mm,
     edgeType: types[w.edge_index] || 'external',
