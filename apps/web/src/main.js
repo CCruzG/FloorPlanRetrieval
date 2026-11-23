@@ -98,6 +98,9 @@ let mode='select';
 let measureMode=false;
 let measureA=null;
 let measureB=null;
+// Live snapped hover point while Measure is on: {p:{x,y}, snapped, locked:'h'|'v'|null, raw:{x,y}|null}.
+let measureHover=null;
+let measureLast=null;   // last cursor position, logical canvas px (for Shift presses without a mouse move)
 
 let arapDebugRooms=null;
 let arapDebugLabel=null;
@@ -2626,6 +2629,8 @@ let render=()=>{};
 let updateCursor=()=>{};
 let getGraphNodes=()=>null;
 let getPlateTransform=()=>null;
+let getMeasureTargets=()=>[];
+let getMeasureText=()=>'';
 
 let composedBuilding=null; // massing result of the composed plate (floor-plate-library.js showBuilding)
 let buildingSeq=0;
@@ -2870,6 +2875,8 @@ function getActiveFPState(){
   updateCursor,
   getGraphNodes,
   getPlateTransform,
+  getMeasureTargets,
+  getMeasureText,
 } = createCanvasRenderer({
   canvas,
   ctx,
@@ -2922,6 +2929,7 @@ function getActiveFPState(){
     measureMode,
     measureA,
     measureB,
+    measureHover,
     mode,
   }),
   getActiveFPState,
@@ -3274,6 +3282,7 @@ function setMode(next){
   entranceMode=mode==='entrance';
   edgeTypeMode=mode==='edgeType';
   measureMode=mode==='measure';
+  if(!measureMode)measureHover=null;
   document.getElementById('btn-draw-boundary')?.classList.toggle('active',mode==='draw');
   document.getElementById('btn-measure-mode')?.classList.toggle('active',mode==='measure');
   document.getElementById('btn-entrance-mode')?.classList.toggle('active',mode==='entrance');
@@ -3299,7 +3308,7 @@ const TB_HINTS={
   streetEdge:'Street frontage: click a plate edge to mark it as street frontage. Esc ends.',
   entrance:'Entrance: click a boundary edge to place the entrance. Esc ends.',
   edgeType:'Edge type: click a boundary edge to set external, corridor or shared. Esc ends.',
-  measure:'Measure: click two points. Esc clears.',
+  measure:'Measure: click two points. Wall and room corners snap. Hold Shift to lock horizontal or vertical. Esc clears.',
 };
 function syncToolStrip(){
   for(const t of Object.values(TB_TOOLS)){
@@ -3362,8 +3371,37 @@ function toggleMeasureMode(){
 function clearMeasure(){
   if(!measureA&&!measureB)return;
   measureA=null;measureB=null;
+  measureHover=measureLast?measurePoint(measureLast.lx,measureLast.ly,false):null;
   render();
 }
+// Measure point under a logical canvas position: the nearest snap target within 9 screen px, then
+// the Shift lock to the horizontal or vertical through A (larger offset wins) while B is pending.
+const MEASURE_SNAP_PX=9;
+function measurePoint(lx,ly,shift){
+  let best=null,bd=MEASURE_SNAP_PX;
+  for(const t of getMeasureTargets()){
+    const d=Math.hypot(t.x-lx,t.y-ly)*viewport.zoom;
+    if(d<bd){bd=d;best=t;}
+  }
+  const [qx,qy]=best?c2n(best.x,best.y):c2n(lx,ly);
+  const q={x:qx,y:qy};
+  if(measureA&&!measureB&&shift){
+    const horiz=Math.abs(q.x-measureA.x)>=Math.abs(q.y-measureA.y);
+    return{p:horiz?{x:q.x,y:measureA.y}:{x:measureA.x,y:q.y},snapped:!!best,locked:horiz?'h':'v',raw:q};
+  }
+  return{p:q,snapped:!!best,locked:null,raw:null};
+}
+function updateMeasureHover(lx,ly,shift){
+  measureLast={lx,ly};
+  measureHover=measureMode?measurePoint(lx,ly,shift):null;
+}
+// Read-only test hook: the measure points, the live hover and the drawn readout.
+window.__measure=()=>({measureA,measureB,measureHover,text:getMeasureText(),mpu:METRES_PER_UNIT,
+  targets:getMeasureTargets().map(t=>{
+    const r=canvas.getBoundingClientRect(),k=r.width/cW;
+    const [nx,ny]=c2n(t.x,t.y);
+    return{kind:t.kind,nx,ny,x:r.left+((t.x-cW/2)*viewport.zoom+cW/2+viewport.panX)*k,y:r.top+((t.y-cH/2)*viewport.zoom+cH/2+viewport.panY)*k};
+  })});
 
 let _edgeTypePickerEl=null;
 function closeEdgeTypePicker(){
@@ -3915,6 +3953,7 @@ canvas.addEventListener('mousemove',e=>{
   shiftDown=e.shiftKey;
   snapFirst=(!closed&&boundary.length>=3&&pdist(mouse,boundary[0])<SNAP_PX);
   document.getElementById('shift-ind').style.display=shiftDown&&!closed?'block':'none';
+  if(measureMode)updateMeasureHover(cx,cy,e.shiftKey);
 
   // ── drag: move or resize room / entrance ─────────────────────────────
   if(dragState){
@@ -3974,6 +4013,7 @@ canvas.addEventListener('mousemove',e=>{
 });
 
 canvas.addEventListener('mouseleave',()=>{
+  measureHover=null;measureLast=null;
   document.getElementById('coord-disp').textContent='';
   entranceSnap=null;
   if(!dragState){hoveredRoom=null;updateCursor();}
@@ -3991,9 +4031,12 @@ canvas.addEventListener('click',e=>{
   // A, 2nd = point B, 3rd starts a new line (measureB already set, so this
   // branch resets instead of appending a 3rd point).
   if(measureMode){
-    const [mnx,mny]=c2n(cx,cy);
-    if(!measureA||measureB){measureA={x:mnx,y:mny};measureB=null;}
-    else measureB={x:mnx,y:mny};
+    const h=measurePoint(cx,cy,e.shiftKey);
+    const pt={x:h.p.x,y:h.p.y};
+    if(!measureA||measureB){measureA=pt;measureB=null;}
+    else measureB=pt;
+    measureLast={lx:cx,ly:cy};
+    measureHover=measurePoint(cx,cy,e.shiftKey);
     render();
     return;
   }
@@ -4124,11 +4167,11 @@ document.addEventListener('keydown',e=>{
     }
   }
   if(e.key==='Enter'&&mode==='draw'&&boundary.length>=3&&!closed)closeBoundary();
-  if(e.key==='Shift')shiftDown=true;
+  if(e.key==='Shift'){shiftDown=true;if(measureMode&&measureLast){updateMeasureHover(measureLast.lx,measureLast.ly,true);render();}}
   if(e.key==='z'||e.key==='Z'){viewport.zoom=1;viewport.panX=0;viewport.panY=0;render();}
 });
 document.addEventListener('keyup',e=>{
-  if(e.key==='Shift'){shiftDown=false;document.getElementById('shift-ind').style.display='none';render();}
+  if(e.key==='Shift'){shiftDown=false;document.getElementById('shift-ind').style.display='none';if(measureMode&&measureLast)updateMeasureHover(measureLast.lx,measureLast.ly,false);render();}
 });
 
 renderLib();

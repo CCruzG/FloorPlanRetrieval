@@ -308,8 +308,87 @@ export function createCanvasRenderer({
     }
   }
 
+  // Snap targets for the measure tool, in logical canvas px (the n2c frame, before the viewport
+  // transform). kind: 'boundary' | 'room' | 'wall'. Unit tab: boundary, generated rooms, wall
+  // poche. Plate tab: plate boundary and, when composed, each unit's rooms and walls.
+  function getMeasureTargets(){
+    const st=getState();
+    const out=[];
+    const add=(pts,kind,map)=>{(pts||[]).forEach((p)=>{if(Array.isArray(p)||(p&&typeof p.x==='number')){const q=Array.isArray(p)?map(p):map([p.x,p.y]);out.push({x:q[0],y:q[1],kind});}});};
+    if(plateDrawn&&lastPlateT&&st.activeTab==='fp'){
+      const fpl=st.floorPlateState?.floor_plate||st.floorPlateState;
+      const T=lastPlateT,t=([x,y])=>[x*T.scale+T.xOffset,y*T.scale+T.yOffset];
+      add(fpl?.boundary,'boundary',t);
+      (fpl?.units||[]).forEach((u,i)=>{
+        const cu=fpl.composed?.[i];
+        if(!cu?.rooms?.length){add(u.polygon,'boundary',t);return;}
+        cu.rooms.forEach((r)=>add(r.polygon,'room',t));
+        (cu.walls?.wallPolygons||[]).forEach((poly)=>add(poly,'wall',t));
+      });
+      return out;
+    }
+    const idn=([x,y])=>n2c(x,y);
+    add(st.boundary,'boundary',idn);
+    const MM=METRES_PER_UNIT*1000;
+    (st.generatedRooms||[]).forEach((r)=>add(r.polygon,'room',idn));
+    (st.generatedWalls?.wallPolygons||[]).forEach((poly)=>add(poly,'wall',([x,y])=>n2c(x/MM,y/MM)));
+    return out;
+  }
+
+  function drawMeasureOverlay(measureMode,measureA,measureB,measureHover,vpZoom){
+    lastMeasureText='';
+    if(measureMode&&(measureA||measureHover)){
+      const z=vpZoom,px=(v)=>v/z;
+      const hov=measureHover;
+      const hp=hov?n2c(hov.p.x,hov.p.y):null;
+      ctx.save();
+      ctx.setLineDash([]);ctx.lineCap='butt';
+      if(hov){
+        const [rx,ry]=hov.raw?n2c(hov.raw.x,hov.raw.y):hp;
+        if(hov.snapped&&!measureB){
+          ctx.beginPath();ctx.rect(rx-px(4),ry-px(4),px(8),px(8));
+          ctx.strokeStyle=PAL.ink;ctx.lineWidth=px(1);ctx.stroke();
+        }
+        if(hov.locked&&(Math.abs(rx-hp[0])*z>1||Math.abs(ry-hp[1])*z>1)){
+          ctx.beginPath();ctx.moveTo(rx,ry);ctx.lineTo(hp[0],hp[1]);
+          ctx.setLineDash([px(3),px(3)]);ctx.strokeStyle=PAL.ink;ctx.lineWidth=px(0.5);ctx.stroke();ctx.setLineDash([]);
+        }
+      }
+      const endN=measureA?(measureB||(hov?hov.p:null)):null;
+      const tick=(x,y,dx,dy)=>{   // 10 px long, at 45 degrees to the line (dx,dy: unit vector along it)
+        const h=px(5)/Math.SQRT2,tx=dx+dy,ty=dy-dx;
+        ctx.beginPath();ctx.moveTo(x-h*tx,y-h*ty);ctx.lineTo(x+h*tx,y+h*ty);
+        ctx.strokeStyle=PAL.ink;ctx.lineWidth=px(1.25);ctx.stroke();
+      };
+      if(measureA&&!endN){
+        const [x,y]=n2c(measureA.x,measureA.y);tick(x,y,1,0);
+      }else if(measureA&&endN){
+        const [ax,ay]=n2c(measureA.x,measureA.y),[bx,by]=n2c(endN.x,endN.y);
+        const L=Math.hypot(bx-ax,by-ay);
+        if(L*z>=1){
+          const ux=(bx-ax)/L,uy=(by-ay)/L;
+          ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);
+          ctx.strokeStyle=PAL.ink;ctx.lineWidth=px(0.75);ctx.stroke();
+          tick(ax,ay,ux,uy);tick(bx,by,ux,uy);
+          const lenM=(plateDrawn&&lastPlateScaleM)?L/lastPlateScaleM:Math.hypot(endN.x-measureA.x,endN.y-measureA.y)*METRES_PER_UNIT;
+          const text=lenM.toFixed(2)+' m';
+          lastMeasureText=text;
+          const mx=(ax+bx)/2-uy*px(12),my=(ay+by)/2+ux*px(12);
+          ctx.font=`400 ${px(11)}px ${PAL.mono}`;ctx.textAlign='center';ctx.textBaseline='middle';
+          const w=ctx.measureText(text).width+px(8),h=px(15);
+          ctx.fillStyle=PAL.ground;ctx.fillRect(mx-w/2,my-h/2,w,h);
+          ctx.fillStyle=PAL.ink;ctx.fillText(text,mx,my);
+        }
+      }
+      ctx.restore();
+    }
+  }
+
   let lastGraphNodes=null;
   let lastPlateT=null;
+  let lastPlateScaleM=0;      // plate overlay: logical px per metre (0 when the plate overlay is not drawn)
+  let plateDrawn=false;       // true while the last render drew the floor plate overlay
+  let lastMeasureText='';     // the length text of the last drawn measure
 
   function render(){
     const {
@@ -357,6 +436,7 @@ export function createCanvasRenderer({
       measureMode,
       measureA,
       measureB,
+      measureHover,
       fpLibOverlay,
     }=getState();
 
@@ -365,6 +445,7 @@ export function createCanvasRenderer({
     const vpPanY=viewport?.panY??0;
 
     lastGraphNodes=null;
+    plateDrawn=false;
 
     PAL=readPalette();
     curZoom=vpZoom;
@@ -384,6 +465,7 @@ export function createCanvasRenderer({
     // unit opened from an assembled plate and its retrieved plan.
     if(activeTab==='fp'&&devMode?.enabled&&devMode?.showFloorPlateOverlay&&floorPlateState){
       renderFloorPlate(ctx,floorPlateState,cW,cH,devMode,fpLibOverlay);
+      drawMeasureOverlay(measureMode,measureA,measureB,measureHover,vpZoom);
       ctx.restore();
       drawScaleBar(ctx,cW,cH,vpZoom);
       if(fpLibOverlay)drawNorthArrow(ctx,cW,cH,fpLibOverlay.northDeg);
@@ -904,26 +986,10 @@ export function createCanvasRenderer({
       }
     }
 
-    // Measure tool overlay (2026-10-30) — point A to point B (or to the live
-    // cursor before B is placed), length in metres via METRES_PER_UNIT. Drawn
-    // in world space (inside the viewport transform) so it pans/zooms with
-    // the plan like the boundary edges it measures against.
-    if(measureMode&&measureA){
-      const end=measureB||mouse;
-      const [ax,ay]=n2c(measureA.x,measureA.y),[bx,by]=n2c(end.x,end.y);
-      ctx.save();
-      ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);
-      ctx.strokeStyle=measureB?PAL.ink:PAL.inkA(0.55);
-      ctx.lineWidth=1.5;ctx.setLineDash(measureB?[]:[5,4]);ctx.stroke();ctx.setLineDash([]);
-      [[ax,ay],[bx,by]].forEach(([px,py])=>{
-        ctx.beginPath();ctx.arc(px,py,3.5,0,Math.PI*2);ctx.fillStyle=PAL.ink;ctx.fill();
-      });
-      const lenM=Math.hypot(end.x-measureA.x,end.y-measureA.y)*METRES_PER_UNIT;
-      const mx=(ax+bx)/2,my=(ay+by)/2-9;
-      ctx.font='11px monospace';ctx.fillStyle=PAL.ink;ctx.textAlign='center';
-      ctx.fillText(lenM.toFixed(2)+' m',mx,my);
-      ctx.restore();
-    }
+    // Measure tool overlay: a dimension in drawing convention. Ink only; line weights, ticks and
+    // text stay screen-size under zoom (divided by vpZoom). Points are normalised; the plate tab
+    // converts the length with the plate's px-per-metre.
+    drawMeasureOverlay(measureMode,measureA,measureB,measureHover,vpZoom);
 
     // Floor plate library: street frontage (world space, thick) and its hover preview.
     if(fpLibOverlay&&closed&&boundary.length>=3){
@@ -1102,6 +1168,8 @@ export function createCanvasRenderer({
     const yOffset=(H-scale*spanY)/2-minY*scale;
     const t=([x,y])=>[x*scale+xOffset,y*scale+yOffset];
     lastPlateT={scale,xOffset,yOffset};   // for click hit-tests on units (plate composition)
+    plateDrawn=true;
+    lastPlateScaleM=scale*(Math.max(spanX,spanY)>1000?1000:METRES_PER_UNIT);
     const centroid=(poly)=>{
       const n=poly.length;
       if(!n)return[0,0];
@@ -2119,5 +2187,7 @@ export function createCanvasRenderer({
     updateCursor,
     getGraphNodes: () => lastGraphNodes,
     getPlateTransform: () => lastPlateT,
+    getMeasureTargets,
+    getMeasureText: () => lastMeasureText,
   };
 }
