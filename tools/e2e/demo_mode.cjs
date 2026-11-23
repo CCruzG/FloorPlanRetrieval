@@ -150,13 +150,13 @@ async function portFree(port) {
     check('Floor plate tab is active on load', await page.evaluate(() => document.getElementById('tab-fp').classList.contains('active')));
     await page.waitForSelector('#fpl-section', { state: 'visible', timeout: 5000 });
     for (const sel of ['#tab-fit', '#tab-grid', '#lib-section', '#btn-measure-mode', '#btn-edge-type-mode', '#decompose-section', '#dev-drawer', '#moves-section',
-      '#fp-dev-toggle', '#fp-dev-panel', '#btn-generate-3d', '#s-idx', '#fpl-mix-1B1b', '#run-btn', '#requirements-section']) {
+      '#fp-dev-toggle', '#fp-dev-panel', '#btn-generate-3d', '#s-idx', '#run-btn', '#requirements-section', '#canvas-palette', '#hdr-status', '#fpl-dev']) {
       check(`hidden on the Floor plate tab: ${sel}`, !(await vis(sel)));
     }
     for (const sel of ['#fpl-section', '#btn-draw-boundary', '#fpl-btn-assemble', '#fpl-list']) {
       check(`visible on the Floor plate tab: ${sel}`, await vis(sel));
     }
-    check('mix weights sit in a closed details block', await page.evaluate(() => { const d = document.getElementById('fpl-mix-details'); return !!d && !d.open; }));
+    check('mix fields are shown directly in demo mode', (await vis('#fpl-mix-1B1b')) && (await vis('#fpl-chk-balcony')));
     check('plate steps: assemble step shows not run', /not run/.test(await page.textContent('#fpl-step-status-1')));
 
     await page.waitForSelector('.fpl-row', { timeout: 5000 });
@@ -164,21 +164,19 @@ async function portFree(port) {
     await sleep(500);
     asmRes = null;
     // test-plate-002 needs 2B2b and 3B2b units; the default mix (1B1b, 2B1b) is infeasible on it
-    await page.click('#fpl-mix-details summary');
-    check('mix weights open on click', await vis('#fpl-mix-1B1b'));
     for (const t of ['1B1b', '2B1b', '2B2b', '3B2b']) await page.fill(`#fpl-mix-${t}`, '1');
     await page.click('#fpl-btn-assemble');
     for (let i = 0; i < 100 && !asmRes; i++) await sleep(100);
     await sleep(500);
     check('1 assemble ok', asmRes && asmRes.status === 'ok', asmRes && asmRes.reason);
     check('step 1 status says ok', /^ok/.test(await page.textContent('#fpl-step-status-1')), await page.textContent('#fpl-step-status-1'));
-    check('steps 3 and 4 hidden before generate', !(await vis('#fpl-btn-place')) && !(await vis('#fpl-btn-build3d')));
+    check('steps 3 and 4 disabled before generate', !(await page.isEnabled('#fpl-btn-place')) && !(await page.isEnabled('#fpl-btn-build3d')));
     check('realiser select and export hidden', !(await vis('#fpl-sel-realiser')) && !(await vis('#fpl-btn-export')));
 
     await page.click('#fpl-btn-compose');
     await page.waitForFunction(() => /units generated/.test(document.getElementById('fpl-step-status-2').textContent), null, { timeout: 180000 });
     check('2 generate all units: status shows units generated', true, await page.textContent('#fpl-step-status-2'));
-    check('steps 3 and 4 shown after generate', (await vis('#fpl-btn-place')) && (await vis('#fpl-btn-build3d')));
+    check('steps 3 and 4 enabled after generate', (await page.isEnabled('#fpl-btn-place')) && (await page.isEnabled('#fpl-btn-build3d')));
     check('storeys, floor-to-floor and max height sit with step 4', (await vis('#fpl-storeys')) && (await vis('#fpl-f2f')) && (await vis('#fpl-maxh')));
 
     await page.click('#fpl-btn-place');
@@ -203,7 +201,7 @@ async function portFree(port) {
     check('per-unit fix: step 3 line shows unit, before to after sensors and seconds', st1.startsWith(u2id) && /→/.test(st1) && / s/.test(st1), st1);
 
     // single unit from the Unit tab: open u1, make an edit (rank 2 + generate), fix placement
-    await page.click('#fpl-unit-buttons button[data-unit="u1"]');
+    await page.dblclick('#fpl-unit-buttons button[data-unit="u1"]');
     await sleep(900);
     check('Unit tab active after open', await page.evaluate(() => document.getElementById('tab-2d').classList.contains('active')));
     check('"fix placement" visible in the Unit tab in demo mode', await vis('#btn-fix-placement'));
@@ -268,7 +266,7 @@ async function portFree(port) {
     check('Floor plate tab shows again', await vis('#fpl-section'));
 
     // dev on
-    await page.click('#chk-dev');
+    await page.click('#dev-on');
     await sleep(500);
     const tabs5 = await visibleTabs();
     check('dev on: five tabs', tabs5.length === 5 && tabs5.includes('Fit') && tabs5.includes('grid test') && tabs5.includes('3D render'), JSON.stringify(tabs5));

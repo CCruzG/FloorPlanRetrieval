@@ -1075,11 +1075,13 @@ function renderFloorPlateAlternativesPanel(alternatives,activeIndex=0){
   listEl.innerHTML='';
   if(!Array.isArray(alternatives)||!alternatives.length){
     listEl.innerHTML='<div id="plate-alt-empty">no subdivision alternatives yet</div>';
-    if(countEl)countEl.textContent='0 results';
+    if(countEl)countEl.textContent='';
+    const det=document.getElementById('alt-details');if(det)det.open=false;
     return;
   }
 
-  if(countEl)countEl.textContent=`${alternatives.length} alternatives`;
+  if(countEl)countEl.textContent=`${alternatives.length}`;
+  const altDet=document.getElementById('alt-details');if(altDet)altDet.open=true;
   alternatives.forEach((alt,index)=>{
     const card=document.createElement('div');
     card.className=`result-card${index===activeIndex?' selected':''}`;
@@ -2840,13 +2842,18 @@ function applyDevUi(on,{persist=true}={}){
   if(persist){try{window.localStorage.setItem(DEV_UI_KEY,devUi?'1':'0');}catch(_e){/* storage blocked */}}
   if(!devUi&&activeTab!=='fp')devMode.enabled=false;
   else if(devUi)devMode.enabled=true;
-  const mixDet=document.getElementById('fpl-mix-details');
-  if(mixDet)mixDet.open=devUi;   // closed in demo mode, open as before in dev mode
+  const modeLbl=document.getElementById('brand-mode');
+  if(modeLbl)modeLbl.textContent=devUi?'dev':'demo';
+  document.getElementById('dev-off')?.setAttribute('aria-pressed',String(!devUi));
+  document.getElementById('dev-on')?.setAttribute('aria-pressed',String(devUi));
   const empty=document.getElementById('viewer-3d-empty');
   if(empty)empty.textContent=devUi?'Select a retrieved plan, then click Generate 3D.':'Build the plate, then use step 4 (generate 3D) on the Floor plate tab.';
   if(!devUi&&(activeTab==='fit'||activeTab==='grid'))setViewTab('fp');
-  else render();
+  else{resize();render();}   // the layer palette takes room under the drawing in dev mode only
 }
+
+// Fit: reset zoom and pan (the Z key does the same).
+function fitViewNow(){viewport.zoom=1;viewport.panX=0;viewport.panY=0;render();}
 
 function onGenerate3DClick(){
   setViewTab('3d',{triggerBuild:true});
@@ -2955,6 +2962,7 @@ render=()=>{
   updateGeneratePanel();
   updateMovesPanel();
   fpLib?.sync();
+  syncSheetHead();
   if(activeTab==='fit')_fitSyncRunButton();
 };
 
@@ -3275,6 +3283,65 @@ function renderUnitKey(){
   rows.push([`<line x1="3" y1="13" x2="3" y2="1" stroke="${INK}" stroke-width="1.25"/><path d="M15,13 A12,12 0 0 0 3,1" fill="none" stroke="${INK}" stroke-width="0.5"/><rect x="0" y="12" width="26" height="2" fill="${INK}"/>`,'Door']);
   rows.push([`<rect x="0" y="4" width="5" height="6" fill="${INK}"/><rect x="21" y="4" width="5" height="6" fill="${INK}"/><line x1="5" y1="5.5" x2="21" y2="5.5" stroke="${INK}" stroke-width="0.75"/><line x1="5" y1="8.5" x2="21" y2="8.5" stroke="${INK}" stroke-width="0.75"/>`,'Window']);
   box.innerHTML=rows.map(([svg,label])=>`<svg viewBox="0 0 26 14" aria-hidden="true">${svg}</svg><span>${label}</span>`).join('');
+}
+
+// Key (right panel, Floor plate tab): the tones and the two state bands the plate drawing uses.
+function renderPlateKey(){
+  const box=document.getElementById('key-fp');
+  if(!box||box.dataset.done)return;
+  box.dataset.done='1';
+  const INK='var(--ds-ink)',GND='var(--ds-ground)';
+  const sw=(fill)=>`<rect x="1" y="1" width="24" height="12" fill="${fill}" stroke="${INK}" stroke-width="0.75"/>`;
+  const tone=(pct)=>sw(`color-mix(in srgb, var(--ds-ink) ${pct}%, var(--ds-ground))`);
+  const band=(col)=>`<rect x="0" y="0" width="26" height="14" fill="${INK}"/><rect x="3" y="3" width="20" height="8" fill="${GND}"/><rect x="4.5" y="4.5" width="17" height="5" fill="none" stroke="${col}" stroke-width="3"/>`;
+  const rows=[
+    [sw(GND),'Living'],
+    [tone(7),'Bedrooms'],
+    [tone(16),'Kitchen and bathroom'],
+    [sw('url(#key-hatch)'),'Circulation'],
+    [band('var(--ds-magenta)'),'Fails a sensor'],
+    [band('var(--ds-cyan)'),'Selected unit'],
+  ];
+  box.innerHTML=rows.map(([svg,label])=>`<svg viewBox="0 0 26 14" aria-hidden="true">${svg}</svg><span>${label}</span>`).join('');
+}
+renderPlateKey();
+
+// Drawing heading (above the tool strip) and the Edits note: both follow the tab, the plate and the open unit.
+const NUM_WORDS=['no','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten'];
+function syncSheetHead(){
+  const t=document.getElementById('sheet-title'),c=document.getElementById('sheet-caption');
+  if(!t||!c||!fpLib)return;
+  const i=fpLib.info();
+  let title='',cap='';
+  if(activeTab==='fp'){
+    title=i.plateName?i.plateName.charAt(0).toUpperCase()+i.plateName.slice(1):'Floor plate';
+    if(i.nUnits){
+      const n=i.nUnits<=10?NUM_WORDS[i.nUnits]:String(i.nUnits);
+      cap=`${n} unit${i.nUnits===1?'':'s'} after step ${i.lastDone||1}. A magenta outline marks a room that fails a sensor. Select a unit to open it.`;
+    }else cap=closed?'Assemble the plate to start.':'Load a plate from the library or draw a boundary to start.';
+  }else if(activeTab==='2d'){
+    if(i.activeUnit){
+      title=`Unit ${i.activeUnit}${i.activeType?' · '+i.activeType:''}`;
+      const how={placed:'Plan after fix placement.',edited:'Plan with edits made in this tab.',failed:'Generation failed for this unit.'}[i.slotStatus]||'Plan from step 2, before fix placement.';
+      const sm=lastGenResp?.sensors?.summary;
+      cap=how;
+      if(sm&&typeof sm.passed==='number'&&typeof sm.total==='number'){
+        cap+=` ${sm.passed} of ${sm.total} sensors pass.`+(sm.passed<sm.total?' Hover a failing sensor to mark its rooms.':'');
+      }
+    }else{
+      title='Unit';
+      cap='Draw a boundary and retrieve plans, or open a unit from the floor plate.';
+    }
+  }
+  if(t.textContent!==title)t.textContent=title;
+  if(c.textContent!==cap)c.textContent=cap;
+  const en=document.getElementById('edits-note');
+  if(en){
+    const txt=i.slotStatus==='edited'?'This unit has edits from this tab. Fix placement keeps them when it can rebuild them.'
+      :i.slotStatus==='placed'?'Placement was fixed by rule and search.'
+      :'No edits yet. Agent and search changes are drawn over the base plan.';
+    if(en.textContent!==txt)en.textContent=txt;
+  }
 }
 
 // Resizable left sidebar — drag the divider; width persists per browser.
@@ -4253,7 +4320,7 @@ document.addEventListener('keydown',e=>{
   }
   if(e.key==='Enter'&&mode==='draw'&&boundary.length>=3&&!closed)closeBoundary();
   if(e.key==='Shift'){shiftDown=true;if(measureMode&&measureLast){updateMeasureHover(measureLast.lx,measureLast.ly,true);render();}}
-  if(e.key==='z'||e.key==='Z'){viewport.zoom=1;viewport.panX=0;viewport.panY=0;render();}
+  if(e.key==='z'||e.key==='Z')fitViewNow();
 });
 document.addEventListener('keyup',e=>{
   if(e.key==='Shift'){shiftDown=false;document.getElementById('shift-ind').style.display='none';if(measureMode&&measureLast)updateMeasureHover(measureLast.lx,measureLast.ly,false);render();}
@@ -4771,6 +4838,9 @@ function copyTextToClipboard(text){
 function wirePhase1UI(){
   setupDevModeUI();
   document.getElementById('chk-dev')?.addEventListener('change',(e)=>applyDevUi(e.target.checked));
+  document.getElementById('dev-off')?.addEventListener('click',()=>applyDevUi(false));
+  document.getElementById('dev-on')?.addEventListener('click',()=>applyDevUi(true));
+  document.getElementById('btn-fit-view')?.addEventListener('click',fitViewNow);
   applyDevUi(devUi,{persist:false});
   if(!devUi)setViewTab('fp');   // demo mode opens on the Floor plate tab
   const on=(id,eventName,handler)=>{

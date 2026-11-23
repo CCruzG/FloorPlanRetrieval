@@ -40,24 +40,36 @@ input:focus, select:focus, textarea:focus { outline:none; border-bottom-width:2p
 input[type=checkbox], input[type=radio], input[type=range] { accent-color:var(--ds-ink); }
 :disabled { opacity:0.35; }
 
-#header { height:44px; border-bottom:var(--ds-line-outline) solid var(--ds-ink); display:flex; align-items:center; padding:0 16px; gap:20px; flex-shrink:0; background:var(--ds-ground); }
-#header h1 { font-family:var(--sans); font-size:13px; font-weight:var(--ds-weight-strong); letter-spacing:0; text-transform:none; color:var(--ds-ink); }
-#hdr-status { font-family:var(--mono); font-size:11px; color:var(--muted); margin-left:auto; }
+#header { min-height:44px; border-bottom:var(--ds-line-outline) solid var(--ds-ink); display:flex; align-items:flex-end; padding:8px 16px 0; gap:24px; flex-shrink:0; background:var(--ds-ground); }
+#header .brand { padding-bottom:10px; white-space:nowrap; font-size:13px; font-weight:var(--ds-weight-strong); color:var(--ds-ink); }
+#header .brand h1 { display:inline; font-family:var(--sans); font-size:13px; font-weight:var(--ds-weight-strong); letter-spacing:0; text-transform:none; color:var(--ds-ink); }
+#brand-mode { font-family:var(--mono); font-weight:var(--ds-weight-regular); color:var(--muted); margin-left:6px; }
+#header .spacer { flex:1; }
+#header .hdr-right { display:flex; gap:8px; align-items:center; padding-bottom:8px; flex-wrap:wrap; }
+#hdr-status { font-family:var(--mono); font-size:11px; color:var(--muted); margin-right:8px; }
 #hdr-status.ok   { color:var(--ds-ink); }
 #hdr-status.warn { color:var(--ds-ink); }
 #hdr-status.err  { color:var(--ds-magenta); }
+body:not(.dev) #hdr-status { display:none; }
 
 #body { display:flex; flex:1; overflow:hidden; }
 
 #viewer-shell { flex:1; display:flex; flex-direction:column; min-width:0; }
-#view-tabs { height:36px; border-bottom:1px solid var(--border); display:flex; align-items:stretch; gap:20px; padding:0 16px; background:var(--ds-ground); }
-.view-tab { border:0; border-bottom:var(--ds-line-datum) solid transparent; background:none; color:var(--muted); border-radius:0; padding:0; font-family:var(--sans); font-size:13px; cursor:pointer; }
+#view-tabs { display:flex; align-items:flex-end; gap:20px; }
+.view-tab { border:0; border-bottom:var(--ds-line-datum) solid transparent; margin-bottom:-1.6px; background:none; color:var(--muted); border-radius:0; padding:0 0 10px; font-family:var(--sans); font-size:13px; cursor:pointer; }
+.view-tab.dev-only { font-family:var(--mono); font-size:11px; }
 .view-tab:hover { color:var(--ds-ink); }
 .view-tab.active { color:var(--ds-ink); border-bottom-color:var(--ds-ink); background:none; }
 .view-panel { flex:1; min-height:0; position:relative; }
 #panel-2d { display:flex; }
 #panel-3d { display:none; flex-direction:column; background:var(--ds-ground); }
 
+/* drawing heading (above the tool strip) */
+#sheet-head { display:none; padding:12px 16px 0; background:var(--ds-ground); }
+body[data-tab="fp"] #sheet-head, body[data-tab="2d"] #sheet-head { display:block; }
+#sheet-head h1 { font-family:var(--sans); font-size:15px; font-weight:var(--ds-weight-strong); letter-spacing:0; text-transform:none; margin:0; }
+#sheet-caption { color:var(--muted); margin:2px 0 0; max-width:64ch; min-height:18px; }
+#tool-strip { border-bottom:0 !important; }
 /* tool strip */
 #tool-strip { display:none; flex-direction:column; padding:8px 16px 4px; background:var(--ds-ground); border-bottom:1px solid var(--border); }
 .tool:disabled, .tool:disabled:hover { opacity:.35; cursor:default; background:var(--ds-ground); color:var(--ds-ink); }
@@ -167,22 +179,23 @@ input[type=range] { width:100%; accent-color:var(--ds-ink); cursor:pointer; bord
 .hint { font-size:12px; color:var(--muted); line-height:1.7; }
 .hint kbd { background:none; border:1px solid var(--border); padding:0 3px; font-family:var(--mono); font-size:11px; color:var(--text); }
 
-#canvas-wrap { padding-bottom:56px; flex:1; display:flex; align-items:center; justify-content:center; background:var(--bg); position:relative; overflow:hidden; }
+#canvas-wrap { padding-bottom:0; flex:1; display:flex; align-items:center; justify-content:center; background:var(--bg); position:relative; overflow:hidden; }
 #main-canvas { display:block; cursor:crosshair; }
 #btn-generate-3d { position:absolute; top:10px; right:10px; z-index:12; border:1px solid var(--ds-ink); background:var(--ds-ground); color:var(--ds-ink); padding:4px 8px; font-family:var(--mono); font-size:11px; cursor:pointer; }
 #btn-generate-3d:hover { background:var(--bg2); }
 #canvas-hint { position:absolute; bottom:6px; left:50%; transform:translateX(-50%); font-size:10px; color:var(--muted); pointer-events:none; white-space:nowrap; }
 #coord-disp { position:absolute; top:10px; right:10px; font-size:10px; color:var(--muted); pointer-events:none; font-family:var(--mono); }
 #canvas-hud { position:absolute; top:10px; left:10px; font-size:10px; font-family:var(--mono); line-height:1.5; pointer-events:none; background:var(--ds-ground); border:1px solid var(--border); padding:5px 8px; max-width:260px; display:none; }
-#shift-ind { position:absolute; bottom:12px; right:12px; font-family:var(--mono); font-size:10px; color:var(--ds-ink); pointer-events:none; display:none; }
+#shift-ind { position:absolute; bottom:14px; right:64px; font-family:var(--mono); font-size:10px; color:var(--ds-ink); pointer-events:none; display:none; }
+body.dev #canvas-wrap { padding-bottom:56px; }
+body:not(.dev) #canvas-hud, body:not(.dev) #canvas-hint { display:none !important; }
+.fit-btn { position:absolute; right:16px; bottom:12px; z-index:12; font:11px var(--ds-font-mono); background:var(--ds-ground); color:var(--ds-ink); border:1px solid var(--ds-ink); padding:3px 8px; cursor:pointer; }
+.fit-btn:hover { background:var(--bg2); }
 #canvas-palette { position:absolute; bottom:24px; left:50%; transform:translateX(-50%); display:flex; gap:12px; background:var(--ds-ground); border:1px solid var(--border); padding:5px 12px; pointer-events:all; z-index:10; }
 #canvas-palette label { display:flex; align-items:center; gap:4px; font-size:11px; color:var(--text); cursor:pointer; user-select:none; white-space:nowrap; }
 #canvas-palette input[type=checkbox] { cursor:pointer; accent-color:var(--ds-ink); margin:0; }
 
-#right-panel { width:216px; flex-shrink:0; border-left:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
-#right-header { padding:10px 12px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:10.5px; letter-spacing:var(--ds-tracking-caps); text-transform:uppercase; color:var(--muted); flex-shrink:0; display:flex; justify-content:space-between; align-items:center; }
-#plate-alt-list { flex:1; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:8px; }
-#plate-alt-empty { font-size:11px; color:var(--muted); text-align:center; padding:24px 8px; }
+#right-panel { width:300px; flex-shrink:0; border-left:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
 /* the right panel shows plate alternatives (Floor plate tab) and, in dev mode, the legacy ARAP debug */
 body:not(.dev) #right-panel { display:none; }
 body:not(.dev)[data-tab="fp"] #right-panel, body:not(.dev)[data-tab="2d"] #right-panel { display:flex; }
@@ -215,7 +228,6 @@ table.areas td.mono { font-family:var(--ds-font-mono); }
 table.areas td.bad { box-shadow:inset 0 -2px 0 var(--ds-magenta); }
 .key { display:grid; grid-template-columns:26px 1fr; gap:4px 8px; align-items:center; font-size:12px; }
 .key svg { width:26px; height:14px; }
-body:not([data-tab="fp"]) #plate-alt-list, body:not([data-tab="fp"]) #right-header { display:none; }
 .result-card:not(.retr) { background:var(--surface); border:1px solid var(--border); overflow:hidden; cursor:pointer; flex-shrink:0; }
 .result-card:not(.retr):hover { border-color:var(--ds-ink); }
 .result-card.selected:not(.retr) { border:1px solid var(--ds-ink); box-shadow:none; outline:2px solid var(--ds-cyan); outline-offset:-2px; }
@@ -314,12 +326,11 @@ body.dev .retr .t4 { display:block; }
 #btn-copy-sensors:hover { background:var(--bg2); }
 
 /* ── Demo mode (2026-11-20): body.dev shows everything; without it only the demo path ─ */
-#dev-toggle { display:flex; align-items:center; gap:4px; font-family:var(--mono); font-size:11px; color:var(--muted); cursor:pointer; user-select:none; margin-left:12px; }
-#dev-toggle input { accent-color:var(--ds-ink); cursor:pointer; margin:0; }
-#theme-seg { display:inline-flex; border:1px solid var(--ds-ink); margin-left:12px; }
-#theme-seg button { font:11px var(--ds-font-mono); background:none; color:var(--ds-ink); border:0; padding:3px 8px; cursor:pointer; }
-#theme-seg button + button { border-left:1px solid var(--ds-ink); }
-#theme-seg button[aria-pressed="true"] { background:var(--ds-ink); color:var(--ds-ground); }
+#dev-toggle { display:none; }
+.seg { display:inline-flex; border:1px solid var(--ds-ink); }
+.seg button { font:11px var(--ds-font-mono); background:none; color:var(--ds-ink); border:0; padding:3px 8px; cursor:pointer; }
+.seg button + button { border-left:1px solid var(--ds-ink); }
+.seg button[aria-pressed="true"] { background:var(--ds-ink); color:var(--ds-ground); }
 body:not(.dev) .dev-only,
 body:not(.dev) #fp-dev-panel,
 body:not(.dev) #fp-dev-toggle { display:none !important; }
@@ -339,91 +350,200 @@ details.ss[open] > summary { margin-bottom:8px; }
 #dev-drawer[open] { background:var(--bg2); }
 #dev-drawer .sl { margin-top:10px; }
 #dev-drawer .sl:first-of-type { margin-top:0; }
+
+/* ── Chrome per the UI-style mockup (T10) ─────────────────────────────── */
+.row { display:flex; justify-content:space-between; align-items:baseline; padding:3px 0; font-size:13px; }
+.row .k { color:var(--muted); }
+.row .v { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.num-in { width:64px !important; text-align:right; }
+.note { font-size:12px; color:var(--muted); line-height:1.4; }
+.note:empty { display:none; }
+.mix { display:grid; grid-template-columns:repeat(4, 1fr); gap:4px; }
+.mix label { display:grid; gap:2px; font:10.5px var(--ds-font-mono); color:var(--muted); }
+.mix input { width:100%; }
+label.chk { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:12px; color:var(--muted); cursor:pointer; }
+label.chk select { font-size:11px; }
+.btn-primary { display:block; width:100%; text-align:left; font:inherit; cursor:pointer; padding:6px 10px; margin-top:6px; border:1px solid var(--ds-ink); border-radius:0; background:var(--ds-ink); color:var(--ds-ground); }
+.btn-primary:hover { background:color-mix(in srgb, var(--ds-ink) 85%, var(--ds-ground)); }
+.btn-primary:disabled { opacity:.35; cursor:default; }
+.btn-primary .hint { float:right; font:10.5px var(--ds-font-mono); opacity:.7; padding-top:2px; }
+.text-btn { background:none; border:0; padding:0; font:12px var(--ds-font-sans); color:var(--muted); text-decoration:underline; text-underline-offset:2px; cursor:pointer; text-align:left; margin-top:2px; }
+.text-btn:hover { color:var(--ds-ink); }
+.fpl-notes-row { display:flex; gap:8px; align-items:baseline; margin-top:4px; }
+.fpl-notes-row span { font:11px var(--mono); color:var(--muted); white-space:nowrap; }
+#fpl-name { width:100%; margin-top:6px; }
+#fpl-list { display:flex; flex-direction:column; max-height:132px; overflow-y:auto; border:1px solid var(--border); }
+.fpl-row { display:flex; align-items:center; gap:4px; padding:3px 6px; border-top:1px solid var(--border); }
+.fpl-row:first-child { border-top:0; }
+.fpl-row.cur { box-shadow:inset 2px 0 0 var(--ds-cyan); }
+.fpl-row-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+.fpl-row-meta { font:10.5px var(--mono); color:var(--muted); white-space:nowrap; }
+#fpl-status { margin-top:6px; min-height:0; }
+/* steps */
+ol.steps { list-style:none; margin:0 0 4px; padding:0; }
+ol.steps li { display:grid; grid-template-columns:22px 1fr auto; align-items:baseline; padding:5px 0; border-top:1px solid var(--border); }
+ol.steps li:first-child { border-top:0; }
+ol.steps .n { font:11px var(--mono); color:var(--muted); }
+ol.steps .st { font:10.5px var(--mono); color:var(--muted); }
+ol.steps .step-btn { background:none; border:0; padding:0; text-align:left; font:13px var(--sans); color:var(--ds-ink); cursor:pointer; }
+ol.steps .step-btn:hover:not(:disabled) { text-decoration:underline; text-underline-offset:2px; }
+ol.steps .step-btn:disabled { opacity:1; color:var(--muted); cursor:default; }
+ol.steps li.current .step-btn { font-weight:var(--ds-weight-strong); }
+ol.steps li.current .n, ol.steps li.current .st { color:var(--ds-ink); }
+ol.steps li.failed .st { color:var(--ds-ink); box-shadow:inset 0 -2px 0 var(--ds-magenta); }
+ol.steps .detail { grid-column:2 / 4; font:10.5px var(--mono); color:var(--muted); white-space:pre-wrap; }
+ol.steps .build-row { grid-column:2 / 4; display:flex; gap:10px; margin-top:4px; }
+ol.steps .build-row label { display:flex; flex-direction:column; gap:1px; flex:1 1 auto; min-width:0; white-space:nowrap; font:10px var(--mono); color:var(--muted); }
+ol.steps .build-row label:first-child { flex:0 0 52px; }
+ol.steps .build-row input { width:100%; }
+#fpl-steps-note { margin-top:6px; }
+#fpl-steps-note.err { color:var(--ds-ink); box-shadow:inset 0 -2px 0 var(--ds-magenta); display:inline; }
+#fpl-assemble .clear-btn { margin-top:6px; }
+/* right panel: units, key, alternatives */
+#right-panel { width:300px; }
+.fp-right { display:flex; flex-direction:column; }
+body:not([data-tab="fp"]) .fp-right { display:none; }
+#fpl-units .clear-btn { margin-top:8px; }
+.unit-row { position:relative; padding:6px 0; border-top:1px solid var(--border); cursor:pointer; }
+.unit-row:first-child { border-top:0; }
+.unit-row:hover { background:color-mix(in srgb, var(--ds-ink) 3%, transparent); }
+.unit-row.sel { box-shadow:inset 2px 0 0 var(--ds-cyan); padding-left:8px; }
+.unit-row button.unit-main { display:grid; grid-template-columns:1fr auto; width:100%; background:none; border:0; padding:0; text-align:left; font:inherit; color:inherit; cursor:inherit; }
+.unit-row .id { font-family:var(--mono); }
+.unit-row .meta { grid-column:1 / 3; color:var(--muted); font-size:12px; padding-right:34px; }
+.unit-row .score { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.unit-row .score .bad { border-bottom:2px solid var(--ds-magenta); }
+.unit-row .fpl-unit-fix { position:absolute; right:0; bottom:6px; background:none; border:0; padding:0; font:12px var(--sans); color:var(--muted); text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+.unit-row .fpl-unit-fix:hover { color:var(--ds-ink); }
+#alt-details { border-bottom:0; }
+#alt-details > summary { list-style:none; cursor:pointer; display:flex; gap:7px; align-items:center; font-family:var(--mono); font-size:10.5px; letter-spacing:var(--ds-tracking-caps); text-transform:uppercase; color:var(--muted); }
+#alt-details > summary::-webkit-details-marker { display:none; }
+#alt-details > summary::before { content:'▸'; font-size:9px; }
+#alt-details[open] > summary::before { content:'▾'; }
+#alt-details[open] > summary { margin-bottom:8px; }
+#plate-alt-list { display:flex; flex-direction:column; gap:8px; }
+#plate-alt-empty { font-size:11px; color:var(--muted); padding:4px 0; }
+body:not([data-tab="fp"]) #right-header { display:none; }
+body[data-tab="2d"] #right-panel { width:300px; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+        <pattern id="key-hatch" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0,6L6,0M-3,3L3,-3M3,9L9,3" stroke="var(--ds-ink)" stroke-opacity="0.30" stroke-width="1" fill="none"/></pattern>
+        <pattern id="key-hatch-dense" width="3" height="3" patternUnits="userSpaceOnUse"><path d="M0,3L3,0M-1.5,1.5L1.5,-1.5M1.5,4.5L4.5,1.5" stroke="var(--ds-ink)" stroke-opacity="0.45" stroke-width="1" fill="none"/></pattern>
+      </defs></svg>
 
 <div id="header">
-  <h1>floor plan retrieval</h1>
-  <span id="hdr-status">load index to begin</span>
-  <label id="dev-toggle" title="show every tool (dev) or only the demo path"><input type="checkbox" id="chk-dev"> dev</label>
-  <span id="theme-seg" title="light or dark"><button type="button" id="theme-light" aria-pressed="true">light</button><button type="button" id="theme-dark" aria-pressed="false">dark</button></span>
+  <div class="brand"><h1>Floor-plan harness</h1><span id="brand-mode">demo</span></div>
+  <div id="view-tabs" role="tablist">
+    <button class="view-tab" id="tab-fp">Floor plate</button>
+    <button class="view-tab active" id="tab-2d">Unit</button>
+    <button class="view-tab dev-only" id="tab-fit">Fit</button>
+    <button class="view-tab" id="tab-3d">3D render</button>
+    <button class="view-tab dev-only" id="tab-grid">grid test</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="hdr-right">
+    <span id="hdr-status">load index to begin</span>
+    <span id="theme-seg" class="seg" title="light or dark"><button type="button" id="theme-light" aria-pressed="true">light</button><button type="button" id="theme-dark" aria-pressed="false">dark</button></span>
+    <span id="dev-seg" class="seg" title="demo shows the demo path only; dev shows every tool"><button type="button" id="dev-off" aria-pressed="true">demo</button><button type="button" id="dev-on" aria-pressed="false">dev</button></span>
+    <label id="dev-toggle"><input type="checkbox" id="chk-dev"> dev</label>
+  </div>
 </div>
 
 <div id="body">
 
   <div id="sidebar">
-    <div class="ss plate-only" id="draw-section">
-      <div class="sl">draw</div>
-      <div class="hint">
-        <kbd>click</kbd> add vertex<br>
-        <kbd>shift</kbd> lock H / V axis<br>
-        <kbd>enter</kbd> or <kbd>dbl-click</kbd> close<br>
-        <kbd>esc</kbd> clear
-      </div>
+    <!-- Hidden holder: the tool strip clicks these (the strip replaced them). Clear boundary and the entrance controls moved to the Floor plate section. -->
+    <div id="draw-section" style="display:none">
       <button class="mode-btn" id="btn-draw-boundary">&#x270F;&#xFE0F; draw boundary</button>
-      <button class="clear-btn" id="btn-clear-boundary">clear boundary</button>
-      <button class="mode-btn dev-only" id="btn-measure-mode" title="click two points to measure the distance between them">
-        &#x1F4D0; measure
-      </button>
-      <div id="entrance-controls" style="display:none;margin-top:6px;border-top:1px solid var(--border);padding-top:6px">
-        <div class="sl" style="margin-bottom:4px">entrance</div>
-        <button class="mode-btn" id="btn-entrance-mode">
-          &#x1F6AA; place entrance
-        </button>
-        <button class="clear-btn" id="btn-clear-entrance" style="margin-top:3px;display:none">
-          clear entrance
-        </button>
-        <div id="entrance-info" style="font-size:9px;color:var(--muted);margin-top:3px;display:none"></div>
-        <div class="sl dev-only" style="margin-top:8px;margin-bottom:4px">boundary edges</div>
-        <button class="mode-btn dev-only" id="btn-edge-type-mode">
-          &#9707; edge types
-        </button>
-        <div class="dev-only" style="font-size:9px;color:var(--muted);margin-top:3px;line-height:1.6">
-          <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><line x1="1" y1="7" x2="25" y2="7" stroke="var(--ds-ink)" stroke-width="2"/></svg> exterior &nbsp;
-          <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><rect x="1" y="1" width="24" height="12" fill="url(#key-hatch-dense)" stroke="var(--ds-ink)" stroke-width="0.75"/></svg> inter-tenancy &nbsp;
-          <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><rect x="1" y="1" width="24" height="12" fill="url(#key-hatch)" stroke="var(--ds-ink)" stroke-width="0.75"/></svg> hallway
+      <button class="mode-btn" id="btn-measure-mode" title="click two points to measure the distance between them">&#x1F4D0; measure</button>
+      <button class="mode-btn" id="btn-edge-type-mode">&#9707; edge types</button>
+      <button class="mode-btn" id="btn-entrance-mode">&#x1F6AA; place entrance</button>
+    </div>
+
+    <div id="fpl-section" style="display:none">
+      <div class="ss" id="fpl-plate">
+        <div class="sl">plate</div>
+        <div class="row"><span class="k">Plate</span><span class="v" id="fpl-plate-name">—</span></div>
+        <div class="row"><label class="k" for="fpl-north" title="bearing of north, degrees clockwise from canvas up">North bearing &deg;</label><input id="fpl-north" class="num-in" type="number" value="0" step="1"></div>
+        <div class="row"><span class="k">Plate area</span><span class="v" id="fpl-area">—</span></div>
+        <div id="entrance-controls" style="display:none">
+          <div id="entrance-info" class="note" style="display:none"></div>
+          <button type="button" class="text-btn" id="btn-clear-entrance" style="display:none">clear entrance</button>
+          <div class="dev-only note" style="line-height:1.6;margin-top:4px">
+            <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><line x1="1" y1="7" x2="25" y2="7" stroke="var(--ds-ink)" stroke-width="2"/></svg> exterior &nbsp;
+            <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><rect x="1" y="1" width="24" height="12" fill="url(#key-hatch-dense)" stroke="var(--ds-ink)" stroke-width="0.75"/></svg> inter-tenancy &nbsp;
+            <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><rect x="1" y="1" width="24" height="12" fill="url(#key-hatch)" stroke="var(--ds-ink)" stroke-width="0.75"/></svg> hallway
+          </div>
         </div>
+        <div class="dev-only note" id="fpl-street-info" style="margin-top:4px">street frontage: none</div>
+        <button class="mode-btn" id="fpl-btn-street">&#9473; street frontage</button>
       </div>
-    </div>
 
-    <div class="ss dev-only" id="lib-section">
-      <div class="sl">boundary library</div>
-      <button class="clear-btn" id="btn-save-boundary" style="width:100%;margin-bottom:6px">+ add current boundary</button>
-      <div id="lib-list" style="display:flex;flex-direction:column;gap:4px;margin-bottom:6px"></div>
-      <button class="clear-btn" id="btn-export-library" style="width:100%">export library JSON</button>
-      <label class="clear-btn" style="width:100%;text-align:center;cursor:pointer;margin-top:4px">
-        import library JSON<input type="file" id="fi-import-library" accept=".json" style="display:none">
-      </label>
-    </div>
+      <div class="ss" id="fpl-library">
+        <div class="sl">library</div>
+        <div id="fpl-list"></div>
+        <input id="fpl-name" type="text" placeholder="name" aria-label="plate name">
+        <div class="dev-only fpl-notes-row"><input id="fpl-notes" type="text" placeholder="notes" aria-label="notes"><span id="fpl-size" title="bounding box of the outline">—</span></div>
+        <button class="clear-btn" id="fpl-btn-save-new">Save new</button>
+        <button class="clear-btn" id="fpl-btn-update" disabled>Update boundary</button>
+        <button class="clear-btn" id="btn-clear-boundary">Clear boundary</button>
+        <div id="fpl-status" class="note"></div>
+      </div>
 
-    <div class="ss" id="fpl-section" style="display:none">
-      <div class="sl">floor plate library</div>
-      <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-        <input id="fpl-name" type="text" placeholder="name…" style="flex:1;min-width:0;font-size:10px;font-family:var(--mono);background:var(--bg2);border:0;border-bottom:1px solid var(--ds-ink);border-radius:0;color:var(--text);padding:2px 4px">
-        <span id="fpl-size" title="bounding box of the outline" style="flex-shrink:0;font-size:10px;font-family:var(--mono);color:var(--text)">—</span>
+      <div class="ss" id="fpl-mix">
+        <div class="sl">mix</div>
+        <div class="mix" id="fpl-mix-details">
+          <label>1B1b<input type="number" id="fpl-mix-1B1b" min="0" step="1" value="1"></label>
+          <label>2B1b<input type="number" id="fpl-mix-2B1b" min="0" step="1" value="1"></label>
+          <label>2B2b<input type="number" id="fpl-mix-2B2b" min="0" step="1" value="1"></label>
+          <label>3B2b<input type="number" id="fpl-mix-3B2b" min="0" step="1" value="0"></label>
+        </div>
+        <label class="chk"><input id="fpl-chk-balcony" type="checkbox"> balconies</label>
+        <label class="chk dev-only" title="relative: procedural realiser. grid: the generator's own solve.">realiser
+          <select id="fpl-sel-realiser"><option value="relative">relative</option><option value="grid">grid</option></select></label>
       </div>
-      <input id="fpl-notes" type="text" placeholder="notes…" style="width:100%;box-sizing:border-box;font-size:10px;font-family:var(--mono);background:var(--bg2);border:0;border-bottom:1px solid var(--ds-ink);border-radius:0;color:var(--text);padding:2px 4px;margin-bottom:4px">
-      <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
-        <label for="fpl-north" style="font-size:10px;color:var(--muted);flex:1" title="bearing of north, degrees clockwise from canvas up">north bearing &deg;</label>
-        <input id="fpl-north" type="number" value="0" step="1" style="width:64px;font-size:10px;font-family:var(--mono);background:var(--bg2);border:0;border-bottom:1px solid var(--ds-ink);border-radius:0;color:var(--text);padding:2px 4px">
+
+      <div class="ss" id="fpl-assemble">
+        <div class="sl">steps</div>
+        <ol class="steps" id="fpl-steps">
+          <li data-step="1"><span class="n">1</span><button type="button" class="step-btn" id="fpl-btn-assemble">Assemble</button><span class="st" id="fpl-chip-1">not run</span><div class="detail dev-only" id="fpl-step-status-1">not run</div></li>
+          <li data-step="2"><span class="n">2</span><button type="button" class="step-btn" id="fpl-btn-compose" disabled>Generate all units</button><span class="st" id="fpl-chip-2">not run</span><div class="detail dev-only" id="fpl-step-status-2">not run</div></li>
+          <li data-step="3"><span class="n">3</span><button type="button" class="step-btn" id="fpl-btn-place" disabled title="rule and search on every unit (no model); units run in parallel">Fix placement</button><span class="st" id="fpl-chip-3">not run</span><div class="detail dev-only" id="fpl-step-status-3">not run</div></li>
+          <li data-step="4"><span class="n">4</span><button type="button" class="step-btn" id="fpl-btn-build3d" disabled>Generate 3D</button><span class="st" id="fpl-chip-4">not run</span><div class="detail dev-only" id="fpl-step-status-4">not run</div>
+            <div class="build-row" id="fpl-build-wrap" style="display:none">
+              <label>storeys<input id="fpl-storeys" type="number" step="1" value="4"></label>
+              <label title="floor-to-floor height, metres">floor height m<input id="fpl-f2f" type="number" step="0.1" value="3.1"></label>
+              <label title="maximum building height, metres">max height m<input id="fpl-maxh" type="number" step="0.1" value="" placeholder="off"></label>
+            </div>
+          </li>
+        </ol>
+        <button type="button" class="btn-primary" id="fpl-btn-next">Assemble<span class="hint" id="fpl-next-hint"></span></button>
+        <button type="button" class="clear-btn" id="fpl-btn-assemble-again" style="display:none">Assemble again</button>
+        <div id="fpl-steps-note" class="note"></div>
+        <button type="button" class="clear-btn dev-only" id="fpl-btn-export" style="display:none">Export composed plate</button>
       </div>
-      <button class="mode-btn" id="fpl-btn-street">&#9473; street frontage</button>
-      <div id="fpl-street-info" style="font-size:9px;color:var(--muted);margin-top:3px">street frontage: none</div>
-      <div style="display:flex;gap:4px;margin-top:6px">
-        <button class="clear-btn" id="fpl-btn-save-new" style="margin-top:0">save new</button>
-        <button class="clear-btn" id="fpl-btn-update" style="margin-top:0" disabled>update boundary</button>
+
+      <div class="ss dev-only" id="fpl-dev">
+        <div class="sl">dev</div>
+        <div class="row"><span class="k">Candidates tried</span><span class="v" id="fpl-m-tried">—</span></div>
+        <div class="row"><span class="k">Survived</span><span class="v" id="fpl-m-surv">—</span></div>
+        <div class="row"><span class="k">Max walk</span><span class="v" id="fpl-m-walk">—</span></div>
+        <div id="fpl-assemble-result" class="note" style="white-space:pre-wrap"></div>
+        <div id="fpl-compose-status" class="note" style="white-space:pre-wrap"></div>
       </div>
-      <div id="fpl-status" style="font-size:9px;color:var(--muted);margin-top:4px;min-height:11px;line-height:1.4"></div>
-      <div id="fpl-list" style="display:flex;flex-direction:column;gap:5px;margin-top:4px"></div>
     </div>
 
     <div class="ss unit-only" id="unit-return" style="display:none">
       <div class="sl">plate composition</div>
-      <div id="unit-return-label" style="font-size:10px;color:var(--muted);margin-bottom:4px"></div>
-      <button class="run-btn" id="btn-back-to-plate" style="margin-top:0">back to plate</button>
-      <button class="run-btn" id="btn-fix-placement" style="margin-top:4px" title="rule and search on this unit (no model); starts from the plan in this tab, edits included">fix placement</button>
-      <div id="unit-fix-status" style="font-size:9px;color:var(--muted);line-height:1.4;margin-top:3px;white-space:pre-wrap"></div>
+      <div class="row"><span class="k">Unit</span><span class="v" id="uc-id">—</span></div>
+      <div class="row"><span class="k">Type</span><span class="v" id="uc-type">—</span></div>
+      <div class="row"><span class="k">Status</span><span class="v" id="uc-status">—</span></div>
+      <div id="unit-return-label" style="display:none"></div>
+      <button class="btn-primary" id="btn-fix-placement" title="rule and search on this unit (no model); starts from the plan in this tab, edits included">Fix placement<span class="hint">rule, then search</span></button>
+      <button class="clear-btn" id="btn-back-to-plate">Back to plate</button>
+      <div id="unit-fix-status" class="note" style="white-space:pre-wrap"></div>
     </div>
 
     <div class="ss unit-only" id="requirements-section">
@@ -455,9 +575,10 @@ details.ss[open] > summary { margin-bottom:8px; }
         <label><input type="checkbox" id="chk-dining">
         dining</label>
       </div>
+      <button class="clear-btn" id="run-btn" disabled>Retrieve</button>
     </div>
 
-    <div class="ss unit-only" id="retrieve-section">
+    <div class="ss unit-only dev-only" id="retrieve-section">
       <div class="sl">retrieve</div>
       <div class="field dev-only">
         <label><input type="checkbox" id="chk-graph" checked>
@@ -486,8 +607,7 @@ details.ss[open] > summary { margin-bottom:8px; }
           <input id="rng-room-weight" type="range" min="0" max="2" value="1.0" step="0.1">
         </div>
       </details>
-      <button class="run-btn" id="run-btn" disabled>retrieve</button>
-      <button class="clear-btn dev-only" id="btn-feasibility-check" style="width:100%;margin-top:4px">&#9683; check fit (pre-analysis)</button>
+            <button class="clear-btn dev-only" id="btn-feasibility-check" style="width:100%;margin-top:4px">&#9683; check fit (pre-analysis)</button>
       <div id="feasibility-result" class="dev-only" style="font-size:10px;margin-top:4px;line-height:1.55"></div>
     </div>
 
@@ -496,6 +616,23 @@ details.ss[open] > summary { margin-bottom:8px; }
       <div id="results-list">
         <div id="results-empty">run retrieval to see results</div>
       </div>
+      <!-- Generate stays in demo mode: pick a plan, generate, back to plate. Moved here from the dev-only stage 0 section. -->
+      <button class="run-btn" id="btn-generate" style="width:100%;margin-top:8px" disabled title="generate the unit's geometry from the selected plan">Generate unit from selected plan</button>
+    </div>
+
+    <div class="ss unit-only" id="lib-section">
+      <div class="sl">boundary library</div>
+      <button class="clear-btn" id="btn-save-boundary" style="width:100%;margin-bottom:6px">Add current boundary</button>
+      <div id="lib-list" style="display:flex;flex-direction:column;gap:4px;margin-bottom:6px"></div>
+      <button class="clear-btn dev-only" id="btn-export-library" style="width:100%">Export library JSON</button>
+      <label class="clear-btn dev-only" style="width:100%;text-align:center;cursor:pointer;margin-top:4px">
+        Import library JSON<input type="file" id="fi-import-library" accept=".json" style="display:none">
+      </label>
+    </div>
+
+    <div class="ss unit-only" id="edits-section">
+      <div class="sl">edits</div>
+      <div class="note" id="edits-note">No edits yet. Agent and search changes are drawn over the base plan.</div>
     </div>
 
     <div class="ss dev-only">
@@ -505,9 +642,8 @@ details.ss[open] > summary { margin-bottom:8px; }
       <div id="swap-readout" style="font-size:10px;margin-top:4px;line-height:1.5"></div>
     </div>
 
-    <div class="ss unit-only" id="generate-section" style="display:none">
+    <div class="ss unit-only dev-only" id="generate-section" style="display:none">
       <div class="sl">stage 0 · generate from nodes</div>
-      <button class="clear-btn" id="btn-generate" style="width:100%" disabled>generate geometry from nodes</button>
       <button class="clear-btn dev-only" id="btn-generate-swap" style="width:100%;margin-top:4px" disabled>generate + swap selected</button>
       <button class="clear-btn dev-only" id="btn-generate-reset" style="width:100%;margin-top:4px;display:none">reset generate</button>
       <label class="dev-only" style="display:flex;align-items:center;gap:6px;font-size:10px;margin-top:6px;cursor:pointer" title="one rectangle per node: hallway arms become spaces open to the living area. Off: one rectangle per room."><input type="checkbox" id="chk-node-generate" checked> generate from node graph</label>
@@ -620,12 +756,9 @@ details.ss[open] > summary { margin-bottom:8px; }
   <div id="sidebar-resizer" title="drag to resize"></div>
 
   <div id="viewer-shell">
-    <div id="view-tabs">
-      <button class="view-tab" id="tab-fp">Floor plate</button>
-      <button class="view-tab active" id="tab-2d">Unit</button>
-      <button class="view-tab dev-only" id="tab-fit">Fit</button>
-      <button class="view-tab" id="tab-3d">3D render</button>
-      <button class="view-tab dev-only" id="tab-grid">grid test</button>
+    <div id="sheet-head">
+      <h1 id="sheet-title"></h1>
+      <p id="sheet-caption"></p>
     </div>
 
     <div id="tool-strip">
@@ -655,7 +788,8 @@ details.ss[open] > summary { margin-bottom:8px; }
         <div id="canvas-hud"></div>
         <div id="canvas-hint">click "draw boundary" to begin</div>
         <div id="shift-ind">SHIFT LOCK</div>
-        <div id="canvas-palette">
+        <button id="btn-fit-view" class="fit-btn" title="reset zoom and pan (Z). Wheel zooms, middle button pans.">Fit</button>
+        <div id="canvas-palette" class="dev-only">
           <label><input type="checkbox" id="chk-show-bdry" checked> plan boundary</label>
           <label><input type="checkbox" id="chk-show-win" checked> windows</label>
           <label><input type="checkbox" id="chk-show-idoors" checked> int. doors</label>
@@ -935,10 +1069,6 @@ details.ss[open] > summary { margin-bottom:8px; }
 
     <!-- Unit tab readouts (moved from the floating #hud card): sensors, topology checks, room areas, key -->
     <div id="unit-panel">
-      <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-        <pattern id="key-hatch" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0,6L6,0M-3,3L3,-3M3,9L9,3" stroke="var(--ds-ink)" stroke-opacity="0.30" stroke-width="1" fill="none"/></pattern>
-        <pattern id="key-hatch-dense" width="3" height="3" patternUnits="userSpaceOnUse"><path d="M0,3L3,0M-1.5,1.5L1.5,-1.5M1.5,4.5L4.5,1.5" stroke="var(--ds-ink)" stroke-opacity="0.45" stroke-width="1" fill="none"/></pattern>
-      </defs></svg>
       <div class="ss" id="hud-sensors">
         <div class="sl" id="stage1-sensors-label" style="display:none">
           <span>Sensors</span>
@@ -973,13 +1103,24 @@ details.ss[open] > summary { margin-bottom:8px; }
     </div>
 
     <!-- alternatives panel: floor plate subdivision alternatives (Floor plate tab); the retrieved plans of a unit are in the left panel -->
-    <div id="alt-panel" style="display:flex;flex-direction:column;flex:1;overflow:hidden;">
-      <div id="right-header">
-        <span>alternatives</span>
-        <span id="plate-alt-count" style="color:var(--muted);font-size:9px"></span>
-      </div>
-      <div id="plate-alt-list">
-        <div id="plate-alt-empty">no subdivision alternatives yet</div>
+    <div id="alt-panel" style="display:flex;flex-direction:column;flex:1;overflow-y:auto;">
+      <!-- Floor plate tab: the units of the assembled plate, then the key -->
+      <div class="fp-right">
+        <div class="ss" id="fpl-units">
+          <div class="sl">units</div>
+          <div id="fpl-unit-buttons"><div class="note" id="fpl-units-empty">Assemble the plate to list its units.</div></div>
+          <button type="button" class="clear-btn" id="fpl-btn-open-unit" disabled>Open unit</button>
+        </div>
+        <div class="ss" id="fp-key-sec">
+          <div class="sl">key</div>
+          <div class="key" id="key-fp"></div>
+        </div>
+        <details id="alt-details" class="ss">
+          <summary id="right-header"><span>alternatives</span><span id="plate-alt-count"></span></summary>
+          <div id="plate-alt-list">
+            <div id="plate-alt-empty">no subdivision alternatives yet</div>
+          </div>
+        </details>
       </div>
       <details class="dev-only" style="margin:0 8px 8px;flex-shrink:0;border-top:1px solid var(--border);padding-top:8px">
         <summary style="font-size:10px;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);cursor:pointer;user-select:none">ARAP debug (legacy)</summary>

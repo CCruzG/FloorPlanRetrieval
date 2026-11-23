@@ -1607,8 +1607,8 @@ export function createCanvasRenderer({
     c.textAlign='center';
     c.fillText('0',ox,oy+16);
     c.fillText(label,ox+barPx,oy+16);
-    // Zoom level indicator when not at 1:1
-    if(Math.abs(zoom-1)>0.01){
+    // Zoom level indicator when not at 1:1 (dev mode only)
+    if(Math.abs(zoom-1)>0.01&&document.body.classList.contains('dev')){
       c.textAlign='left';
       c.font=`400 10.5px ${PAL.mono}`;c.fillStyle=PAL.inkA(0.6);
       c.fillText(`${zoom.toFixed(2)}×`,ox+barPx+34,oy+16);

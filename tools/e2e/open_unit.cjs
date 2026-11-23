@@ -125,7 +125,7 @@ async function portFree(port) {
     page.on('request', (r) => { if (r.url().endsWith('/retrieve')) retrieveReqs++; });
     let retrieveReq = null;
     page.on('request', (r) => { if (r.url().endsWith('/retrieve')) { try { retrieveReq = JSON.parse(r.postData()); } catch (e) { /* */ } } });
-    await page.click(`#fpl-unit-buttons button[data-unit="${u.id}"]`);
+    await page.dblclick(`#fpl-unit-buttons button[data-unit="${u.id}"]`);
     await sleep(600);
     const tab = await page.evaluate(() => document.getElementById('tab-2d').classList.contains('active'));
     check('Unit tab active after open', tab);

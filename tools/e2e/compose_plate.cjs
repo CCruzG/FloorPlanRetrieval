@@ -166,7 +166,7 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
 
       // drill down into u1
       retrieveReqs = 0;
-      await page.click('#fpl-unit-buttons button[data-unit="u1"]');
+      await page.dblclick('#fpl-unit-buttons button[data-unit="u1"]');
       await sleep(900);
       check(tag('Unit tab active after open'), await page.evaluate(() => document.getElementById('tab-2d').classList.contains('active')));
       check(tag('retrieval not run by open'), retrieveReqs === 0, retrieveReqs);

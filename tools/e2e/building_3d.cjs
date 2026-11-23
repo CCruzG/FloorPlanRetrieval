@@ -133,7 +133,7 @@ const PLATES = (process.env.PLATES || 'test-plate-001').split(',');
       for (let i = 0; i < 100 && !asmRes; i++) await sleep(100);
       await sleep(500);
       check(tag('assemble ok'), asmRes && asmRes.status === 'ok', asmRes && asmRes.reason);
-      check(tag('build controls hidden before generate'), !(await page.isVisible('#fpl-btn-build3d')));
+      check(tag('build button disabled before generate'), !(await page.isEnabled('#fpl-btn-build3d')));
       cmpRes = null;
       await page.click('#fpl-btn-compose');
       for (let i = 0; i < 1800 && !cmpRes; i++) await sleep(100);
@@ -141,7 +141,7 @@ const PLATES = (process.env.PLATES || 'test-plate-001').split(',');
       check(tag('compose ok'), cmpRes && cmpRes.status === 'ok', JSON.stringify(cmpRes).slice(0, 200));
       const opts = cmpRes && cmpRes.record ? cmpRes.record.options : {};
       check(tag('main_entrance_m reaches the record options'), Array.isArray(opts.main_entrance_m) && opts.main_entrance_m.length === 2, JSON.stringify(opts));
-      check(tag('build controls shown after generate'), await page.isVisible('#fpl-btn-build3d'));
+      check(tag('build controls shown after generate'), (await page.isVisible('#fpl-btn-build3d')) && (await page.isEnabled('#fpl-btn-build3d')));
       check(tag('defaults 4 storeys, 3.1 m, max height blank'),
         (await page.inputValue('#fpl-storeys')) === '4' && (await page.inputValue('#fpl-f2f')) === '3.1' && (await page.inputValue('#fpl-maxh')) === '');
 

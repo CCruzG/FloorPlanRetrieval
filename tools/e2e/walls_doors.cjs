@@ -178,7 +178,7 @@ async function portFree(port) {
     await page.screenshot({ path: path.join(SHOT_DIR, `walls_${PLATE}_plate.png`) });
 
     // Unit u1: opened from the slot, then generated again; graph off.
-    await page.click('#fpl-unit-buttons button[data-unit="u1"]');
+    await page.dblclick('#fpl-unit-buttons button[data-unit="u1"]');
     await sleep(900);
     await setGraph(false);
     await sleep(300);

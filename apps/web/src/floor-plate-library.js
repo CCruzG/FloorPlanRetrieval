@@ -7,10 +7,10 @@ import { METRES_PER_UNIT } from './constants.js';
 import { wallGeometryForPlan } from './plan-drawing-adapter.js';
 import { createLoadedBoundaryState } from './queryState.js';
 
-const BTN='flex-shrink:0;padding:1px 4px;font-size:9px;font-family:var(--mono);background:transparent;border:1px solid var(--border2);border-radius:3px;color:var(--muted);cursor:pointer;line-height:1.5';
+const BTN='flex-shrink:0;padding:1px 5px;font-size:10px;font-family:var(--mono);background:transparent;border:1px solid var(--border2);border-radius:0;color:var(--muted);cursor:pointer;line-height:1.5';
 const BTN_ON='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--ds-ink);border:1px solid var(--ds-ink);border-radius:0;color:var(--ds-ground);cursor:pointer;line-height:1.5';
 const BTN_RED='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--ds-magenta);border:1px solid var(--ds-magenta);border-radius:0;color:var(--ds-ink);cursor:pointer;line-height:1.5';
-const INP='min-width:0;font-size:10px;font-family:var(--mono);background:var(--bg2);border:1px solid var(--border2);border-radius:3px;color:var(--text);padding:2px 4px';
+const INP='min-width:0;font-size:10px;font-family:var(--mono);background:var(--bg2);border:1px solid var(--border2);border-radius:0;color:var(--text);padding:2px 4px';
 
 export function createFloorPlateLibrary({
   doc,
@@ -49,6 +49,10 @@ export function createFloorPlateLibrary({
   let plateStash=null;
 
   // ── helpers ───────────────────────────────────────────────────────────────
+  const plateName=()=>{
+    const p=plates.find((x)=>x.id===loadedId);
+    return (p&&p.name)||($('fpl-name')?.value||'').trim();
+  };
   const northDeg=()=>{
     const v=parseFloat($('fpl-north')?.value);
     return Number.isFinite(v)?v:0;
@@ -92,6 +96,7 @@ export function createFloorPlateLibrary({
 
   // ── plate size readout, street info, button state ─────────────────────────
   function sync(){
+    syncChrome();
     if(!visible)return;
     const { boundary }=getState();
     let txt='—';
@@ -106,6 +111,19 @@ export function createFloorPlateLibrary({
     const edges=overlay().streetEdges;
     const stxt=edges.length?`street frontage: edge${edges.length>1?'s':''} ${edges.join(', ')}`:'street frontage: none';
     if(street&&street.textContent!==stxt)street.textContent=stxt;
+    const nameEl=$('fpl-plate-name');
+    const pn=plateName()||'—';
+    if(nameEl&&nameEl.textContent!==pn)nameEl.textContent=pn;
+    const areaEl=$('fpl-area');
+    if(areaEl){
+      let a=0;
+      if(boundary.length>=3){
+        boundary.forEach((p,i)=>{const q=boundary[(i+1)%boundary.length];a+=p.x*q.y-q.x*p.y;});
+        a=Math.abs(a)/2*METRES_PER_UNIT*METRES_PER_UNIT;
+      }
+      const at=a>0?`${a.toFixed(1)} m²`:'—';
+      if(areaEl.textContent!==at)areaEl.textContent=at;
+    }
     const upd=$('fpl-btn-update');
     if(upd){
       upd.disabled=loadedId===null;
@@ -260,31 +278,25 @@ export function createFloorPlateLibrary({
     if(!el)return;
     el.innerHTML='';
     if(!plates.length){
-      el.innerHTML='<div style="font-size:10px;color:var(--muted)">no saved floor plates</div>';
+      el.innerHTML='<div class="note" style="padding:4px 6px">no saved floor plates</div>';
       return;
     }
     plates.forEach((p)=>{
       const row=doc.createElement('div');
-      row.className='fpl-row';
+      row.className='fpl-row'+(p.id===loadedId?' cur':'');
       row.dataset.id=p.id;
-      row.style.cssText='display:flex;flex-direction:column;gap:1px';
-      const top=doc.createElement('div');
-      top.style.cssText='display:flex;align-items:center;gap:3px';
       const lbl=doc.createElement('span');
       lbl.className='fpl-row-name';
-      lbl.style.cssText='flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:'+(p.id===loadedId?'var(--accent)':'var(--text)');
       lbl.textContent=p.name;
-      lbl.title=p.id+' · saved '+(p.saved||'').slice(0,16).replace('T',' ');
-      top.appendChild(lbl);
-      top.appendChild(mkBtn('load','load this plate',()=>loadPlate(p),'fpl-load'));
-      top.appendChild(mkBtn('✎','rename',()=>startRename(row,p),'fpl-rename'));
-      top.appendChild(mkBtn('✕','delete',()=>startDelete(row,p),'fpl-delete'));
-      const meta=doc.createElement('div');
+      lbl.title=p.id+' · saved '+(p.saved||'').slice(0,16).replace('T',' ')+' · '+p.boundary_m.length+' vertices';
+      const meta=doc.createElement('span');
       meta.className='fpl-row-meta';
-      meta.style.cssText='font-size:9px;color:var(--muted)';
-      meta.textContent=`${Math.round(p.area_m2)} m² · ${p.boundary_m.length} vertices`;
-      row.appendChild(top);
+      meta.textContent=`${Math.round(p.area_m2)} m²`;
+      row.appendChild(lbl);
       row.appendChild(meta);
+      row.appendChild(mkBtn('load','load this plate',()=>loadPlate(p),'fpl-load'));
+      row.appendChild(mkBtn('✎','rename',()=>startRename(row,p),'fpl-rename'));
+      row.appendChild(mkBtn('✕','delete',()=>startDelete(row,p),'fpl-delete'));
       el.appendChild(row);
     });
   }
@@ -292,7 +304,7 @@ export function createFloorPlateLibrary({
   function startRename(row,p){
     row.innerHTML='';
     const line=doc.createElement('div');
-    line.style.cssText='display:flex;align-items:center;gap:3px';
+    line.style.cssText='display:flex;align-items:center;gap:3px;flex:1;min-width:0';
     const inp=doc.createElement('input');
     inp.type='text';inp.value=p.name;inp.className='fpl-rename-input';
     inp.style.cssText=INP+';flex:1';
@@ -309,7 +321,7 @@ export function createFloorPlateLibrary({
   function startDelete(row,p){
     row.innerHTML='';
     const line=doc.createElement('div');
-    line.style.cssText='display:flex;align-items:center;gap:3px';
+    line.style.cssText='display:flex;align-items:center;gap:3px;flex:1;min-width:0';
     const msg=doc.createElement('span');
     msg.style.cssText='flex:1;font-size:9px;color:var(--red);white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
     msg.textContent=`Delete "${p.name}"?`;
@@ -324,93 +336,96 @@ export function createFloorPlateLibrary({
   const MIX_TYPES=['1B1b','2B1b','2B2b','3B2b'];
   const MIX_DEFAULT={'1B1b':1,'2B1b':1,'2B2b':1,'3B2b':0};
 
-  // Plate steps (2026-11-20): 1 assemble plate, 2 generate all units, 3 fix placement (all units),
-  // 4 generate 3D. Each step has a status line (#fpl-step-status-N). Mix weights sit in a closed
-  // details block.
-  const STEP_LINE='font-size:9px;color:var(--muted);line-height:1.4;min-height:11px;white-space:pre-wrap';
-  const NUM_CSS='flex-shrink:0;width:14px;height:14px;border-radius:50%;background:var(--border2);color:var(--text);font-size:9px;display:flex;align-items:center;justify-content:center';
+  // Plate steps (2026-11-23): 1 assemble, 2 generate all units, 3 fix placement, 4 generate 3D.
+  // The step buttons are static markup (index.html); each row shows a short chip (done / next /
+  // running / failed / not run). #fpl-step-status-N keeps the full line (dev mode). One primary
+  // button clicks the button of the next step; one muted line under the list says what happened.
+  const STEP_NAMES={1:'Assemble',2:'Generate all units',3:'Fix placement',4:'Generate 3D'};
+  const STEP_BTN={1:'fpl-btn-assemble',2:'fpl-btn-compose',3:'fpl-btn-place',4:'fpl-btn-build3d'};
+  const stepState={1:'not run',2:'not run',3:'not run',4:'not run'};
+  const notes={a:'',c:'',err:false};
 
-  function stepNum(n){
-    const sp=doc.createElement('span');
-    sp.className='fpl-step-num';sp.style.cssText=NUM_CSS;sp.textContent=String(n);
-    return sp;
-  }
-  function stepStatusEl(n){
-    const el=doc.createElement('div');
-    el.id=`fpl-step-status-${n}`;el.className='fpl-step-status';el.style.cssText=STEP_LINE;
-    el.textContent='not run';
-    return el;
-  }
-  // The button gets the number badge on its left; the status line sits under both.
-  function stepRow(n,btn){
-    const wrap=doc.createElement('div');
-    wrap.style.cssText='display:flex;flex-direction:column;gap:1px';
-    const line=doc.createElement('div');
-    line.style.cssText='display:flex;align-items:center;gap:5px';
-    line.appendChild(stepNum(n));
-    btn.style.flex='1';btn.style.marginTop='0';
-    line.appendChild(btn);
-    wrap.appendChild(line);
-    wrap.appendChild(stepStatusEl(n));
-    return wrap;
+  function classify(txt,isErr){
+    if(isErr)return 'failed';
+    if(/^not run/.test(txt))return 'not run';
+    if(txt.includes('…'))return 'running';
+    return 'done';
   }
   function setStep(n,txt,isErr=false){
     const el=$(`fpl-step-status-${n}`);
+    if(el){
+      el.textContent=txt;
+      el.style.color=isErr?'var(--red)':'var(--muted)';
+    }
+    const was=stepState[n];
+    stepState[n]=classify(txt,isErr);
+    syncSteps();
+    if(was!==stepState[n])render();   // the drawing heading says which step the plate is after
+  }
+  const firstOpenStep=()=>[1,2,3,4].find((n)=>stepState[n]!=='done');
+  function syncSteps(){
+    const cur=firstOpenStep()||4;
+    const set=(id,fn)=>{const e=$(id);if(e)fn(e);};
+    [1,2,3,4].forEach((n)=>{
+      const li=doc.querySelector(`#fpl-steps li[data-step="${n}"]`);
+      if(li){
+        li.classList.toggle('current',n===cur&&stepState[n]!=='done');
+        li.classList.toggle('failed',stepState[n]==='failed');
+      }
+      set(`fpl-chip-${n}`,(e)=>{
+        const t=stepState[n]==='not run'?(n===cur?'next':'not run'):stepState[n];
+        if(e.textContent!==t)e.textContent=t;
+      });
+    });
+    const dis=(n,v)=>set(STEP_BTN[n],(b)=>{if(b.disabled!==v)b.disabled=v;});
+    dis(1,stepState[1]==='running');
+    dis(2,!assembledUnits.length||stepState[2]==='running');
+    dis(3,!composed||stepState[3]==='running');
+    dis(4,!composed||stepState[4]==='running');
+    set('fpl-build-wrap',(e)=>{const v=composed?'flex':'none';if(e.style.display!==v)e.style.display=v;});
+    set('fpl-btn-export',(e)=>{const v=composed?'':'none';if(e.style.display!==v)e.style.display=v;});
+    set('fpl-btn-next',(b)=>{
+      const label=STEP_NAMES[cur];
+      const hint=$('fpl-next-hint');
+      b.firstChild.textContent=label;
+      const h=(cur===2||cur===3)&&assembledUnits.length?`${assembledUnits.length} units`:'';
+      if(hint&&hint.textContent!==h)hint.textContent=h;
+      const d=!!$(STEP_BTN[cur])?.disabled;
+      if(b.disabled!==d)b.disabled=d;
+    });
+    set('fpl-btn-assemble-again',(b)=>{const v=stepState[1]==='done'&&cur!==1?'':'none';if(b.style.display!==v)b.style.display=v;});
+  }
+  function renderNote(){
+    const el=$('fpl-steps-note');
     if(!el)return;
-    el.textContent=txt;
-    el.style.color=isErr?'var(--red)':'var(--muted)';
+    const txt=[notes.a,notes.c].filter(Boolean).join(' · ');
+    if(el.textContent!==txt)el.textContent=txt;
+    el.classList.toggle('err',!!notes.err&&!!txt);
   }
 
   function buildAssembleBlock(){
-    const sec=$('fpl-section');
-    if(!sec||$('fpl-assemble'))return;
-    const box=doc.createElement('div');
-    box.id='fpl-assemble';
-    box.style.cssText='margin-top:6px;padding-top:4px;border-top:1px solid var(--border2)';
-    const title=doc.createElement('div');
-    title.className='sl';
-    title.style.cssText='margin-bottom:4px';
-    title.textContent='plate steps';
-    box.appendChild(title);
-    const det=doc.createElement('details');
-    det.id='fpl-mix-details';
-    det.style.cssText='margin-bottom:4px';
-    const sum=doc.createElement('summary');
-    sum.style.cssText='font-size:10px;color:var(--muted);cursor:pointer';
-    sum.textContent='mix weights';
-    det.appendChild(sum);
-    const row=doc.createElement('div');
-    row.style.cssText='display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin-top:3px';
-    MIX_TYPES.forEach((t)=>{
-      const cell=doc.createElement('label');
-      cell.style.cssText='display:flex;flex-direction:column;font-size:9px;color:var(--muted);gap:1px';
-      cell.textContent=t;
-      const inp=doc.createElement('input');
-      inp.type='number';inp.min='0';inp.step='1';inp.value=String(MIX_DEFAULT[t]);
-      inp.id=`fpl-mix-${t}`;inp.style.cssText=INP+';width:100%;box-sizing:border-box';
-      cell.appendChild(inp);row.appendChild(cell);
-    });
-    det.appendChild(row);
-    box.appendChild(det);
-    const btn=doc.createElement('button');
-    btn.id='fpl-btn-assemble';btn.className='clear-btn';
-    btn.textContent='assemble plate';
-    btn.addEventListener('click',assemble);
-    box.appendChild(stepRow(1,btn));
-    const out=doc.createElement('div');
-    out.id='fpl-assemble-result';
-    out.style.cssText='font-size:9px;color:var(--muted);margin-top:3px;line-height:1.4;white-space:pre-wrap';
-    box.appendChild(out);
-    sec.appendChild(box);   // after the saved-plate list: load a plate first, then the steps
+    if(!$('fpl-btn-assemble'))return;
+    $('fpl-btn-assemble').addEventListener('click',assemble);
+    $('fpl-btn-compose').addEventListener('click',composeAll);
+    $('fpl-btn-place').addEventListener('click',placeAll);
+    $('fpl-btn-build3d').addEventListener('click',buildBuilding);
+    $('fpl-btn-export')?.addEventListener('click',exportComposed);
+    $('fpl-btn-next')?.addEventListener('click',()=>{$(STEP_BTN[firstOpenStep()||4])?.click();});
+    $('fpl-btn-assemble-again')?.addEventListener('click',()=>$('fpl-btn-assemble')?.click());
+    syncSteps();
   }
 
   function showAssembleResult(txt,isErr=false){
     const el=$('fpl-assemble-result');
-    if(!el)return;
-    el.textContent=txt;
-    el.style.color=isErr?'var(--red)':'var(--muted)';
-    $('fpl-unit-buttons')?.remove();
-    $('fpl-compose')?.remove();
+    if(el){
+      el.textContent=txt;
+      el.style.color=isErr?'var(--red)':'var(--muted)';
+    }
+    const cs=$('fpl-compose-status');
+    if(cs)cs.textContent='';
+    notes.a=isErr?txt.split('\n').join(' · '):'';
+    notes.c='';notes.err=isErr;
+    renderNote();
   }
 
   // One button per assembled unit. Click: Unit tab, boundary = unit polygon,
@@ -428,6 +443,7 @@ export function createFloorPlateLibrary({
         edgeTypes:(st.edgeTypes||[]).slice(),
       };
     }
+    selectedUnit=u.id;
     showUnitTab?.();
     prepareUnitTab?.();
     applyState(createLoadedBoundaryState({
@@ -462,8 +478,10 @@ export function createFloorPlateLibrary({
     composed=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
     setComposedView?.(null);
     showBuilding?.(null);
+    [2,3,4].forEach((n)=>setStep(n,'not run'));
     syncReturn();
     syncFixButtons();
+    renderUnits();
   }
 
   function sensorsRecord(sensors){
@@ -533,9 +551,14 @@ export function createFloorPlateLibrary({
 
   function setComposeStatus(txt,isErr=false){
     const el=$('fpl-compose-status');
-    if(!el)return;
-    el.textContent=txt;
-    el.style.color=isErr?'var(--red)':'var(--muted)';
+    if(el){
+      el.textContent=txt;
+      el.style.color=isErr?'var(--red)':'var(--muted)';
+    }
+    const lines=String(txt||'').split('\n');
+    notes.c=lines.slice(0,/units generated/.test(txt||'')?3:1).join(' · ');
+    notes.err=!!isErr;
+    renderNote();
   }
 
   async function composeAll(){
@@ -576,14 +599,8 @@ export function createFloorPlateLibrary({
       setStep(2,`${slots.length-failed.length}/${slots.length} units generated`+(failed.length?` · failed: ${failed.join(', ')}`:''),failed.length>0);
       setStep(3,'not run');
       setStep(4,'not run');
-      const ex=$('fpl-btn-export');
-      if(ex)ex.style.display='';
-      const bw=$('fpl-build-wrap');
-      if(bw)bw.style.display='flex';
-      const pw=$('fpl-step-3');
-      if(pw)pw.style.display='flex';
     }catch(err){setComposeStatus(err.message,true);setStep(2,err.message,true);}
-    finally{if(btn)btn.disabled=false;}
+    finally{if(btn)btn.disabled=false;syncSteps();}
   }
 
   // "fix placement (all units)": the record goes to /compose_plate/place (rule and search, no
@@ -626,7 +643,7 @@ export function createFloorPlateLibrary({
       setStep(3,`fixed in ${seconds.toFixed(1)} s`);
       setStep(4,'not run (plans changed)');
     }catch(err){setComposeStatus(err.message,true);setStep(3,err.message,true);}
-    finally{if(btn)btn.disabled=false;}
+    finally{if(btn)btn.disabled=false;syncSteps();}
   }
   // Per-unit "fix" in the Floor plate tab: the unit's slot as it is now (edits kept when they can be rebuilt).
   async function placeOne(uid,fixBtn){
@@ -642,7 +659,7 @@ export function createFloorPlateLibrary({
       setStep(3,row?unitLine(row):`${uid} fixed`,!!(row&&row.error));
       setStep(4,'not run (plans changed)');
     }catch(err){setComposeStatus(err.message,true);setStep(3,err.message,true);}
-    finally{if(fixBtn)fixBtn.disabled=false;}
+    finally{if(fixBtn)fixBtn.disabled=false;syncSteps();}
   }
   // "fix placement" in the Unit tab: write the tab's work into the slot (as "back to plate" does),
   // fix that unit, show the fixed plan in the tab. The sensors before and after and the seconds show
@@ -697,7 +714,7 @@ export function createFloorPlateLibrary({
       setStep(4,`${b.storeys}/${b.storeys_requested} storeys · ${b.total_height_m} m`);
       showBuilding?.(b);
     }catch(err){setComposeStatus(err.message,true);setStep(4,err.message,true);}
-    finally{if(btn)btn.disabled=false;}
+    finally{if(btn)btn.disabled=false;syncSteps();}
   }
 
   async function exportComposed(){
@@ -721,6 +738,38 @@ export function createFloorPlateLibrary({
     box.style.display=(activeUnit&&!visible)?'block':'none';
     const lbl=$('unit-return-label');
     if(lbl)lbl.textContent=activeUnit?`unit ${activeUnit} opened from the plate`:'';
+    syncUnitInfo();
+  }
+
+  // Plate composition rows in the Unit tab (unit, type, status).
+  function syncUnitInfo(){
+    const u=activeUnit?assembledUnits.find((x)=>x.id===activeUnit):null;
+    const slot=activeUnit?composed?.slots?.[activeUnit]:null;
+    const put=(id,v)=>{const e=$(id);if(e&&e.textContent!==v)e.textContent=v;};
+    put('uc-id',activeUnit||'—');
+    put('uc-type',u?u.type:'—');
+    put('uc-status',slot?slot.status:'—');
+  }
+
+  // Everything the chrome shows that follows the plate or the open unit. Runs on every render.
+  function syncChrome(){
+    syncUnitInfo();
+    renderUnits();
+    syncSteps();
+  }
+
+  // What the drawing heading and the Edits note need.
+  function info(){
+    const u=activeUnit?assembledUnits.find((x)=>x.id===activeUnit):null;
+    const done=[1,2,3,4].filter((n)=>stepState[n]==='done');
+    return {
+      plateName:plateName(),
+      nUnits:assembledUnits.length,
+      lastDone:done.length?done[done.length-1]:0,
+      activeUnit,
+      activeType:u?u.type:'',
+      slotStatus:activeUnit?composed?.slots?.[activeUnit]?.status:undefined,
+    };
   }
 
   // The unit tab's work written into a slot (status edited).
@@ -763,7 +812,7 @@ export function createFloorPlateLibrary({
     const id=plateHit?.(lx,ly);
     const u=id?assembledUnits.find((x)=>x.id===id):null;
     const next=u?u.id:null;
-    if(next!==selectedUnit){selectedUnit=next;render();}
+    if(next!==selectedUnit){selectedUnit=next;renderUnits();render();}
     return !!u;
   }
 
@@ -795,94 +844,72 @@ export function createFloorPlateLibrary({
     render();
   }
 
-  function showUnitButtons(units){
-    const out=$('fpl-assemble-result');
-    if(!out)return;
-    const wrap=doc.createElement('div');
-    wrap.id='fpl-unit-buttons';
-    wrap.style.cssText='display:flex;flex-direction:column;gap:2px;margin-top:4px';
-    units.forEach((u)=>{
-      const row=doc.createElement('div');
-      row.style.cssText='display:flex;gap:3px;align-items:stretch';
-      const b=doc.createElement('button');
-      b.className='clear-btn';
-      b.style.flex='1';
-      b.dataset.unit=u.id;
-      b.textContent=`open ${u.id} (${u.type}, ${Math.round(u.area)} m²)`;
-      b.addEventListener('click',()=>openUnit(u));
-      const fx=doc.createElement('button');
-      fx.className='clear-btn fpl-unit-fix';
-      fx.style.cssText='display:none;flex:0 0 auto;width:auto;padding:0 8px';
-      fx.dataset.fix=u.id;
-      fx.textContent='fix';
-      fx.title=`fix the placement of ${u.id} only (rule and search, no model); keeps your edits when they can be rebuilt`;
-      fx.addEventListener('click',()=>placeOne(u.id,fx));
-      row.appendChild(b);row.appendChild(fx);
-      wrap.appendChild(row);
+  // Right panel, Floor plate tab: one row per assembled unit. Click selects (as a click on the
+  // plate does), double click opens, "Open unit" opens the selected one, "fix" fixes that unit.
+  let unitsSig='';
+  function unitRows(){
+    return assembledUnits.map((u)=>{
+      const slot=composed?.slots?.[u.id];
+      const sm=slot?.sensors?.summary;
+      const failing=[...new Set((slot?.sensors?.failing||[]).map((c)=>c&&c.sensor).filter(Boolean))];
+      const has=sm&&typeof sm.passed==='number'&&typeof sm.total==='number';
+      return {
+        id:u.id,type:u.type,
+        meta:slot?`${slot.status}${failing.length?' · fails '+failing.join(', '):''}`:`${Math.round(u.area)} m² · not generated`,
+        score:slot&&slot.status==='failed'?'failed':(has?`${sm.passed}/${sm.total}`:''),
+        bad:slot&&slot.status==='failed'?true:!!(has&&sm.passed<sm.total),
+      };
     });
-    out.after(wrap);
-    const box=doc.createElement('div');
-    box.id='fpl-compose';
-    box.style.cssText='display:flex;flex-direction:column;gap:3px;margin-top:6px';
-    const gen=doc.createElement('button');
-    gen.id='fpl-btn-compose';gen.className='clear-btn';gen.style.marginTop='0';
-    gen.textContent='generate all units';
-    gen.addEventListener('click',composeAll);
-    const balLbl=doc.createElement('label');
-    balLbl.style.cssText='display:flex;gap:4px;align-items:center;font-size:9px;color:var(--muted)';
-    const bal=doc.createElement('input');
-    bal.id='fpl-chk-balcony';bal.type='checkbox';bal.checked=false;
-    balLbl.appendChild(bal);balLbl.appendChild(doc.createTextNode('balconies'));
-    const rLbl=doc.createElement('label');
-    rLbl.style.cssText='display:flex;gap:4px;align-items:center;font-size:9px;color:var(--muted)';
-    rLbl.classList.add('dev-only');
-    rLbl.title='relative: procedural realiser. grid: the generator\'s own solve.';
-    const rSel=doc.createElement('select');
-    rSel.id='fpl-sel-realiser';rSel.style.cssText=INP;
-    ['relative','grid'].forEach((v)=>{const o=doc.createElement('option');o.value=v;o.textContent=v;rSel.appendChild(o);});
-    rLbl.appendChild(doc.createTextNode('realiser'));rLbl.appendChild(rSel);
-    const genRow=doc.createElement('div');
-    genRow.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap';
-    genRow.appendChild(balLbl);genRow.appendChild(rLbl);
-    const pl=doc.createElement('button');
-    pl.id='fpl-btn-place';pl.className='clear-btn';pl.style.cssText='margin-top:0';
-    pl.title='rule and search on every unit (no model); units run in parallel';
-    pl.textContent='fix placement (all units)';
-    pl.addEventListener('click',placeAll);
-    const ex=doc.createElement('button');
-    ex.id='fpl-btn-export';ex.className='clear-btn dev-only';ex.style.cssText='margin-top:0;display:none';
-    ex.textContent='export composed plate';
-    ex.addEventListener('click',exportComposed);
-    const st=doc.createElement('div');
-    st.id='fpl-compose-status';
-    st.style.cssText='font-size:9px;color:var(--muted);line-height:1.4;white-space:pre-wrap';
-    const bw=doc.createElement('div');
-    bw.id='fpl-build-wrap';
-    bw.style.cssText='display:none;flex-direction:column;gap:3px';
-    const row=doc.createElement('div');
-    row.style.cssText='display:flex;gap:4px;align-items:center;font-size:9px;color:var(--muted)';
-    const mk=(id,label,val,ph)=>{
-      const l=doc.createElement('label');
-      l.style.cssText='display:flex;flex-direction:column;gap:1px;flex:1;min-width:0';
-      l.textContent=label;
-      const i=doc.createElement('input');
-      i.id=id;i.type='number';i.step=id==='fpl-storeys'?'1':'0.1';i.value=val;i.placeholder=ph||'';i.style.cssText=INP;
-      l.appendChild(i);
-      return l;
-    };
-    row.appendChild(mk('fpl-storeys','storeys','4'));
-    row.appendChild(mk('fpl-f2f','floor-to-floor m','3.1'));
-    row.appendChild(mk('fpl-maxh','max height m','','off'));
-    const b3=doc.createElement('button');
-    b3.id='fpl-btn-build3d';b3.className='clear-btn';b3.style.marginTop='0';
-    b3.textContent='generate 3D';
-    b3.addEventListener('click',buildBuilding);
-    const step3=stepRow(3,pl);
-    step3.id='fpl-step-3';step3.style.display='none';
-    const step4=stepRow(4,b3);
-    bw.appendChild(row);bw.appendChild(step4);
-    box.appendChild(stepRow(2,gen));box.appendChild(genRow);box.appendChild(step3);box.appendChild(ex);box.appendChild(bw);box.appendChild(st);
-    wrap.after(box);
+  }
+  function renderUnits(){
+    const box=$('fpl-unit-buttons');
+    if(!box)return;
+    const rows=unitRows();
+    const sig=JSON.stringify(rows);
+    if(sig!==unitsSig){
+      unitsSig=sig;
+      box.innerHTML='';
+      if(!rows.length){
+        box.innerHTML='<div class="note" id="fpl-units-empty">Assemble the plate to list its units.</div>';
+      }
+      rows.forEach((r)=>{
+        const u=assembledUnits.find((x)=>x.id===r.id);
+        const row=doc.createElement('div');
+        row.className='unit-row';row.dataset.id=r.id;
+        const main=doc.createElement('button');
+        main.type='button';main.className='unit-main';main.dataset.unit=r.id;
+        main.title=`${r.id}: click to select, double click to open`;
+        const name=doc.createElement('span');
+        name.innerHTML=`<span class="id"></span> <span class="mono"></span>`;
+        name.children[0].textContent=r.id;name.children[1].textContent=r.type;
+        const sc=doc.createElement('span');
+        sc.className='score';
+        if(r.score){const sp=doc.createElement(r.bad?'span':'i');sp.style.fontStyle='normal';if(r.bad)sp.className='bad';sp.textContent=r.score;sc.appendChild(sp);}
+        const meta=doc.createElement('span');
+        meta.className='meta';meta.textContent=r.meta;
+        main.appendChild(name);main.appendChild(sc);main.appendChild(meta);
+        const fx=doc.createElement('button');
+        fx.type='button';fx.className='fpl-unit-fix';fx.style.display='none';
+        fx.dataset.fix=r.id;fx.textContent='fix';
+        fx.title=`fix the placement of ${r.id} only (rule and search, no model); keeps your edits when they can be rebuilt`;
+        fx.addEventListener('click',(e)=>{e.stopPropagation();placeOne(r.id,fx);});
+        row.addEventListener('click',()=>selectUnit(r.id));
+        row.addEventListener('dblclick',()=>{if(u)openUnit(u);});
+        row.appendChild(main);row.appendChild(fx);
+        box.appendChild(row);
+      });
+      syncFixButtons();
+    }
+    box.querySelectorAll('.unit-row').forEach((row)=>row.classList.toggle('sel',row.dataset.id===selectedUnit));
+    const ob=$('fpl-btn-open-unit');
+    if(ob){const d=!(selectedUnit&&assembledUnits.some((x)=>x.id===selectedUnit));if(ob.disabled!==d)ob.disabled=d;}
+  }
+  function selectUnit(id){
+    if(selectedUnit!==id){selectedUnit=id;renderUnits();render();}
+  }
+  function openSelected(){
+    const u=assembledUnits.find((x)=>x.id===selectedUnit);
+    if(u)openUnit(u);
   }
 
   async function assemble(){
@@ -905,6 +932,9 @@ export function createFloorPlateLibrary({
         north_deg:northDeg(),
       });
       const m=res.metrics||{};
+      const mset=(id,v)=>{const e=$(id);if(e)e.textContent=(v===undefined||v===null)?'—':String(v);};
+      mset('fpl-m-tried',m.candidates_tried);mset('fpl-m-surv',m.candidates_survived);
+      mset('fpl-m-walk',m.max_walk_m!==undefined?`${m.max_walk_m} m`:undefined);
       if(res.status!=='ok'){
         showAssembleResult(`${res.status}: ${res.reason||''}\ncandidates ${m.candidates_tried??0}, survived ${m.candidates_survived??0}`,true);
         setStep(1,`${res.status}: ${res.reason||''}`,true);
@@ -916,10 +946,11 @@ export function createFloorPlateLibrary({
       const counts=MIX_TYPES.filter((t)=>(m.achieved_counts||{})[t]).map((t)=>`${m.achieved_counts[t]}×${t}`).join(' ');
       showAssembleResult(
         `status: ok\n${m.units} units: ${counts}\ncommons ${m.commons_pct}% · farthest walk ${m.max_walk_m} m · residual ${m.residual_m2} m²`);
-      showUnitButtons(res.units||[]);
+      renderUnits();
+      notes.a=`${m.units} units: ${counts}`;notes.err=false;renderNote();
       setStep(1,`ok · ${m.units} units: ${counts}`);
     }catch(err){showAssembleResult(err.message,true);setStep(1,err.message,true);}
-    finally{if(btn)btn.disabled=false;}
+    finally{if(btn)btn.disabled=false;syncSteps();}
   }
 
   // ── visibility / lifecycle ────────────────────────────────────────────────
@@ -971,9 +1002,11 @@ export function createFloorPlateLibrary({
     $('fpl-north')?.addEventListener('input',()=>render());
     $('btn-back-to-plate')?.addEventListener('click',backToPlate);
     $('btn-fix-placement')?.addEventListener('click',fixInUnit);
+    $('fpl-btn-open-unit')?.addEventListener('click',openSelected);
+    $('fpl-name')?.addEventListener('input',()=>{if(visible)sync();render();});
   }
   buildAssembleBlock();
   bind();
 
-  return { setVisible, sync, overlay, clickStreetEdge, onBoundaryCleared, syncModeButton, clickPlate, dblClickPlate };
+  return { setVisible, sync, info, selectUnit, overlay, clickStreetEdge, onBoundaryCleared, syncModeButton, clickPlate, dblClickPlate };
 }
