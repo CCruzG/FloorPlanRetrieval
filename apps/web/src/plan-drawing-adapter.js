@@ -114,7 +114,16 @@ export function planToDrawingFixture(plan, opts = {}) {
 
 /** Wall poché + door leaves for a generated plan, in mm (plan units x mm per unit). */
 export function wallGeometryForPlan(plan, opts = {}) {
-  return computeWallGeometry(planToDrawingFixture(plan, opts), {
+  const geo = computeWallGeometry(planToDrawingFixture(plan, opts), {
     perEdgeBoundary: true, thicknessMm: WALL_THICKNESS_MM,
   });
+  // Door swing symbols from the generator (plan.door_syms, plan units), in mm like the walls.
+  // Absent when the plan comes from an older server; the renderer then derives them (fallback).
+  if (geo && Array.isArray(plan.door_syms)) {
+    const k = opts.mmPerUnit ?? plan.frame?.mm_per_unit ?? MM_PER_APP_UNIT;
+    geo.doorSyms = plan.door_syms.map((s) => ({
+      hinge: [s.hinge[0] * k, s.hinge[1] * k], u: s.u, n: s.n, w: s.w * k, doorIndex: s.door_index,
+    }));
+  }
+  return geo;
 }

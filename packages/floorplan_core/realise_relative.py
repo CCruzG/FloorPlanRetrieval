@@ -30,7 +30,7 @@ import math
 from shapely.geometry import Point as SPoint, Polygon as SPoly, box as sbox
 from shapely.ops import unary_union
 
-from packages.floorplan_core.doors import derive_doors
+from packages.floorplan_core.doors import derive_doors, door_symbols
 from packages.floorplan_core.rectangular_arrange import _largest_ring, reconcile_edges
 from packages.floorplan_core.relative_grid import SNAP_FRAC
 from packages.floorplan_core.topo_signature import (
@@ -242,7 +242,8 @@ def realise(spec, options=None):
     windows_below_d26 = sorted({w["room"] for w in windows} - wide)
 
     plan = {"rooms": out_rooms, "edges": recon_edges, "entrance": spec.get("entrance"),
-            "node_pos": node_pos_out, "doors": doors, "windows": windows}
+            "node_pos": node_pos_out, "doors": doors,
+            "door_syms": door_symbols(out_rooms, doors, mm), "windows": windows}
 
     # g: boundary demands, reported not repaired
     room_edges = exact_room_edges(plan, boundary, spec.get("edge_types"))
@@ -266,6 +267,7 @@ def realise(spec, options=None):
         "entrance": spec.get("entrance"),
         "node_pos": node_pos_out,
         "doors": doors,
+        "door_syms": plan["door_syms"],
         "windows": windows,
         "frame": {"boundary": [list(p) for p in boundary],
                   "edge_types": list(spec.get("edge_types") or []), "mm_per_unit": mm},

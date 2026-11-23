@@ -22,7 +22,7 @@ output. Coordinates are plan units (boundary units); one unit = `mm_per_unit` mm
 """
 import math
 
-from shapely.geometry import Polygon as SPoly
+from shapely.geometry import Point, Polygon as SPoly
 from shapely.ops import linemerge
 
 DEFAULTS = {
@@ -200,3 +200,64 @@ def derive_doors(rooms, edges, boundary, entrance, mm_per_unit, options=None):
                               "segment_mm": round(L_mm, 1),
                               "wall": [list(map(float, a)), list(map(float, b))]})
     return doors, unplaced
+
+
+# Probe distance off the wall line when finding the rooms on each side of a door (270 mm; the critique rule's 0.015 unit at 18 m per unit).
+_SIDE_PROBE_MM = 270.0
+
+
+def door_symbols(rooms, doors, mm_per_unit):
+    """Swing symbols, one per door that has an adjacent room (T8, 2026-11-23). Brain, pure.
+
+    Rule (one source for the app and the critique drawings): the leaf swings into the more
+    private room (`_privacy`; the higher rank wins, ties by room id); an entrance door swings into
+    the unit (only one side has a room). The hinge is the jamb nearer the nearest corner, on the
+    wall line, of the swing room; no corner on the wall line gives the nearer wall end.
+
+    Output per door, in plan units (same as `doors`): `hinge` [x, y]; `u` unit vector from the
+    hinge to the other jamb; `n` unit vector of the swing direction; `w` door width; `door_index`
+    index into `doors`. A door with no room on either side gets no symbol.
+    """
+    if not mm_per_unit or mm_per_unit <= 0 or not doors:
+        return []
+    polys = []
+    for r in rooms:
+        p = SPoly(r["polygon"])
+        polys.append((r, p if p.is_valid else p.buffer(0)))
+    eps = _SIDE_PROBE_MM / mm_per_unit
+    out = []
+    for i, d in enumerate(doors):
+        a, b = d["wall"][0], d["wall"][1]
+        cx, cy = d["centre"]
+        L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+        ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+        nx, ny = -uy, ux
+        w = d["width_mm"] / mm_per_unit
+        found = []
+        for sgn in (1, -1):
+            pt = Point(cx + sgn * nx * eps, cy + sgn * ny * eps)
+            hit = [(r, p) for r, p in polys if p.contains(pt)]
+            if hit:
+                found.append((sgn, hit[0]))
+        if not found:
+            continue
+        if len(found) == 2:
+            sgn, (_room, poly) = max(found, key=lambda f: (_privacy(f[1][0]), str(f[1][0]["id"])))
+        else:
+            sgn, (_room, poly) = found[0]
+        tc = (cx - a[0]) * ux + (cy - a[1]) * uy
+        cands = []
+        for vx, vy in list(poly.exterior.coords)[:-1]:
+            off = abs((vx - a[0]) * nx + (vy - a[1]) * ny)
+            t = (vx - a[0]) * ux + (vy - a[1]) * uy
+            if off < 1e-3 and abs(t - tc) >= w / 2 - 1e-6:
+                cands.append(t)
+        if not cands:
+            cands = [0.0, L]
+        t = min(cands, key=lambda t: abs(t - tc))
+        side = 1.0 if t > tc else -1.0
+        out.append({"hinge": [float(cx + side * ux * w / 2), float(cy + side * uy * w / 2)],
+                    "u": [float(-side * ux), float(-side * uy)],
+                    "n": [float(sgn * nx), float(sgn * ny)],
+                    "w": float(w), "door_index": i})
+    return out

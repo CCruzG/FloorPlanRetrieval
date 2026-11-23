@@ -58,7 +58,7 @@ from packages.floorplan_core.rectangular_arrange import (
 # rectangular_arrange._label passes the raw spelling through, which missed every
 # MINIMUM_SIZES / FLEX key, so the solver ran with zero minimums.
 from packages.floorplan_core.topo_signature import _label
-from packages.floorplan_core.doors import derive_doors
+from packages.floorplan_core.doors import derive_doors, door_symbols
 from packages.floorplan_core.windows import derive_windows
 from packages.floorplan_core.topo_signature import WINDOW_MIN_WIDTH_M
 from packages.floorplan_core.spec import (
@@ -1517,6 +1517,7 @@ def _realise(spec, options, claim_choice):
         "entrance": spec.get("entrance"),
         "node_pos": node_pos_out,
         "doors": doors,
+        "door_syms": door_symbols(out_rooms, doors, mm),
         "windows": windows,
         # What the drawing needs to read the plan alone (plan units; 1 unit = mm_per_unit mm).
         "frame": {"boundary": [list(p) for p in boundary], "edge_types": list(spec.get("edge_types") or []),

@@ -134,6 +134,7 @@ def plan_record(generated: Dict[str, Any], source_plan: Dict[str, Any]) -> Dict[
         "edges": generated.get("edges", []),
         "node_pos": generated.get("node_pos", {}),
         "doors": generated.get("doors", []),
+        "door_syms": generated.get("door_syms", []),
         "windows": generated.get("windows", []),
         "frame": generated.get("frame"),
         "room_edges": generated.get("room_edges", {}),

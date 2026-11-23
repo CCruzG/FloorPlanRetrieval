@@ -254,6 +254,24 @@ function drawDoorSymbols(c,geo,map,rooms){
   const kindAt=(pt)=>{const m=map(pt);const r=rooms.find((q)=>pointInPoly(m,q.px));return r?(PRIVACY[r.kind]??1):-1;};
   c.save();
   c.setLineDash([]);c.strokeStyle=PAL.ink;
+  const server=Array.isArray(geo.doorSyms);
+  window.__doorSource=server?'server':'fallback';
+  if(server){
+    // The generator's symbols (floorplan_core.doors.door_symbols), already in mm.
+    for(const s of geo.doorSyms){
+      const hinge=s.hinge,u=s.u,n=s.n,w=s.w;
+      const tip=[hinge[0]+n[0]*w,hinge[1]+n[1]*w],jamb=[hinge[0]+u[0]*w,hinge[1]+u[1]*w];
+      const [hx,hy]=map(hinge),[tx,ty]=map(tip),[jx,jy]=map(jamb);
+      const r=Math.hypot(jx-hx,jy-hy);
+      c.lineWidth=1.25;
+      c.beginPath();c.moveTo(hx,hy);c.lineTo(tx,ty);c.stroke();
+      const cross=u[0]*n[1]-u[1]*n[0];
+      c.lineWidth=0.5;
+      c.beginPath();c.arc(hx,hy,r,Math.atan2(jy-hy,jx-hx),Math.atan2(ty-hy,tx-hx),cross<0);c.stroke();
+    }
+    c.restore();
+    return;
+  }
   for(const d of geo.doors||[]){
     if(!d.width||!d.edge)continue;
     const a=d.edge.start,b=d.edge.end;

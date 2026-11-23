@@ -29,7 +29,10 @@ CRITIQUE = REPO.parents[2] / "experiments" / "critique"
 def door_syms(plan):
     """Door swing symbols by the action app's rule (experiments/critique/pairs.py, read-only import):
     swing into the more private room, entrance into the unit, hinge on the jamb nearer a corner.
-    Returns [{hinge, u, n, w}] in plan units, or [] when the module is not available."""
+    Returns [{hinge, u, n, w}] in plan units, or [] when the module is not available.
+    Prefers plan["door_syms"] from the API (floorplan_core.doors.door_symbols); the pairs.py import is the fallback."""
+    if plan.get("door_syms") is not None:
+        return plan["door_syms"]
     try:
         for p in (str(REPO), str(CRITIQUE)):
             if p not in sys.path:
