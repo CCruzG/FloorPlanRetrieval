@@ -347,7 +347,8 @@ function bindCardViewToggle(cardEntries,drawFns){
 // One retrieved-plan row: thumbnail, "#1  plan id" (+ USED), "dist · checks", room counts; dev adds the metrics line.
 function buildResultRow(r,i,{selected,selectResult,drawFns,cardEntries,showClipped}){
   const row=document.createElement('div');
-  row.className='retr'+(i===selected?' sel':'');
+  // .result-card/.selected kept alongside .retr/.sel: the e2e gate scripts (tools/e2e/*.cjs) select rows by them.
+  row.className='retr result-card'+(i===selected?' sel selected':'');
   row.onclick=()=>selectResult(i);
 
   const tc=document.createElement('canvas');

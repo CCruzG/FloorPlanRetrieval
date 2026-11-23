@@ -4304,7 +4304,7 @@ function selectResult(i){
     fitMode,
     fittedCache,
     fetchFitted,
-    highlightCards:(activeIndex)=>document.querySelectorAll('#results-list .retr').forEach((c,j)=>c.classList.toggle('sel',j===activeIndex)),
+    highlightCards:(activeIndex)=>document.querySelectorAll('#results-list .retr').forEach((c,j)=>{c.classList.toggle('sel',j===activeIndex);c.classList.toggle('selected',j===activeIndex);}),
     updateCursor,
     render,
     sync3DSceneIfNeeded,

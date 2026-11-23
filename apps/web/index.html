@@ -183,9 +183,9 @@ input[type=range] { width:100%; accent-color:var(--ds-ink); cursor:pointer; bord
 body:not(.dev) #right-panel { display:none; }
 body:not(.dev)[data-tab="fp"] #right-panel { display:flex; }
 body:not([data-tab="fp"]) #plate-alt-list, body:not([data-tab="fp"]) #right-header { display:none; }
-.result-card { background:var(--surface); border:1px solid var(--border); overflow:hidden; cursor:pointer; flex-shrink:0; }
-.result-card:hover { border-color:var(--ds-ink); }
-.result-card.selected { border:1px solid var(--ds-ink); box-shadow:none; outline:2px solid var(--ds-cyan); outline-offset:-2px; }
+.result-card:not(.retr) { background:var(--surface); border:1px solid var(--border); overflow:hidden; cursor:pointer; flex-shrink:0; }
+.result-card:not(.retr):hover { border-color:var(--ds-ink); }
+.result-card.selected:not(.retr) { border:1px solid var(--ds-ink); box-shadow:none; outline:2px solid var(--ds-cyan); outline-offset:-2px; }
 .card-thumb { width:100%; aspect-ratio:1; display:block; }
 .card-meta { padding:6px 8px; }
 .card-title { font-family:var(--mono); font-size:11px; font-weight:var(--ds-weight-regular); color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
