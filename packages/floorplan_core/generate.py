@@ -1473,7 +1473,7 @@ def _realise(spec, options, claim_choice):
     # the source plan's edges unchanged, so a moved room keeps stale adjacencies the
     # new layout does not have (and the sensors below, which read plan["edges"],
     # would score against them).
-    recon_edges, recon_report = reconcile_edges(realised_adj, spec.get("adjacencies"))
+    recon_edges, recon_report = reconcile_edges(realised_adj, spec.get("adjacencies"), out_rooms)
     coverage = covered / (bpoly.area or 1.0)
     all_nodes_inside = all(rr["node_inside"] for rr in room_report)
     # Stage-0 feasibility = a COHERENT partition: every room placed, every node

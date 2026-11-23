@@ -231,7 +231,7 @@ def realise(spec, options=None):
             if ga.boundary.intersection(gb.boundary).length > ADJ_EPS:
                 realised.add(frozenset((id_of[keys[a]], id_of[keys[b]])))
     recon_edges, recon_report = reconcile_edges(
-        realised, [_strip(e) for e in spec.get("adjacencies") or []])
+        realised, [_strip(e) for e in spec.get("adjacencies") or []], out_rooms)
 
     # f: doors and windows, as generate does
     doors, doors_unplaced = derive_doors(out_rooms, recon_edges, boundary, spec.get("entrance"),

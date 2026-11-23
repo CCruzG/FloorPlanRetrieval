@@ -570,7 +570,7 @@ def _dropped_adjacency(source_edges, rooms, realised_adj) -> list:
     return dropped
 
 
-def reconcile_edges(realised_adj, source_edges):
+def reconcile_edges(realised_adj, source_edges, rooms=None):
     """Rebuild the room↔room edge list to match a realised layout after a move.
 
     `realised_adj`: {frozenset({id_a, id_b}), ...} — the pairs the realised geometry
@@ -588,6 +588,11 @@ def reconcile_edges(realised_adj, source_edges):
         adjacency with no surviving connection becomes a plain wall edge. This is
         what stops a moved room from dragging a stale wall adjacency to a place the
         two rooms no longer touch.
+
+    CIRCULATION RULE: two circulation spaces (id "…/circN[a-z]", or room type
+    hallway/entrance, from `rooms` [{id, type}]) that touch and have no connection
+    become one open space: connection 2, separation "open". A pair the Spec sets
+    explicitly as a wall is left alone. Other pairs are unchanged.
 
     Returns (edges, report). report = {dropped_connections, preserved_connections,
     wall_edges}; edges is the reconciled [{u, v, connection, ...}, ...].
@@ -636,6 +641,17 @@ def reconcile_edges(realised_adj, source_edges):
             del conn_by_pair[pair]
             conn_by_pair[frozenset((moved["u"], moved["v"]))] = moved
 
+    circ_id = _re.compile(r"/circ\d+[a-z]?$")
+    type_by_id = {str(r.get("id")): r.get("type") for r in rooms or []}
+
+    def _is_circ(x):
+        return bool(circ_id.search(str(x))) or type_by_id.get(str(x)) in ("hallway", "entrance")
+
+    explicit_wall = set()
+    for e in source_edges or []:
+        if (e.get("separation") or e.get("wall_type")) == "wall" and e.get("u") is not None:
+            explicit_wall.add(frozenset((e.get("u"), e.get("v"))))
+
     edges, preserved = [], 0
     for pair in realised_adj:
         if len(pair) != 2:
@@ -645,6 +661,8 @@ def reconcile_edges(realised_adj, source_edges):
         if src is not None:
             edges.append(dict(src))                           # connection survived — carry verbatim
             preserved += 1
+        elif _is_circ(u) and _is_circ(v) and pair not in explicit_wall:
+            edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
         else:
             edges.append({"u": u, "v": v, "connection": 0})   # realised adjacency → re-derived wall
 
