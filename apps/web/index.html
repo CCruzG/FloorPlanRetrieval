@@ -57,6 +57,7 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color:var(--
 
 /* tool strip */
 #tool-strip { display:none; flex-direction:column; padding:8px 16px 4px; background:var(--ds-ground); border-bottom:1px solid var(--border); }
+.tool:disabled, .tool:disabled:hover { opacity:.35; cursor:default; background:var(--ds-ground); color:var(--ds-ink); }
 body[data-tab="fp"] #tool-strip, body[data-tab="2d"] #tool-strip { display:flex; }
 .tb-row { display:flex; gap:6px; align-items:stretch; flex-wrap:wrap; }
 body[data-tab="fp"] .tb-unit-only, body[data-tab="2d"] .tb-fp-only { display:none; }

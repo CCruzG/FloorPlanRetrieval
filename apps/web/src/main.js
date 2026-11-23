@@ -2938,6 +2938,7 @@ render=()=>{
   updateCanvasHud();
   updateTopoFlagsPanel();
   updateSwapPanel();
+  syncToolStrip();
   updateGeneratePanel();
   updateMovesPanel();
   fpLib?.sync();
@@ -3306,6 +3307,14 @@ function syncToolStrip(){
   }
   const h=document.getElementById('tb-hint');
   if(h)h.textContent=TB_HINTS[mode]||TB_HINTS.idle;
+  // Boundary guard: entering draw mode wipes the current boundary, so the strip's Boundary
+  // tool is disabled while a closed boundary exists. "clear boundary" (left panel) comes first.
+  const tb=document.getElementById('tb-boundary');
+  if(tb){
+    const guard=!!closed&&Array.isArray(boundary)&&boundary.length>=3&&mode!=='draw';
+    tb.disabled=guard;
+    tb.title=guard?'A boundary exists. Use "clear boundary" in the left panel first.':'Draw a boundary (B)';
+  }
 }
 // Same clean-up as Escape for the mode being left.
 function leaveTool(){
