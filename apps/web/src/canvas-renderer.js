@@ -187,6 +187,45 @@ function drawLabel(c,text,x,y,{weight=600,size=10.5,fill=null,halo=true,align='c
   c.fillText(text,0,0);
   c.restore();
 }
+// ---- Room graph overlay (ink only) --------------------------------------------
+// Links by connection: open (2) 2.5 px solid; door (1) 1.25 px solid; adjacent with a wall between (0) 0.75 px dotted.
+// Every link has a ground halo under it. Widths are screen px (divided by the viewport zoom).
+const LINK_STYLE={2:{w:2.5,dash:null},1:{w:1.25,dash:null},0:{w:0.75,dash:[1,3]}};
+function graphLine(c,a,b,w,dash){
+  const z=curZoom;
+  c.save();c.lineJoin='round';
+  c.beginPath();c.moveTo(a[0],a[1]);c.lineTo(b[0],b[1]);
+  c.setLineDash([]);c.lineCap='round';c.lineWidth=(w+3)/z;c.strokeStyle=PAL.groundA(0.85);c.stroke();
+  c.beginPath();c.moveTo(a[0],a[1]);c.lineTo(b[0],b[1]);
+  c.lineCap=dash?'round':'butt';c.setLineDash(dash?dash.map((d)=>d/z):[]);c.lineWidth=w/z;c.strokeStyle=PAL.ink;c.stroke();
+  c.restore();
+}
+function linkKind(conn){return conn===2?2:conn===1?1:0;}
+// Room-edge contact: 0.5 px dashed line from the node, ending in a 5 px filled ink square.
+function drawContact(c,a,b){
+  const z=curZoom;
+  graphLine(c,a,b,0.5,[3,2]);
+  c.save();c.fillStyle=PAL.ink;c.fillRect(b[0]-2.5/z,b[1]-2.5/z,5/z,5/z);c.restore();
+}
+// Entrance link: door-link style from the door middle to the node, with an ink dot at the door.
+function drawEntryLink(c,door,node){
+  const z=curZoom;
+  graphLine(c,door,node,LINK_STYLE[1].w,null);
+  c.save();c.beginPath();c.arc(door[0],door[1],3/z,0,Math.PI*2);
+  c.fillStyle=PAL.ink;c.fill();c.lineWidth=1/z;c.strokeStyle=PAL.ground;c.stroke();c.restore();
+}
+// Node: room = filled ink disc with a ground ring; circulation = hollow, ground fill, ink ring.
+// A flagged node gets a magenta ring and a selected node a cyan ring (state colours).
+function drawGraphNode(c,p,hollow,{flagged=false,selected=false}={}){
+  const z=curZoom;
+  c.save();c.setLineDash([]);
+  c.beginPath();c.arc(p[0],p[1],5/z,0,Math.PI*2);
+  if(hollow){c.fillStyle=PAL.ground;c.fill();c.lineWidth=1.25/z;c.strokeStyle=PAL.ink;c.stroke();}
+  else{c.fillStyle=PAL.ink;c.fill();c.lineWidth=1.5/z;c.strokeStyle=PAL.ground;c.stroke();}
+  if(flagged){c.beginPath();c.arc(p[0],p[1],8.5/z,0,Math.PI*2);c.lineWidth=2/z;c.strokeStyle=PAL.magenta;c.stroke();}
+  if(selected){c.beginPath();c.arc(p[0],p[1],(flagged?11.5:8.5)/z,0,Math.PI*2);c.lineWidth=2/z;c.strokeStyle=PAL.cyan;c.stroke();}
+  c.restore();
+}
 // A dimension label beside a boundary edge, on the outer side, clear of the wall poché (half thickness,
 // wallHalfPx) plus 4 screen px. a, b: edge ends in ctx px; outward: unit normal in ctx px.
 function drawDimOutside(c,text,a,b,outward,wallHalfPx){
@@ -403,7 +442,7 @@ export function createCanvasRenderer({
       // preview and the fit tab stay native size. n2c, drawFP's fit-box and the
       // graph's own t() are the same mapping (pad 0.07), so a canvas-space scale
       // about n2c(qc) contains all three consistently.
-      const useTargetGraph=!isFitTab&&!genActive&&params.showGraph
+      const useTargetGraph=!isFitTab&&!genActive&&(params.showGraph||params.showContacts)
         &&results[selected].retrieval?.room_edges&&boundary.length>=3;
       let containScale=null;
       if(useTargetGraph){
@@ -439,15 +478,18 @@ export function createCanvasRenderer({
         if(containScale)ctx.restore();
         if(isFitTab)ctx.globalAlpha=1.0;
       }
-      if(!arapActive&&!genActive&&(params.showGraph||(isFitTab&&fitState?.showGraph&&!fitState?.mappedGraph))){
+      if(!arapActive&&!genActive&&(params.showGraph||(params.showContacts&&!isFitTab)||(isFitTab&&fitState?.showGraph&&!fitState?.mappedGraph))){
         // Prefer the rich topology graph (nodes + adjacency + room->boundary
         // connectors) — same renderer the retrieval cards use. room_edges is
         // keyed to the ORIGINAL retrieved plan's boundary, so draw rawPlan (not
         // the fitted fp). Fall back to the plain adjacency graph when a result
         // has no room_edges (e.g. the fit tab).
         const selRet=results[selected].retrieval;
-        if(drawTopologyGraph&&selRet&&selRet.room_edges)
-          lastGraphNodes=drawTopologyGraph(ctx,rawPlan,selRet,cW,cH,selRot,selOff,selMirror,graphSelection,boundary.map(({x,y})=>[x,y]),n2c,containScale)||null;
+        if(drawTopologyGraph&&selRet&&selRet.room_edges){
+          const entSnapG=entrance&&closed?snapToEdge(entrance.x,entrance.y):null;
+          lastGraphNodes=drawTopologyGraph(ctx,rawPlan,selRet,cW,cH,selRot,selOff,selMirror,graphSelection,boundary.map(({x,y})=>[x,y]),n2c,containScale,
+            {showLinks:!!params.showGraph,showContacts:!!params.showContacts,entranceEdge:entSnapG?entSnapG.edge:null})||null;
+        }
         else
           drawGraph(ctx,fp,cW,cH,selRot,selOff,selMirror);
       }
@@ -623,15 +665,6 @@ export function createCanvasRenderer({
         drawWallGeometry(ctx,generatedWalls,mapMm,PAL.ink,null,PAL.ink,0.75);
         drawDoorSymbols(ctx,generatedWalls,mapMm,genRoomsPx.map(({kind,px})=>({px,kind})));
       }
-      // Labels: abbreviation and area (m2, muted), at the point farthest from the walls.
-      genRoomsPx.forEach(({room,kind,px})=>{
-        const lp=labelPoint(px);
-        if(lp.r*vpZoom<14)return;
-        const abbr=KIND_ABBR[kind]||String(room.type??room.id).slice(0,4).toUpperCase();
-        const area=polygonArea(room.polygon)*METRES_PER_UNIT*METRES_PER_UNIT;
-        drawLabel(ctx,abbr,lp.p[0],lp.p[1]-4/vpZoom);
-        drawLabel(ctx,`${area.toFixed(1)} m²`,lp.p[0],lp.p[1]+10/vpZoom,{weight:400,fill:PAL.inkA(0.6)});
-      });
       // Core blocks over the rooms (report.grid_lines.cores): the rectangle of each
       // room's cells that step 3 holds to min_edge. Green dashed = at least
       // min_edge on both sides and still whole after clip + arms; red = short or
@@ -674,55 +707,64 @@ export function createCanvasRenderer({
         });
         ctx.restore();
       }
-      // redraw the topology graph over the generated geometry: adjacency edges
-      // between the (re-placed) nodes, so the graph matches the new layout.
-      // Three-valued now (moves.py SetConnection): door (connection 1) solid dark,
-      // open (connection 2) solid green — the two "passable" types — wall
-      // (connection 0 / absent) faint dashed. generatedEdges is the live plan's
-      // own edges (reflects a Stage-2 SetConnection edit); falls back to the
-      // retrieved source's edges when nothing has been generated with edits yet.
+      // Room graph overlay (ink only): contacts, then links by connection, the entrance link, then nodes.
+      // Graph layer = links and the entrance link; Contacts layer = room-edge contacts; nodes show when either is on.
+      const layerLinks=!!params.showGraph,layerContacts=!!params.showContacts,layerAny=layerLinks||layerContacts;
       const genEdges=generatedEdges||(results[selected]?.fp?.edges)||[];
-      (showGen?genEdges:[]).forEach((e)=>{
-        const a=generatedNodes?.[String(e.u)],b=generatedNodes?.[String(e.v)];
-        if(!Array.isArray(a)||!Array.isArray(b))return;
-        const[ax,ay]=toPx(a),[bx,by]=toPx(b);
-        const isOpen=(e.connection===2);
-        const isDoor=(e.connection===1);
-        ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);
-        if(isOpen){
-          ctx.strokeStyle='rgba(34,197,94,0.75)';ctx.lineWidth=2;ctx.setLineDash([6,3]);
-        }else if(isDoor){
-          ctx.strokeStyle='rgba(15,23,42,0.6)';ctx.lineWidth=2;ctx.setLineDash([]);
-        }else{
-          ctx.strokeStyle='rgba(15,23,42,0.22)';ctx.lineWidth=1;ctx.setLineDash([3,3]);
+      const nodePx={};
+      Object.entries(generatedNodes||{}).forEach(([id,p])=>{if(Array.isArray(p)&&p.length>=2)nodePx[String(id)]=toPx(p);});
+      // Entrance: the door middle on the drawn boundary, and the room it opens into (nearest room with a node).
+      let entryDoor=null,entryRoomId=null,entryEdge=-1;
+      if(entrance&&closed){
+        const snap=snapToEdge(entrance.x,entrance.y);
+        if(snap){
+          entryDoor=toPx([snap.px,snap.py]);entryEdge=snap.edge;
+          let bd=Infinity;
+          genRoomsPx.forEach(({room,px})=>{
+            if(!nodePx[String(room.id)])return;
+            let d=Infinity;
+            for(let k=0;k<px.length;k++)d=Math.min(d,segDist(entryDoor,px[k],px[(k+1)%px.length]));
+            if(d<bd){bd=d;entryRoomId=String(room.id);}
+          });
         }
-        ctx.stroke();
-      });
-      ctx.setLineDash([]);
-      // room↔boundary connectors (room_edges) over the generated geometry — the same
-      // data the sensors read, so the realised frontage of each room is visible here
-      // too (the graph view only draws them when the overlay is off).
-      const _etc={external:'#22c55e',shared_wall:'#64748b',facing_corridor:'#eab308'};
-      const genRE=generatedRoomEdges||{};
-      Object.entries(showGen?genRE:{}).forEach(([rid,conns])=>{
-        const node=generatedNodes?.[String(rid)];
-        if(!Array.isArray(node)||node.length<2)return;
-        const[gnx,gny]=toPx(node);
-        (Array.isArray(conns)?conns:[]).forEach((cn)=>{
-          if(!Array.isArray(cn?.target_point)||cn.target_point.length<2)return;
-          const[tx,ty]=toPx(cn.target_point);
-          ctx.beginPath();ctx.moveTo(gnx,gny);ctx.lineTo(tx,ty);
-          ctx.strokeStyle=_etc[cn.edge_type]||'rgba(15,23,42,0.5)';
-          ctx.lineWidth=1.5;ctx.setLineDash([2,2]);ctx.stroke();
+      }
+      if(layerContacts){
+        Object.entries(generatedRoomEdges||{}).forEach(([rid,conns])=>{
+          const node=nodePx[String(rid)];
+          if(!node)return;
+          (Array.isArray(conns)?conns:[]).forEach((cn)=>{
+            if(!Array.isArray(cn?.target_point)||cn.target_point.length<2)return;
+            const ei=cn.edge_index??cn.target_edge_index;
+            if(String(rid)===entryRoomId&&ei===entryEdge)return;   // the entrance link replaces it
+            drawContact(ctx,node,toPx(cn.target_point));
+          });
         });
+      }
+      if(layerLinks){
+        [0,1,2].forEach((kind)=>genEdges.forEach((e)=>{
+          if(linkKind(e.connection)!==kind)return;
+          const a=nodePx[String(e.u)],b=nodePx[String(e.v)];
+          if(!a||!b)return;
+          graphLine(ctx,a,b,LINK_STYLE[kind].w,LINK_STYLE[kind].dash);
+        }));
+        if(entryDoor&&entryRoomId)drawEntryLink(ctx,entryDoor,nodePx[entryRoomId]);
+      }
+      const selIds=new Set((graphSelection||[]).map(String));
+      if(layerAny)Object.entries(nodePx).forEach(([id,p])=>{
+        const base=id.split('/')[0];
+        drawGraphNode(ctx,p,id.includes('/circ'),{flagged:!!generatedFailing&&generatedFailing.has(base),selected:selIds.has(id)||selIds.has(base)});
       });
-      ctx.setLineDash([]);
-      Object.values(showGen?(generatedNodes||{}):{}).forEach((p)=>{
-        if(!Array.isArray(p)||p.length<2)return;
-        const[px,py]=toPx(p);
-        ctx.beginPath();ctx.arc(px,py,5,0,Math.PI*2);
-        ctx.fillStyle='#111827';ctx.fill();
-        ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.stroke();
+      // Labels: abbreviation and area (m2, muted). With a graph layer on, each label sits just below its node;
+      // otherwise at the point farthest from the walls. Drawn after the graph, with a ground halo.
+      genRoomsPx.forEach(({room,kind,px})=>{
+        const lp=labelPoint(px);
+        if(lp.r*vpZoom<14)return;
+        const node=layerAny?nodePx[String(room.id)]:null;
+        const [lx,ly]=node?[node[0],node[1]+21/vpZoom]:lp.p;
+        const abbr=KIND_ABBR[kind]||String(room.type??room.id).slice(0,4).toUpperCase();
+        const area=polygonArea(room.polygon)*METRES_PER_UNIT*METRES_PER_UNIT;
+        drawLabel(ctx,abbr,lx,ly-4/vpZoom);
+        drawLabel(ctx,`${area.toFixed(1)} m²`,lx,ly+10/vpZoom,{weight:400,fill:PAL.inkA(0.6)});
       });
       ctx.restore();
       drawLabel(ctx,'stage 0 · generated from nodes',8,cH-8,{weight:400,size:10,fill:PAL.inkA(0.6),halo:false,align:'left'});
@@ -1670,7 +1712,7 @@ export function createCanvasRenderer({
   // to the midpoint of the boundary edge it attaches to. Reuses drawFP/
   // drawGraph's coordinate transform and EDGE_TYPE_COLOURS. All lookups are
   // defensive — a malformed/missing field is skipped, never thrown.
-  function drawTopologyGraph(c,fp,retrieval,W,H,rot=0,offset=[0,0],mirror=false,selectedNodeIds=[],targetBoundary=null,targetToCanvas=null,containScale=null){
+  function drawTopologyGraph(c,fp,retrieval,W,H,rot=0,offset=[0,0],mirror=false,selectedNodeIds=[],targetBoundary=null,targetToCanvas=null,containScale=null,opts={}){
     const rooms=Array.isArray(fp?.rooms)?fp.rooms:[];
     const edges=Array.isArray(fp?.edges)?fp.edges:[];
     const bdry=Array.isArray(fp?.boundary)?fp.boundary:[];
@@ -1767,9 +1809,9 @@ export function createCanvasRenderer({
         roomCen[String(room.id)]=nodeCen[anchor.id];
       });
       // Split rooms: tint each block so the primary and the hallway arms read as
-      // shapes. Whole rooms get no tint.
+      // shapes. Whole rooms get no tint. (Main canvas draws the ink-only overlay instead.)
       const TINT={primary:['rgba(59,130,246,0.10)','rgba(59,130,246,0.55)'],circ:['rgba(245,158,11,0.28)','rgba(180,83,9,0.75)']};
-      gNodes.forEach((n)=>{
+      if(!useTarget)gNodes.forEach((n)=>{
         if(n?.kind==='whole'||!Array.isArray(n?.polygon))return;
         const [fill,stroke]=TINT[n.kind]||['rgba(100,116,139,0.18)','rgba(71,85,105,0.6)'];
         c.beginPath();
@@ -1781,6 +1823,62 @@ export function createCanvasRenderer({
         c.fillStyle=fill;c.fill();
         c.strokeStyle=stroke;c.lineWidth=1;c.stroke();
       });
+    }
+
+    // Main canvas (useTarget): the ink-only overlay, same node and link styling as the generated plan.
+    // Cards (no target boundary) keep the plan-relative drawing below.
+    if(useTarget){
+      const showLinks=opts.showLinks!==false,showContacts=!!opts.showContacts;
+      const sel=new Set((selectedNodeIds||[]).map(String));
+      const nodeRoom=(n)=>String(n?.room_id);
+      let entryRoomId=null;
+      if(gNodes&&retrieval.node_graph.entry_node!=null){
+        const en=gNodes.find((n)=>n.id===retrieval.node_graph.entry_node);
+        if(en)entryRoomId=nodeRoom(en);
+      }
+      const entryPos=gNodes?nodeCen[retrieval.node_graph.entry_node]:null;
+      if(showContacts)Object.entries(roomEdges).forEach(([roomId,conns])=>{
+        const pos=roomCen[String(roomId)];
+        if(!pos)return;
+        (Array.isArray(conns)?conns:[]).forEach((cn)=>{
+          let tp=null;
+          if(Array.isArray(cn?.target_point)&&cn.target_point.length===2)tp=targetToCanvas(cn.target_point[0],cn.target_point[1]);
+          else if(typeof cn?.target_edge_index==='number'){
+            const a=targetBoundary[cn.target_edge_index],b=targetBoundary[(cn.target_edge_index+1)%targetBoundary.length];
+            if(a&&b)tp=targetToCanvas((a[0]+b[0])/2,(a[1]+b[1])/2);
+          }
+          if(!tp)return;
+          const ei=cn.edge_index??cn.target_edge_index;
+          if(String(roomId)===entryRoomId&&opts.entranceEdge!=null&&ei===opts.entranceEdge)return;   // the entrance link replaces it
+          drawContact(c,pos,tp);
+        });
+      });
+      const kindOf=(k)=>(k==='block'||k==='open')?2:k==='door'?1:0;
+      if(showLinks){
+        if(gNodes){
+          [0,1,2].forEach((kind)=>gEdges.forEach((e)=>{
+            if(kindOf(e?.kind)!==kind)return;
+            const a=nodeCen[e?.a],b=nodeCen[e?.b];
+            if(a&&b)graphLine(c,a,b,LINK_STYLE[kind].w,LINK_STYLE[kind].dash);
+          }));
+        }else{
+          [0,1,2].forEach((kind)=>edges.forEach((e)=>{
+            if(linkKind(e?.connection)!==kind)return;
+            const a=roomCen[String(e?.u)],b=roomCen[String(e?.v)];
+            if(a&&b)graphLine(c,a,b,LINK_STYLE[kind].w,LINK_STYLE[kind].dash);
+          }));
+        }
+        if(entryPos&&Array.isArray(fp.entrance)&&fp.entrance.length===4){
+          const [e1x,e1y]=toDisp([fp.entrance[0],fp.entrance[1]]),[e2x,e2y]=toDisp([fp.entrance[2],fp.entrance[3]]);
+          drawEntryLink(c,[(e1x+e2x)/2,(e1y+e2y)/2],entryPos);
+        }
+      }
+      const nodeList=gNodes?gNodes.filter((n)=>nodeCen[n.id]).map((n)=>({id:String(n.id),room:nodeRoom(n),pos:nodeCen[n.id],circ:n.kind==='circ'||String(n.id).includes('/circ')}))
+        :rooms.filter((r)=>roomCen[String(r?.id)]).map((r)=>({id:String(r.id),room:String(r.id),pos:roomCen[String(r.id)],circ:String(r.id).includes('/circ')}));
+      nodeList.forEach((n)=>{
+        drawGraphNode(c,n.pos,n.circ,{flagged:flaggedRooms.has(n.room),selected:sel.has(n.room)||sel.has(n.id)});
+      });
+      return { nodes: roomCen, nr: 5/curZoom };
     }
 
     // Room <-> boundary connectors — drawn from the backend room_edges, which the

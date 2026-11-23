@@ -3952,7 +3952,7 @@ canvas.addEventListener('click',e=>{
   // against the positions the renderer actually drew (getGraphNodes), in the
   // same logical-canvas-px space cssToLogical just produced (pre-viewport
   // transform — matches roomCen/n2c, not CSS px or normalised coords).
-  if(params.showGraph&&mode==='select'&&selected!==null&&closed){
+  if((params.showGraph||params.showContacts)&&mode==='select'&&selected!==null&&closed){
     const g=getGraphNodes();
     if(g){
       let hitId=null,hitDist=Infinity;
@@ -4671,7 +4671,25 @@ function wirePhase1UI(){
   bindRange('rng-entrance-weight','v-entw',(value)=>{params.ent_w=value;},(value)=>(+value).toFixed(1));
   bindRange('rng-room-weight','v-rmw',(value)=>{params.room_w=value;},(value)=>(+value).toFixed(1));
 
-  on('chk-graph','change',(e)=>{params.showGraph=e.target.checked;render();});
+  // Graph and Contacts layers: one state each; the palette boxes and the dev "show graph" box stay in sync.
+  params.showContacts=!!params.showContacts;
+  const syncLayerBoxes=()=>{
+    const set=(id,v)=>{const el=document.getElementById(id);if(el)el.checked=v;};
+    set('chk-graph',!!params.showGraph);set('chk-show-graph',!!params.showGraph);set('chk-show-contacts',!!params.showContacts);
+  };
+  syncLayerBoxes();
+  on('chk-graph','change',(e)=>{params.showGraph=e.target.checked;syncLayerBoxes();render();});
+  on('chk-show-graph','change',(e)=>{params.showGraph=e.target.checked;syncLayerBoxes();render();});
+  on('chk-show-contacts','change',(e)=>{params.showContacts=e.target.checked;syncLayerBoxes();render();});
+  document.addEventListener('keydown',(e)=>{
+    if(e.ctrlKey||e.metaKey||e.altKey||activeTab!=='2d')return;
+    if(e.target&&e.target.matches&&e.target.matches('input[type=text],input[type=number],input[type=search],input:not([type]),textarea,select,[contenteditable]'))return;
+    const k=e.key.toLowerCase();
+    if(k==='g')params.showGraph=!params.showGraph;
+    else if(k==='c')params.showContacts=!params.showContacts;
+    else return;
+    syncLayerBoxes();render();
+  });
   on('chk-plan-geom','change',(e)=>{params.showPlanGeom=e.target.checked;render();});
   on('chk-draw-walls','change',(e)=>{params.drawWalls=e.target.checked;render();});
   on('run-btn','click',()=>runRetrieval());
