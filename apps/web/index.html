@@ -26,7 +26,10 @@ button, input, select, textarea { border-radius: 0 !important; }
   --mono:     var(--ds-font-mono);
   --sans:     var(--ds-font-sans);
   --select:   var(--ds-cyan);
+  --hi-fill:  color-mix(in srgb, var(--ds-yellow) 55%, var(--ds-ground));   /* hovered sensor: its failing rooms */
 }
+:root[data-theme="dark"] { --hi-fill: color-mix(in srgb, var(--ds-yellow) 30%, var(--ds-ground)); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --hi-fill: color-mix(in srgb, var(--ds-yellow) 30%, var(--ds-ground)); } }
 body { background:var(--bg); color:var(--text); font-family:var(--sans); font-size:13px; line-height:1.4; height:100vh; display:flex; flex-direction:column; overflow:hidden; user-select:none; }
 button, input, select, textarea { font-family:var(--sans); }
 input[type=text], input[type=number], input:not([type]), select, textarea {
@@ -134,6 +137,7 @@ body[data-tab="fp"] .tb-unit-only, body[data-tab="2d"] .tb-fp-only { display:non
 #sidebar-resizer { width:5px; flex-shrink:0; cursor:col-resize; background:transparent; }
 #sidebar-resizer:hover, #sidebar-resizer.dragging { background:var(--border); }
 .ss { padding:10px 12px; border-bottom:1px solid var(--border); }
+.sl.sl-empty { display:none; }
 .sl { font-family:var(--mono); font-size:10.5px; letter-spacing:var(--ds-tracking-caps); text-transform:uppercase; color:var(--muted); margin-bottom:8px; }
 
 .dz { border:1px dashed var(--ds-ink); padding:6px 8px; cursor:pointer; color:var(--muted); font-size:12px; display:flex; align-items:center; gap:6px; margin-bottom:5px; }
@@ -163,15 +167,15 @@ input[type=range] { width:100%; accent-color:var(--ds-ink); cursor:pointer; bord
 .hint { font-size:12px; color:var(--muted); line-height:1.7; }
 .hint kbd { background:none; border:1px solid var(--border); padding:0 3px; font-family:var(--mono); font-size:11px; color:var(--text); }
 
-#canvas-wrap { flex:1; display:flex; align-items:center; justify-content:center; background:var(--bg); position:relative; overflow:hidden; }
+#canvas-wrap { padding-bottom:56px; flex:1; display:flex; align-items:center; justify-content:center; background:var(--bg); position:relative; overflow:hidden; }
 #main-canvas { display:block; cursor:crosshair; }
 #btn-generate-3d { position:absolute; top:10px; right:10px; z-index:12; border:1px solid var(--ds-ink); background:var(--ds-ground); color:var(--ds-ink); padding:4px 8px; font-family:var(--mono); font-size:11px; cursor:pointer; }
 #btn-generate-3d:hover { background:var(--bg2); }
-#canvas-hint { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); font-size:10px; color:var(--muted); pointer-events:none; white-space:nowrap; }
+#canvas-hint { position:absolute; bottom:6px; left:50%; transform:translateX(-50%); font-size:10px; color:var(--muted); pointer-events:none; white-space:nowrap; }
 #coord-disp { position:absolute; top:10px; right:10px; font-size:10px; color:var(--muted); pointer-events:none; font-family:var(--mono); }
 #canvas-hud { position:absolute; top:10px; left:10px; font-size:10px; font-family:var(--mono); line-height:1.5; pointer-events:none; background:var(--ds-ground); border:1px solid var(--border); padding:5px 8px; max-width:260px; display:none; }
 #shift-ind { position:absolute; bottom:12px; right:12px; font-family:var(--mono); font-size:10px; color:var(--ds-ink); pointer-events:none; display:none; }
-#canvas-palette { position:absolute; bottom:36px; left:50%; transform:translateX(-50%); display:flex; gap:12px; background:var(--ds-ground); border:1px solid var(--border); padding:5px 12px; pointer-events:all; z-index:10; }
+#canvas-palette { position:absolute; bottom:24px; left:50%; transform:translateX(-50%); display:flex; gap:12px; background:var(--ds-ground); border:1px solid var(--border); padding:5px 12px; pointer-events:all; z-index:10; }
 #canvas-palette label { display:flex; align-items:center; gap:4px; font-size:11px; color:var(--text); cursor:pointer; user-select:none; white-space:nowrap; }
 #canvas-palette input[type=checkbox] { cursor:pointer; accent-color:var(--ds-ink); margin:0; }
 
@@ -181,7 +185,36 @@ input[type=range] { width:100%; accent-color:var(--ds-ink); cursor:pointer; bord
 #plate-alt-empty { font-size:11px; color:var(--muted); text-align:center; padding:24px 8px; }
 /* the right panel shows plate alternatives (Floor plate tab) and, in dev mode, the legacy ARAP debug */
 body:not(.dev) #right-panel { display:none; }
-body:not(.dev)[data-tab="fp"] #right-panel { display:flex; }
+body:not(.dev)[data-tab="fp"] #right-panel, body:not(.dev)[data-tab="2d"] #right-panel { display:flex; }
+body[data-tab="2d"] #right-panel { width:300px; }
+body[data-tab="2d"] #alt-panel { flex:none !important; }
+/* Unit tab readouts: sensors, topology checks, room areas, key */
+#unit-panel { display:none; flex-direction:column; flex:1; min-height:0; overflow-y:auto; }
+body[data-tab="2d"] #unit-panel { display:flex; }
+#unit-panel .ss { padding:var(--ds-space-3); }
+#unit-panel .sl { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:var(--ds-space-1); }
+#hud-sensors { border-bottom:0 !important; padding-bottom:0 !important; }
+#topo-flags-section { padding-top:var(--ds-space-2) !important; }
+#topo-flags-section .sl { margin-top:0; }
+.readout-sub { font-size:12px; color:var(--muted); padding:2px 0 4px; }
+.sensor { display:grid; grid-template-columns:12px 1fr; gap:6px; padding:6px 0; border-top:1px solid var(--border); cursor:default; }
+.readout-sub + .sensor, #topo-flags-panel > .sensor:first-child { border-top:0; }
+.sensor .mark { width:9px; height:9px; margin-top:4px; border:1px solid var(--ds-ink); display:block; line-height:7px; text-align:center; font-size:10px; }
+.sensor .mark.skip { border-color:transparent; }
+.sensor.fail .mark { background:var(--ds-magenta); border-color:var(--ds-magenta); }
+.sensor .name { font-family:var(--mono); font-size:12px; }
+.sensor .name .kind, .sensor .name .margin { color:var(--muted); font-size:10.5px; }
+.sensor .detail { color:var(--muted); font-size:12px; }
+.sensor.fail:hover { background:var(--bg2); }
+table.areas { width:100%; border-collapse:collapse; font-size:12px; }
+table.areas th { text-align:left; font:600 10.5px var(--ds-font-mono); letter-spacing:var(--ds-tracking-caps); text-transform:uppercase; color:var(--muted); border-bottom:1px solid var(--ds-ink); padding:4px 0; }
+table.areas th.num, table.areas td.num { text-align:right; font-family:var(--ds-font-mono); font-variant-numeric:tabular-nums; }
+table.areas td { padding:4px 0; border-bottom:1px solid var(--border); }
+table.areas tfoot td { color:var(--muted); border-bottom:0; }
+table.areas td.mono { font-family:var(--ds-font-mono); }
+table.areas td.bad { box-shadow:inset 0 -2px 0 var(--ds-magenta); }
+.key { display:grid; grid-template-columns:26px 1fr; gap:4px 8px; align-items:center; font-size:12px; }
+.key svg { width:26px; height:14px; }
 body:not([data-tab="fp"]) #plate-alt-list, body:not([data-tab="fp"]) #right-header { display:none; }
 .result-card:not(.retr) { background:var(--surface); border:1px solid var(--border); overflow:hidden; cursor:pointer; flex-shrink:0; }
 .result-card:not(.retr):hover { border-color:var(--ds-ink); }
@@ -266,7 +299,7 @@ body.dev .retr .t4 { display:block; }
 #pd-empty-state { font-size:12px; color:var(--muted); text-align:center; padding:40px 20px; line-height:1.6; }
 
 /* ── Floating info HUD (over the 2D canvas) ──────────────────────────── */
-#hud { position:absolute; top:46px; right:10px; width:234px; max-height:calc(100% - 56px); display:flex; flex-direction:column; background:var(--ds-ground); border:1px solid var(--border); z-index:11; overflow:hidden; }
+#hud { display:none !important; position:absolute; top:46px; right:10px; width:234px; max-height:calc(100% - 56px); display:flex; flex-direction:column; background:var(--ds-ground); border:1px solid var(--border); z-index:11; overflow:hidden; }
 #hud-head { display:flex; align-items:center; justify-content:space-between; padding:7px 10px; border-bottom:1px solid var(--border); cursor:pointer; flex-shrink:0; user-select:none; }
 #hud-head .sl { margin:0; }
 #hud-head .hud-caret { color:var(--muted); font-family:var(--mono); font-size:10px; }
@@ -347,9 +380,9 @@ details.ss[open] > summary { margin-bottom:8px; }
           &#9707; edge types
         </button>
         <div class="dev-only" style="font-size:9px;color:var(--muted);margin-top:3px;line-height:1.6">
-          <span style="color:#22c55e">&#9632;</span> exterior &nbsp;
-          <span style="color:#64748b">&#9632;</span> inter-tenancy &nbsp;
-          <span style="color:#eab308">&#9632;</span> hallway
+          <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><line x1="1" y1="7" x2="25" y2="7" stroke="var(--ds-ink)" stroke-width="2"/></svg> exterior &nbsp;
+          <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><rect x="1" y="1" width="24" height="12" fill="url(#key-hatch-dense)" stroke="var(--ds-ink)" stroke-width="0.75"/></svg> inter-tenancy &nbsp;
+          <svg width="22" height="10" viewBox="0 0 26 14" style="vertical-align:middle" aria-hidden="true"><rect x="1" y="1" width="24" height="12" fill="url(#key-hatch)" stroke="var(--ds-ink)" stroke-width="0.75"/></svg> hallway
         </div>
       </div>
     </div>
@@ -637,33 +670,6 @@ details.ss[open] > summary { margin-bottom:8px; }
           </div>
           <div id="hud-body">
 
-            <div class="ss" id="topo-flags-section" style="display:none">
-              <div class="sl">topology checks</div>
-              <div id="topo-flags-panel" style="font-size:10px;line-height:1.6"></div>
-            </div>
-
-            <div class="ss" id="hud-sensors">
-              <div class="sl" id="stage1-sensors-label" style="display:none">
-                <span>stage 1 · sensors</span>
-                <button id="btn-copy-sensors" title="copy sensor output for debugging">copy</button>
-              </div>
-              <div id="stage1-sensors" style="font-size:11.5px;font-weight:500;margin-top:2px;line-height:1.55;letter-spacing:0.01em"></div>
-            </div>
-
-            <div class="ss" id="hud-rooms" style="display:none">
-              <div class="sl">room areas</div>
-              <div id="room-areas" style="font-size:11px;line-height:1.6"></div>
-            </div>
-
-            <div class="ss dev-only">
-              <div class="sl">stats</div>
-              <div class="stat"><span class="stat-k">index</span><span class="stat-v" id="s-idx">—</span></div>
-              <div class="stat"><span class="stat-k">plans loaded</span><span class="stat-v" id="s-pls">0</span></div>
-              <div class="stat"><span class="stat-k">boundary verts</span><span class="stat-v" id="s-bv">—</span></div>
-              <div class="stat"><span class="stat-k">entrance</span><span class="stat-v" id="s-ent">—</span></div>
-              <div class="stat"><span class="stat-k">scale</span><span class="stat-v">1 unit = 18 m</span></div>
-            </div>
-
           </div>
         </div>
       </div>
@@ -926,6 +932,45 @@ details.ss[open] > summary { margin-bottom:8px; }
   </div>
 
   <div id="right-panel">
+
+    <!-- Unit tab readouts (moved from the floating #hud card): sensors, topology checks, room areas, key -->
+    <div id="unit-panel">
+      <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+        <pattern id="key-hatch" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0,6L6,0M-3,3L3,-3M3,9L9,3" stroke="var(--ds-ink)" stroke-opacity="0.30" stroke-width="1" fill="none"/></pattern>
+        <pattern id="key-hatch-dense" width="3" height="3" patternUnits="userSpaceOnUse"><path d="M0,3L3,0M-1.5,1.5L1.5,-1.5M1.5,4.5L4.5,1.5" stroke="var(--ds-ink)" stroke-opacity="0.45" stroke-width="1" fill="none"/></pattern>
+      </defs></svg>
+      <div class="ss" id="hud-sensors">
+        <div class="sl" id="stage1-sensors-label" style="display:none">
+          <span>Sensors</span>
+          <button id="btn-copy-sensors" title="copy sensor output for debugging">copy</button>
+        </div>
+        <div id="stage1-sensors"></div>
+      </div>
+
+      <div class="ss" id="topo-flags-section" style="display:none">
+        <div class="sl">Topology checks</div>
+        <div id="topo-flags-panel"></div>
+      </div>
+
+      <div class="ss" id="hud-rooms" style="display:none">
+        <div class="sl">Room areas</div>
+        <div id="room-areas"></div>
+      </div>
+
+      <div class="ss" id="hud-key">
+        <div class="sl">Key</div>
+        <div class="key" id="key-unit"></div>
+      </div>
+      <div class="ss dev-only">
+        <div class="sl">stats</div>
+        <div class="stat"><span class="stat-k">index</span><span class="stat-v" id="s-idx">—</span></div>
+        <div class="stat"><span class="stat-k">plans loaded</span><span class="stat-v" id="s-pls">0</span></div>
+        <div class="stat"><span class="stat-k">boundary verts</span><span class="stat-v" id="s-bv">—</span></div>
+        <div class="stat"><span class="stat-k">entrance</span><span class="stat-v" id="s-ent">—</span></div>
+        <div class="stat"><span class="stat-k">scale</span><span class="stat-v">1 unit = 18 m</span></div>
+      </div>
+
+    </div>
 
     <!-- alternatives panel: floor plate subdivision alternatives (Floor plate tab); the retrieved plans of a unit are in the left panel -->
     <div id="alt-panel" style="display:flex;flex-direction:column;flex:1;overflow:hidden;">

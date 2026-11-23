@@ -8,8 +8,8 @@ import { wallGeometryForPlan } from './plan-drawing-adapter.js';
 import { createLoadedBoundaryState } from './queryState.js';
 
 const BTN='flex-shrink:0;padding:1px 4px;font-size:9px;font-family:var(--mono);background:transparent;border:1px solid var(--border2);border-radius:3px;color:var(--muted);cursor:pointer;line-height:1.5';
-const BTN_ON='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--accent);border:none;border-radius:3px;color:#fff;cursor:pointer;line-height:1.5';
-const BTN_RED='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--red);border:none;border-radius:3px;color:#fff;cursor:pointer;line-height:1.5';
+const BTN_ON='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--ds-ink);border:1px solid var(--ds-ink);border-radius:0;color:var(--ds-ground);cursor:pointer;line-height:1.5';
+const BTN_RED='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--ds-magenta);border:1px solid var(--ds-magenta);border-radius:0;color:var(--ds-ink);cursor:pointer;line-height:1.5';
 const INP='min-width:0;font-size:10px;font-family:var(--mono);background:var(--bg2);border:1px solid var(--border2);border-radius:3px;color:var(--text);padding:2px 4px';
 
 export function createFloorPlateLibrary({

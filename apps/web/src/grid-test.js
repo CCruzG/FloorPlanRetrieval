@@ -763,7 +763,7 @@ export function initGridTest({ getAppState }) {
     const head = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:4px"><b>t per wall</b>` +
       `<button id="gt-tpair-reset" class="clear-btn" style="margin:0;width:auto;padding:2px 6px"${selPair() ? '' : ' disabled'}>reset t</button>` +
       `<button id="gt-tall-reset" class="clear-btn" style="margin:0;width:auto;padding:2px 6px"${nOv ? '' : ' disabled'}>reset all</button>` +
-      `<span style="color:#94a3b8">${nOv} overridden</span></div>`;
+      `<span style="color:var(--muted)">${nOv} overridden</span></div>`;
     let body;
     if (!S.sel) body = 'click a graph edge (the line between two nodes)';
     else if (!S.sel.pair) body = `edge ${S.sel.u} - ${S.sel.v}: no shared wall in the source plan`;
@@ -1101,15 +1101,15 @@ export function initGridTest({ getAppState }) {
     const o = d.observation, sm = o.sensors;
     const rows = Object.entries(o.rooms).map(([id, r]) => {
       const bad = r.failing.length > 0;
-      return `<tr${bad ? ' style="color:#fca5a5"' : ''}><td>${esc(id)}</td><td>${esc(r.label)}</td><td>${f2(r.area_m2)}</td><td>${f2(r.min_side_m)}</td>` +
+      return `<tr${bad ? ' style="color:var(--ds-magenta)"' : ''}><td>${esc(id)}</td><td>${esc(r.label)}</td><td>${f2(r.area_m2)}</td><td>${f2(r.min_side_m)}</td>` +
         `<td>${f2(r.min_edge_m)}</td><td>${f2(r.min_area_m2)}</td><td>${f2(r.norm_area_m2)}</td><td>${f2(r.size_ratio)}</td><td>${esc(r.failing.map((x) => x.sensor).join(', '))}</td></tr>`;
     }).join('');
     const rr = o.realiser;
     const init = d.initial;
     box.innerHTML = `<div><b>observation</b> sensors ${sm.passed}/${sm.total} gates_pass ${sm.gates_pass} (before steps ${init.passed}/${init.total})` +
       `${sm.failing.length ? ' &middot; failing: ' + esc(sm.failing.map((c) => c.sensor + ' [' + c.failing_rooms.join(',') + ']').join(', ')) : ''}</div>` +
-      `<table style="border-collapse:collapse;margin-top:4px"><thead><tr style="color:#94a3b8"><th>room</th><th>label</th><th>area m2</th><th>min side m</th><th>min edge m</th><th>min area m2</th><th>norm m2</th><th>ratio</th><th>failing</th></tr></thead><tbody>${rows}</tbody></table>` +
-      `<div style="margin-top:4px;color:#94a3b8">dropped ${rr.dropped.length}, split ${rr.split_regions.length}, dropped connections ${rr.dropped_connections.length}, unmet ${rr.unmet.length}, adjacency not realised ${rr.adjacency_not_realised.length}` +
+      `<table style="border-collapse:collapse;margin-top:4px"><thead><tr style="color:var(--muted)"><th>room</th><th>label</th><th>area m2</th><th>min side m</th><th>min edge m</th><th>min area m2</th><th>norm m2</th><th>ratio</th><th>failing</th></tr></thead><tbody>${rows}</tbody></table>` +
+      `<div style="margin-top:4px;color:var(--muted)">dropped ${rr.dropped.length}, split ${rr.split_regions.length}, dropped connections ${rr.dropped_connections.length}, unmet ${rr.unmet.length}, adjacency not realised ${rr.adjacency_not_realised.length}` +
       `${rr.adjacency_not_realised.length ? ' (' + esc(rr.adjacency_not_realised.map((a) => a.u + '-' + a.v).join(', ')) + ')' : ''}</div>`;
   }
 

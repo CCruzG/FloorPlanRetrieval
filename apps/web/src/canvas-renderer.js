@@ -13,6 +13,7 @@ const EDGE_TYPE_COLOURS = { external: '#22c55e', shared_wall: '#64748b', facing_
 let PAL=null;       // palette of the current render pass
 let curZoom=1;      // viewport zoom of the current render pass (text stays screen-size)
 const PATTERNS=new Map();
+const THUMB_GRAPH_SCALE=1.8;   // thumbnail graph drawn this much smaller than the main canvas's screen-px sizes
 
 function cssVar(name){
   try{return getComputedStyle(document.documentElement).getPropertyValue(name).trim();}catch(_e){return '';}
@@ -41,6 +42,11 @@ function readPalette(){
     inkRgb:ink,mono,
     magenta:cssVar('--ds-magenta')||'#EC008C',   // a room fails a sensor
     cyan:cssVar('--ds-cyan')||'#00AEEF',         // selection, agent and search changes
+    // Hover highlight (the mockup's --hi-fill): yellow mixed into the ground, 55% on light, 30% on dark.
+    hiFill:(()=>{
+      const y=parseColour(cssVar('--ds-yellow'),[255,242,0]),dark=(ground[0]+ground[1]+ground[2])/3<128,a=dark?0.30:0.55;
+      return rgba(y.map((v,i)=>Math.round(v*a+ground[i]*(1-a))),1);
+    })(),
     key:ink.join(',')+'|'+ground.join(','),
   };
 }
@@ -358,7 +364,9 @@ export function createCanvasRenderer({
     if(measureMode&&(measureA||measureHover)){
       const z=vpZoom,px=(v)=>v/z;
       const hov=measureHover;
-      const hp=hov?n2c(hov.p.x,hov.p.y):null;
+      // A point taken on the floor plate carries its plate-frame position (pf): it follows the plate on a resize.
+      const pc=(q)=>(q.pf&&plateDrawn&&lastPlateT)?[q.pf[0]*lastPlateT.scale+lastPlateT.xOffset,q.pf[1]*lastPlateT.scale+lastPlateT.yOffset]:n2c(q.x,q.y);
+      const hp=hov?pc(hov.p):null;
       ctx.save();
       ctx.setLineDash([]);ctx.lineCap='butt';
       if(hov){
@@ -379,9 +387,9 @@ export function createCanvasRenderer({
         ctx.strokeStyle=PAL.ink;ctx.lineWidth=px(1.25);ctx.stroke();
       };
       if(measureA&&!endN){
-        const [x,y]=n2c(measureA.x,measureA.y);tick(x,y,1,0);
+        const [x,y]=pc(measureA);tick(x,y,1,0);
       }else if(measureA&&endN){
-        const [ax,ay]=n2c(measureA.x,measureA.y),[bx,by]=n2c(endN.x,endN.y);
+        const [ax,ay]=pc(measureA),[bx,by]=pc(endN);
         const L=Math.hypot(bx-ax,by-ay);
         if(L*z>=1){
           const ux=(bx-ax)/L,uy=(by-ay)/L;
@@ -451,6 +459,7 @@ export function createCanvasRenderer({
       generatedRoomEdges,
       generatedWalls,
       generatedFailing,
+      generatedHighlight,
       measureMode,
       measureA,
       measureB,
@@ -758,6 +767,18 @@ export function createCanvasRenderer({
         const fillS=roomFillStyle(ctx,kind);
         if(fillS){polyPath(ctx,px);ctx.fillStyle=fillS;ctx.fill();}
       });
+      // Hover highlight: the failing rooms of the sensor row under the pointer, inside the wall face.
+      if(generatedHighlight&&generatedHighlight.size){
+        const mapMmH=([x,y])=>toPx([x/MM_UNIT,y/MM_UNIT]);
+        genRoomsPx.forEach(({room})=>{
+          if(!generatedHighlight.has(String(room.id).split('/')[0]))return;
+          const polyMm=room.polygon.map(([x,y])=>[x*MM_UNIT,y*MM_UNIT]);
+          const rings=roomInterior(drawnWalls?generatedWalls:null,room.id,polyMm).map((r)=>r.map(mapMmH));
+          ctx.save();ctx.beginPath();
+          rings.forEach((ring)=>{ring.forEach(([x,y],i)=>{i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.closePath();});
+          ctx.fillStyle=PAL.hiFill;ctx.fill('evenodd');ctx.restore();
+        });
+      }
       // Without walls (draw walls off) an outline separates the rooms.
       if(!drawnWalls)genRoomsPx.forEach(({px})=>{polyPath(ctx,px);ctx.strokeStyle=PAL.ink;ctx.lineWidth=1;ctx.setLineDash([]);ctx.stroke();});
       const mapMm=([x,y])=>toPx([x/MM_UNIT,y/MM_UNIT]);
@@ -1853,6 +1874,10 @@ export function createCanvasRenderer({
     // plan-relative connectors. n2c output and the node positions (t()) are both
     // logical-canvas px, so they compose.
     const useTarget=Array.isArray(targetBoundary)&&targetBoundary.length>=3&&typeof targetToCanvas==='function';
+    // Ink overlay: the main canvas (useTarget) and the card thumbnails (opts.thumb: plan frame, scaled down).
+    const inkMode=useTarget||!!opts.thumb;
+    const prevZoom=curZoom;
+    if(opts.thumb){PAL=readPalette();curZoom=52/W*THUMB_GRAPH_SCALE;}   // 200 px canvas shown at 52 px; widths follow
 
     // Flagged rooms = union of `rooms` across failing sensor checks (backend-
     // attached retrieval.flags). Defensive throughout: missing/malformed
@@ -1864,11 +1889,17 @@ export function createCanvasRenderer({
     const pad=0.07;
     const sc=Math.min(W,H)*(1-2*pad),ox=(W-sc)/2,oy=(H-sc)/2;
     const cen=(rot||mirror)?bdryCenter(bdry):null;
-    const t=([x,y])=>{
+    const t=opts.thumb?fpTransform(fp,W,H,rot,offset,mirror,true):([x,y])=>{
       if(mirror)y=2*cen[1]-y;
       if(rot)[x,y]=rotatePtAround([x,y],rot,cen);
       return [(x+offset[0])*sc+ox,(y+offset[1])*sc+oy];
     };
+    // Thumbnail, graph only: a faint plan outline for context.
+    if(opts.thumb&&opts.outline&&bdry.length>=3){
+      c.save();c.beginPath();
+      bdry.forEach((v,i)=>{const [x,y]=t(v);i?c.lineTo(x,y):c.moveTo(x,y);});
+      c.closePath();c.setLineDash([]);c.lineWidth=0.5*W/52;c.strokeStyle=PAL.inkA(0.35);c.stroke();c.restore();
+    }
 
     // Boundary edge -> type, where known (first connector referencing it wins).
     const bdryEdgeType={};
@@ -1883,7 +1914,7 @@ export function createCanvasRenderer({
     // Skipped in main-canvas (useTarget) mode: the drawn input boundary is already
     // rendered by the boundary overlay, so drawing the plan's own boundary too
     // would be misleading noise.
-    if(!useTarget&&bdry.length>=2){
+    if(!inkMode&&bdry.length>=2){
       const n=bdry.length;
       for(let i=0;i<n;i++){
         const a=bdry[i],b=bdry[(i+1)%n];
@@ -1940,7 +1971,7 @@ export function createCanvasRenderer({
       // Split rooms: tint each block so the primary and the hallway arms read as
       // shapes. Whole rooms get no tint. (Main canvas draws the ink-only overlay instead.)
       const TINT={primary:['rgba(59,130,246,0.10)','rgba(59,130,246,0.55)'],circ:['rgba(245,158,11,0.28)','rgba(180,83,9,0.75)']};
-      if(!useTarget)gNodes.forEach((n)=>{
+      if(!inkMode)gNodes.forEach((n)=>{
         if(n?.kind==='whole'||!Array.isArray(n?.polygon))return;
         const [fill,stroke]=TINT[n.kind]||['rgba(100,116,139,0.18)','rgba(71,85,105,0.6)'];
         c.beginPath();
@@ -1956,7 +1987,7 @@ export function createCanvasRenderer({
 
     // Main canvas (useTarget): the ink-only overlay, same node and link styling as the generated plan.
     // Cards (no target boundary) keep the plan-relative drawing below.
-    if(useTarget){
+    if(inkMode){
       const showLinks=opts.showLinks!==false,showContacts=!!opts.showContacts;
       const sel=new Set((selectedNodeIds||[]).map(String));
       const nodeRoom=(n)=>String(n?.room_id);
@@ -2004,10 +2035,13 @@ export function createCanvasRenderer({
       }
       const nodeList=gNodes?gNodes.filter((n)=>nodeCen[n.id]).map((n)=>({id:String(n.id),room:nodeRoom(n),pos:nodeCen[n.id],circ:n.kind==='circ'||String(n.id).includes('/circ')}))
         :rooms.filter((r)=>roomCen[String(r?.id)]).map((r)=>({id:String(r.id),room:String(r.id),pos:roomCen[String(r.id)],circ:String(r.id).includes('/circ')}));
+      if(opts.thumb&&c.canvas)c.canvas.__graphNodes=nodeList.map((n)=>n.pos);   // test hook: node positions, canvas px
       nodeList.forEach((n)=>{
-        drawGraphNode(c,n.pos,n.circ,{flagged:flaggedRooms.has(n.room),selected:sel.has(n.room)||sel.has(n.id)});
+        drawGraphNode(c,n.pos,n.circ,{flagged:!opts.thumb&&flaggedRooms.has(n.room),selected:sel.has(n.room)||sel.has(n.id)});
       });
-      return { nodes: roomCen, nr: 5/curZoom };
+      const out={ nodes: roomCen, nr: 5/curZoom };
+      curZoom=prevZoom;
+      return out;
     }
 
     // Room <-> boundary connectors — drawn from the backend room_edges, which the

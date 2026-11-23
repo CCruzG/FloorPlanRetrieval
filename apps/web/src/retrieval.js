@@ -305,19 +305,23 @@ export function setUsedRank(rank,doc=document){
 let cardView='plan';
 
 // Paints one result row's 52 px thumbnail (drawn at 200 px, shown at 52 px) in the current cardView mode.
-// 'graph' = topology view (drawTopologyGraph); 'plan' = the retrieved plan drawing, labels off.
+// 'plan' = the retrieved plan drawing, labels off, with the ink graph on top; 'graph' = the ink graph alone.
 function drawCardThumb(tctx,r,{drawFP,drawDoorsWindows,drawTopologyGraph},showClipped=true){
   const css=getComputedStyle(document.documentElement);
   tctx.setLineDash([]);
   tctx.fillStyle=css.getPropertyValue('--ds-ground').trim()||'#f4f4f2';
   tctx.fillRect(0,0,200,200);
   if(!r.fp)return;
-  if(cardView==='graph'&&drawTopologyGraph){
-    drawTopologyGraph(tctx,r.fp,r.retrieval,200,200,r.rot||0,[0,0],r.mirror||false);
+  const rot=r.rot||0,mirror=r.mirror||false;
+  if(cardView==='graph'){
+    // graph only, ink style, with a faint outline of the plan
+    drawTopologyGraph?.(tctx,r.fp,r.retrieval,200,200,rot,[0,0],mirror,[],null,null,null,{thumb:true,outline:true,showLinks:true});
   }else{
+    // plan with the ink graph on top: nodes and straight links, no labels
     const o={thumb:true,showTypeLabel:false};
-    drawFP(tctx,r.fp,200,200,false,showClipped,r.rot||0,[0,0],r.mirror||false,o);
-    drawDoorsWindows(tctx,r.fp,200,200,r.rot||0,[0,0],r.mirror||false,o);
+    drawFP(tctx,r.fp,200,200,false,showClipped,rot,[0,0],mirror,o);
+    drawDoorsWindows(tctx,r.fp,200,200,rot,[0,0],mirror,o);
+    drawTopologyGraph?.(tctx,r.fp,r.retrieval,200,200,rot,[0,0],mirror,[],null,null,null,{thumb:true,showLinks:true});
   }
 }
 

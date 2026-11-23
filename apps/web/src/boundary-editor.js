@@ -161,7 +161,7 @@ export function createBoundaryEditor({
     inp.style.cssText='flex:1;min-width:0;font-size:10px;font-family:var(--mono);background:var(--bg2);border:1px solid var(--accent);border-radius:3px;color:var(--text);padding:1px 3px';
     const ok=doc.createElement('button');
     ok.textContent='Save';
-    ok.style.cssText='flex-shrink:0;padding:1px 6px;font-size:9px;font-family:var(--mono);background:var(--accent);border:none;border-radius:3px;color:#fff;cursor:pointer;line-height:1.5';
+    ok.style.cssText='flex-shrink:0;padding:1px 6px;font-size:9px;font-family:var(--mono);background:var(--ds-ink);border:1px solid var(--ds-ink);border-radius:0;color:var(--ds-ground);cursor:pointer;line-height:1.5';
     const cancel=doc.createElement('button');
     cancel.textContent='✕';
     cancel.style.cssText='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:transparent;border:1px solid var(--border2);border-radius:3px;color:var(--muted);cursor:pointer;line-height:1.5';
@@ -230,7 +230,7 @@ export function createBoundaryEditor({
     inp.style.cssText='flex:1;min-width:0;font-size:10px;font-family:var(--mono);background:var(--bg2);border:1px solid var(--accent);border-radius:3px;color:var(--text);padding:1px 3px';
     const ok=doc.createElement('button');
     ok.textContent='✓';
-    ok.style.cssText='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--accent);border:none;border-radius:3px;color:#fff;cursor:pointer;line-height:1.5';
+    ok.style.cssText='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--ds-ink);border:1px solid var(--ds-ink);border-radius:0;color:var(--ds-ground);cursor:pointer;line-height:1.5';
     const cancel=doc.createElement('button');
     cancel.textContent='✕';
     cancel.style.cssText='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:transparent;border:1px solid var(--border2);border-radius:3px;color:var(--muted);cursor:pointer;line-height:1.5';
@@ -296,7 +296,7 @@ export function createBoundaryEditor({
         msg.textContent='Delete "'+entry.name+'"?';
         const yes=doc.createElement('button');
         yes.textContent='Yes';
-        yes.style.cssText='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--red);border:none;border-radius:3px;color:#fff;cursor:pointer;line-height:1.5';
+        yes.style.cssText='flex-shrink:0;padding:1px 5px;font-size:9px;font-family:var(--mono);background:var(--ds-magenta);border:1px solid var(--ds-magenta);border-radius:0;color:var(--ds-ink);cursor:pointer;line-height:1.5';
         yes.onclick=()=>deleteBoundary(i);
         const no=doc.createElement('button');
         no.textContent='No';

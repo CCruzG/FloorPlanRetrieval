@@ -109,6 +109,7 @@ let arapDebugLabel=null;
 // target-space overlay (canvas-renderer.js, gated on genActive). Rooms are in the
 // drawn-boundary frame; generatedNodes are the node positions the solver used.
 let generatedRooms=null;
+let sensorHighlight=new Set();   // base room ids filled on the canvas while the pointer is on a failing sensor row
 let lastGenResp=null;   // the /generate response (or slot plan) behind the generated overlay
 let generatedNodes=null;
 // The solver grid behind the generated rooms (report.grid_lines): drawn under the
@@ -1096,7 +1097,7 @@ function renderFloorPlateAlternativesPanel(alternatives,activeIndex=0){
     tc.width=200;
     tc.height=200;
     const tctx=tc.getContext('2d');
-    tctx.fillStyle='#f1f5f9';
+    tctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--ds-ground').trim()||'#f4f4f2';
     tctx.fillRect(0,0,200,200);
     renderFloorPlate(tctx,alt.overlayState,200,200,{
       showElementIds:false,
@@ -1747,34 +1748,33 @@ function setupDevModeUI(){
       width:320px;
       max-height:calc(100% - 20px);
       overflow:auto;
-      border:1px solid #3a4155;
-      border-radius:8px;
-      background:rgba(15,17,23,0.94);
-      color:#e2e8f0;
+      border:1px solid var(--ds-ink);
+      border-radius:0;
+      background:var(--ds-ground);
+      color:var(--ds-ink);
       font-family:var(--mono);
       font-size:10px;
       z-index:15;
       display:none;
       padding:8px;
-      backdrop-filter:blur(4px);
     }
     #fp-dev-panel.show { display:block; }
     .fp-dev-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
-    .fp-dev-title { font-size:10px; letter-spacing:0.08em; text-transform:uppercase; color:#93c5fd; }
-    .fp-dev-section { border:1px solid #2a2f3f; border-radius:6px; padding:6px; margin-bottom:8px; background:rgba(30,36,54,0.35); }
-    .fp-dev-section-title { font-size:9px; letter-spacing:0.08em; text-transform:uppercase; color:#b6babe; margin-bottom:6px; }
+    .fp-dev-title { font-size:10px; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); }
+    .fp-dev-section { border:1px solid var(--border); border-radius:0; padding:6px; margin-bottom:8px; background:var(--bg2); }
+    .fp-dev-section-title { font-size:9px; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); margin-bottom:6px; }
     .fp-dev-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; margin-bottom:8px; }
     .fp-dev-tab {
-      border:1px solid #3a4155;
-      border-radius:4px;
-      background:#0f172a;
-      color:#94a3b8;
+      border:1px solid var(--ds-ink);
+      border-radius:0;
+      background:var(--ds-ground);
+      color:var(--muted);
       font-family:var(--mono);
       font-size:10px;
       padding:4px 6px;
       cursor:pointer;
     }
-    .fp-dev-tab.active { border-color:#2563eb; color:#dbeafe; background:#1e293b; }
+    .fp-dev-tab.active { border-color:var(--ds-ink); color:var(--ds-ground); background:var(--ds-ink); }
     .fp-dev-pane { display:none; }
     .fp-dev-pane.active { display:block; }
     .fp-dev-row { display:flex; gap:6px; align-items:center; margin-bottom:6px; }
@@ -1782,31 +1782,31 @@ function setupDevModeUI(){
     .fp-dev-row-wrap { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
     .fp-dev-grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
     .fp-dev-btn {
-      border:1px solid #3a4155;
-      border-radius:4px;
-      background:#1e2436;
-      color:#e2e8f0;
+      border:1px solid var(--ds-ink);
+      border-radius:0;
+      background:var(--ds-ground);
+      color:var(--ds-ink);
       font-family:var(--mono);
       font-size:10px;
       padding:4px 6px;
       cursor:pointer;
     }
-    .fp-dev-btn:hover { border-color:#3b82f6; }
+    .fp-dev-btn:hover { background:var(--bg2); }
     .fp-dev-input {
-      border:1px solid #3a4155;
-      border-radius:4px;
-      background:#111827;
-      color:#e2e8f0;
+      border:1px solid var(--ds-ink);
+      border-radius:0;
+      background:var(--ds-ground);
+      color:var(--ds-ink);
       font-family:var(--mono);
       font-size:10px;
       padding:4px;
       width:52px;
     }
     .fp-dev-select {
-      border:1px solid #3a4155;
-      border-radius:4px;
-      background:#111827;
-      color:#e2e8f0;
+      border:1px solid var(--ds-ink);
+      border-radius:0;
+      background:var(--ds-ground);
+      color:var(--ds-ink);
       font-family:var(--mono);
       font-size:10px;
       padding:4px;
@@ -1815,10 +1815,10 @@ function setupDevModeUI(){
     .fp-dev-pre {
       white-space:pre-wrap;
       word-break:break-word;
-      border:1px solid #2a2f3f;
-      border-radius:4px;
-      background:rgba(15,17,23,0.8);
-      color:#cbd5e1;
+      border:1px solid var(--border);
+      border-radius:0;
+      background:var(--bg2);
+      color:var(--ds-ink);
       padding:6px;
       max-height:180px;
       overflow:auto;
@@ -1829,26 +1829,26 @@ function setupDevModeUI(){
       grid-template-columns:auto 1fr auto auto auto auto;
       gap:6px;
       align-items:center;
-      border-bottom:1px solid #2a2f3f;
+      border-bottom:1px solid var(--border);
       padding:5px 0;
     }
     .fp-dev-req-row:last-child { border-bottom:none; }
-    .fp-dev-req-label { color:#d1d5db; }
-    .fp-dev-req-unit { color:#94a3b8; min-width:20px; text-align:right; }
+    .fp-dev-req-label { color:var(--ds-ink); }
+    .fp-dev-req-unit { color:var(--muted); min-width:20px; text-align:right; }
     .fp-dev-mini-btn {
-      border:1px solid #3a4155;
-      border-radius:4px;
-      background:#0f172a;
-      color:#cbd5e1;
+      border:1px solid var(--ds-ink);
+      border-radius:0;
+      background:var(--ds-ground);
+      color:var(--ds-ink);
       font-family:var(--mono);
       font-size:9px;
       padding:2px 5px;
       cursor:pointer;
     }
-    .fp-dev-mini-btn:hover { border-color:#3b82f6; color:#eff6ff; }
+    .fp-dev-mini-btn:hover { background:var(--bg2); }
     #fp-dev-compliance-table { width:100%; border-collapse:collapse; }
-    #fp-dev-compliance-table th, #fp-dev-compliance-table td { border-bottom:1px solid #2a2f3f; padding:3px 2px; text-align:left; }
-    #fp-dev-compliance-table th { color:#94a3b8; font-weight:500; }
+    #fp-dev-compliance-table th, #fp-dev-compliance-table td { border-bottom:1px solid var(--border); padding:3px 2px; text-align:left; }
+    #fp-dev-compliance-table th { color:var(--muted); font-weight:500; }
   `;
   document.head.appendChild(style);
 
@@ -1877,7 +1877,7 @@ function setupDevModeUI(){
         <label>2-bed</label><input id="fp-dev-mix-bed2" class="fp-dev-input" type="number" min="0" step="1" value="2">
         <label>3-bed</label><input id="fp-dev-mix-bed3" class="fp-dev-input" type="number" min="0" step="1" value="0">
       </div>
-      <div class="fp-dev-pre" id="fp-dev-capacity-label" style="margin-top:2px;max-height:none;color:#bfdbfe">Capacity check: draw and close a boundary to estimate how many units fit by minimum area.</div>
+      <div class="fp-dev-pre" id="fp-dev-capacity-label" style="margin-top:2px;max-height:none;color:var(--ds-ink)">Capacity check: draw and close a boundary to estimate how many units fit by minimum area.</div>
       <div class="fp-dev-row-wrap">
         <button id="fp-dev-test-double" class="fp-dev-btn" type="button">run: double-loaded slab</button>
         <button id="fp-dev-test-single" class="fp-dev-btn" type="button">run: single-loaded slab</button>
@@ -1946,7 +1946,7 @@ All checks are evaluated against the current floor plate state.
       <div class="fp-dev-row" style="margin-top:8px">
         <button id="fp-dev-run-req-checks" class="fp-dev-btn" type="button">run all requirement checks</button>
       </div>
-      <div id="fp-dev-req-info" class="fp-dev-pre" style="margin-top:6px;max-height:none;color:#bfdbfe">
+      <div id="fp-dev-req-info" class="fp-dev-pre" style="margin-top:6px;max-height:none;color:var(--ds-ink)">
 Select a requirement info button to view how its check is measured.
       </div>
     </section>
@@ -2371,7 +2371,7 @@ Select a requirement info button to view how its check is measured.
     bodyEl.innerHTML='';
     if(!rows.length){
       const row=document.createElement('tr');
-      row.innerHTML='<td colspan="4" style="color:#94a3b8">No compliance checks run yet.</td>';
+      row.innerHTML='<td colspan="4" style="color:var(--muted)">No compliance checks run yet.</td>';
       bodyEl.appendChild(row);
       return;
     }
@@ -2379,10 +2379,10 @@ Select a requirement info button to view how its check is measured.
       const tr=document.createElement('tr');
       const status=item.status||'unknown';
       const color=status==='pass'
-        ?'#22c55e'
+        ?'var(--ds-ink)'
         :(status==='blocked'
-          ?'#f59e0b'
-          :(status==='disabled'?'#94a3b8':'#f87171'));
+          ?'var(--ds-ink)'
+          :(status==='disabled'?'var(--muted)':'var(--ds-magenta)'));
       tr.innerHTML=`
         <td>${item.name||'requirement'}</td>
         <td>${item.expected??'-'}</td>
@@ -2481,7 +2481,7 @@ function resize(){
   const wrap=document.getElementById('canvas-wrap');
   if(!wrap||wrap.clientWidth<40||wrap.clientHeight<40)return;
   cW=wrap.clientWidth-8;
-  cH=wrap.clientHeight-8;
+  cH=wrap.clientHeight-(parseFloat(getComputedStyle(wrap).paddingBottom)||0)-8;   // the checkbox bar sits in the padding, clear of the drawing
   const dpr=window.devicePixelRatio||1;
   canvas.width=cW*dpr;canvas.height=cH*dpr;
   canvas.style.width=cW+'px';canvas.style.height=cH+'px';
@@ -2786,6 +2786,7 @@ function setViewTab(tab,opts={}){
     render();
   }
 
+  syncSectionLabels();
   if(isGrid){gridTest.onShow();return;}
   const is2d=tab==='2d'||isFp||isFit;
 
@@ -2927,6 +2928,7 @@ function getActiveFPState(){
     generatedRoomEdges,
     generatedWalls:generatedWallsFor(lastGenResp),
     generatedFailing:failingRoomIds(lastGenResp?.sensors),
+    generatedHighlight:sensorHighlight,
     measureMode,
     measureA,
     measureB,
@@ -2946,6 +2948,8 @@ render=()=>{
   syncDevModePanel();
   updateCanvasHud();
   updateTopoFlagsPanel();
+  renderUnitKey();
+  syncSectionLabels();
   updateSwapPanel();
   syncToolStrip();
   updateGeneratePanel();
@@ -3156,66 +3160,121 @@ const FLAG_SENSOR_LABELS={reachability:'reachability',access_typed:'access typin
 // Stage-1: render the scored sensor registry returned by /generate. Shows the
 // hard/soft kind, pass/fail, signed margin and detail, plus the gates/soft-score
 // summary. Pure consumption; hides when absent.
-// Readout list mark: a magenta square for a failing item, a hollow ink square for a passing one,
-// a dash for a skipped one.
-function stateMark(ok,skipped){
-  if(skipped)return '<span style="display:inline-block;width:9px;margin-right:5px;text-align:center">–</span>';
-  const box=ok?'border:1px solid var(--ds-ink)':'background:var(--ds-magenta)';
-  return `<span style="display:inline-block;width:9px;height:9px;box-sizing:border-box;${box};margin-right:5px"></span>`;
+// Right panel readouts (Unit tab). A row has a mark (magenta square = failing, hollow ink square = passing,
+// a dash = skipped), a mono name and a muted detail. A failing row fills its rooms on the canvas while the pointer is on it.
+function readoutRow(ok,skipped,name,detail,rooms){
+  const d=document.createElement('div');
+  d.className='sensor'+(ok||skipped?'':' fail');
+  const mark=skipped?'<span class="mark skip">–</span>':'<span class="mark"></span>';
+  d.innerHTML=`${mark}<div><div class="name"></div><div class="detail"></div></div>`;
+  d.querySelector('.name').innerHTML=name;
+  d.querySelector('.detail').textContent=detail||'';
+  if(!ok&&!skipped&&rooms&&rooms.length){
+    d.dataset.rooms=rooms.map((r)=>String(r).split('/')[0]).join(',');
+    const base=new Set(rooms.map((r)=>String(r).split('/')[0]));
+    d.addEventListener('mouseenter',()=>{sensorHighlight=base;render();});
+    d.addEventListener('mouseleave',()=>{sensorHighlight=new Set();render();});
+  }
+  return d;
 }
+function clearSensorHighlight(){if(sensorHighlight.size){sensorHighlight=new Set();}}
 function renderStage1Sensors(sensors){
   const label=document.getElementById('stage1-sensors-label');
   const el=document.getElementById('stage1-sensors');
   if(!el)return;
+  clearSensorHighlight();
   const checks=sensors&&Array.isArray(sensors.checks)?sensors.checks:null;
   if(!checks){if(label)label.style.display='none';el.innerHTML='';return;}
   if(label)label.style.display='';
   const s=sensors.summary||{};
-  const head=`<div style="margin-bottom:4px;color:var(--ds-ink)">`+
-    `${s.gates_pass?'✓ gates pass':'✗ gates fail'} · ${s.passed}/${s.total} sensors · soft ${s.soft_score}</div>`;
-  const rows=checks.map((chk)=>{
-    const ok=!!chk?.ok,skipped=!!chk?.skipped;
+  const head=label?.querySelector('span');
+  if(head)head.textContent=`Sensors  ${s.passed??'–'}/${s.total??'–'}`;
+  el.innerHTML='';
+  const sub=document.createElement('div');
+  sub.className='readout-sub';
+  sub.textContent=`${s.gates_pass?'gates pass':'gates fail'} · soft ${s.soft_score}`;
+  el.appendChild(sub);
+  const rank=(c)=>(c?.skipped?2:c?.ok?1:0);
+  [...checks].sort((a,b)=>rank(a)-rank(b)).forEach((chk)=>{
     const name=FLAG_SENSOR_LABELS[chk?.sensor]||chk?.sensor||'?';
     const kind=chk?.kind==='soft'?'soft':'hard';
-    const m=(typeof chk?.margin==='number')?` <span style="opacity:0.6">[${chk.margin>=0?'+':''}${Math.round(chk.margin*1000)/1000}]</span>`:'';
-    return `<div style="color:var(--ds-ink);margin-bottom:3px">${stateMark(ok,skipped)}`+
-      `<span style="opacity:0.65">${kind}</span> ${name}${m} — ${chk?.detail??''}</div>`;
-  }).join('');
-  el.innerHTML=head+rows;
+    const m=(typeof chk?.margin==='number')?` <span class="margin">[${chk.margin>=0?'+':''}${Math.round(chk.margin*1000)/1000}]</span>`:'';
+    el.appendChild(readoutRow(!!chk?.ok,!!chk?.skipped,`${name}${m} <span class="kind">${kind}</span>`,chk?.detail??'',chk?.failing_rooms||chk?.rooms));
+  });
+  // A stored unit keeps its failures only: the rest of the count is passing.
+  const listedPass=checks.filter((c)=>c?.ok).length;
+  if(typeof s.passed==='number'&&s.passed>listedPass)
+    el.appendChild(readoutRow(true,false,`${s.passed-listedPass} passing`,'Passing sensors are not listed by name.',null));
 }
 
-// Per-generated-room surface area (m²), for visual evaluation of outputs. 1 boundary
-// unit = 18 m, so area(m²) = area(units²) × 324 — the same scale (schema SCALE) the
-// min-size sensor uses, so these figures agree with its mm² report. Rooms the D24
-// sensor flags undersized are marked.
+// Room areas of the generated plan: a table of room id, type and m2, rules between rows only.
+// A room under its minimum area (report.rooms[].min_area) carries a magenta underline.
 function renderRoomAreas(report, sensors){
   const sec=document.getElementById('hud-rooms');
   const el=document.getElementById('room-areas');
   if(!el)return;
-  const rooms=(report&&Array.isArray(report.rooms))?report.rooms:null;
-  if(!rooms||!rooms.length){if(sec)sec.style.display='none';el.innerHTML='';return;}
+  const rooms=(generatedRooms||[]).filter((r)=>Array.isArray(r.polygon)&&r.polygon.length>=3);
+  if(!rooms.length||!(report||lastGenResp)){if(sec)sec.style.display='none';el.innerHTML='';return;}
   if(sec)sec.style.display='';
-  const LIN=18, AREA=324;   // 1 boundary unit = 18 m → 324 m²/unit²
-  const RED='var(--ds-ink)', TXT='var(--text)', MUT='var(--muted)';
+  const minArea=new Map(((report&&report.rooms)||[]).map((r)=>[String(r.id),(r.min_area||0)/1e6]));
   let total=0;
   const rows=rooms.map((r)=>{
-    const m2=(typeof r.area==='number')?r.area*AREA:0; total+=m2;
-    const shortM=(typeof r.short==='number')?r.short*LIN:null;
-    const longM=(typeof r.long==='number')?r.long*LIN:null;
-    const minEdgeM=(r.min_edge||0)/1000;    // mm → m
-    const minAreaM2=(r.min_area||0)/1e6;    // mm² → m²
-    const edgeBad=minEdgeM>0&&shortM!=null&&shortM<minEdgeM-1e-6;
-    const areaBad=minAreaM2>0&&m2<minAreaM2-1e-6;
-    const dims=(shortM==null)?'—':`${shortM.toFixed(1)}×${longM.toFixed(1)} m`;
-    const sub=dims+(edgeBad?` ⚠ edge<${minEdgeM.toFixed(1)}`:'')+(areaBad?` · area<${minAreaM2.toFixed(2)}`:'');
-    return `<div style="margin-bottom:4px">`+
-      `<div style="display:flex;justify-content:space-between"><span>${r.label||r.id}</span>`+
-      `<span style="color:${areaBad?RED:TXT}">${m2.toFixed(2)} m²${areaBad?' ⚠':''}</span></div>`+
-      `<div style="font-size:9px;color:${edgeBad?RED:MUT}">${sub}</div>`+
-    `</div>`;
-  }).join('');
-  el.innerHTML=rows+'<div style="display:flex;justify-content:space-between;color:var(--muted);'+
-    `border-top:1px solid var(--border);margin-top:3px;padding-top:3px"><span>total</span><span>${total.toFixed(2)} m²</span></div>`;
+    let a=0;
+    r.polygon.forEach((p,i)=>{const q=r.polygon[(i+1)%r.polygon.length];a+=p[0]*q[1]-q[0]*p[1];});
+    const m2=Math.abs(a)/2*METRES_PER_UNIT*METRES_PER_UNIT;total+=m2;
+    const mn=minArea.get(String(r.id))||0;
+    return{id:String(r.id),type:String(r.type??'').replace(/_/g,' '),m2,bad:mn>0&&m2<mn-1e-6};
+  }).sort((a,b)=>b.m2-a.m2);
+  el.innerHTML='<table class="areas"><thead><tr><th>Room</th><th>Type</th><th class="num">m²</th></tr></thead><tbody>'+
+    rows.map((r)=>`<tr><td class="mono">${r.id}</td><td>${r.type}</td><td class="num${r.bad?' bad':''}">${r.m2.toFixed(1)}</td></tr>`).join('')+
+    `</tbody><tfoot><tr><td colspan="2">total</td><td class="num">${total.toFixed(1)}</td></tr></tfoot></table>`;
+}
+
+// Left panel: a section label is hidden when nothing else in its section shows (hidden buttons, hints or notes).
+function syncSectionLabels(){
+  document.querySelectorAll('#sidebar .sl').forEach((lab)=>{
+    const host=lab.parentElement;
+    if(!host||lab.querySelector('button,input,select')){lab.classList.remove('sl-empty');return;}
+    if(!host.offsetHeight){lab.classList.remove('sl-empty');return;}   // the whole section is hidden
+    const content=[...host.children].some((c)=>c!==lab&&!c.classList.contains('sl-empty')&&!(c.classList.contains('sl'))&&c.offsetHeight>0);
+    lab.classList.toggle('sl-empty',!content);
+  });
+}
+
+// Key (right panel, Unit tab): one row for each thing the canvas draws now. Rebuilt when a layer toggles.
+function renderUnitKey(){
+  const box=document.getElementById('key-unit');
+  if(!box)return;
+  const g=!!params.showGraph,c=!!params.showContacts;
+  const sig=`${g}|${c}`;
+  if(box.dataset.sig===sig)return;
+  box.dataset.sig=sig;
+  const INK='var(--ds-ink)',GND='var(--ds-ground)';
+  const sw=(fill,extra='')=>`<rect x="1" y="1" width="24" height="12" fill="${fill}" stroke="${INK}" stroke-width="0.75" ${extra}/>`;
+  const tone=(pct)=>sw(`color-mix(in srgb, var(--ds-ink) ${pct}%, var(--ds-ground))`);
+  const band=(col)=>`<rect x="0" y="0" width="26" height="14" fill="${INK}"/><rect x="3" y="3" width="20" height="8" fill="${GND}"/><rect x="4.5" y="4.5" width="17" height="5" fill="none" stroke="${col}" stroke-width="3"/>`;
+  const ln=(w,dash)=>`<line x1="1" y1="7" x2="25" y2="7" stroke="${INK}" stroke-width="${w}"${dash?` stroke-dasharray="${dash}" stroke-linecap="round"`:''}/>`;
+  const rows=[
+    [sw(GND),'Living, dining'],
+    [tone(7),'Bedrooms, study, balcony, storage'],
+    [tone(16),'Kitchen, bathroom'],
+    [sw('url(#key-hatch)'),'Circulation'],
+    [band('var(--ds-magenta)'),'Fails a sensor'],
+    [band('var(--ds-cyan)'),'Selected'],
+    [sw('var(--hi-fill)'),'Rooms of the hovered sensor'],
+  ];
+  if(g||c)rows.push([`<circle cx="8" cy="7" r="4.5" fill="${INK}"/><circle cx="19" cy="7" r="4" fill="${GND}" stroke="${INK}" stroke-width="1.25"/>`,'Graph node · circulation node']);
+  if(g){
+    rows.push([ln(2.5),'Open link']);
+    rows.push([ln(1.25),'Door link · entrance link']);
+    rows.push([ln(0.75,'1 3'),'Adjacent, wall between']);
+  }
+  if(c)rows.push([`<line x1="1" y1="7" x2="22" y2="7" stroke="${INK}" stroke-width="0.5" stroke-dasharray="3 2"/><rect x="21" y="4.5" width="5" height="5" fill="${INK}"/>`,'Room-edge contact']);
+  rows.push([sw('url(#key-hatch)'),'Beyond a corridor edge']);
+  rows.push([sw('url(#key-hatch-dense)'),'Beyond a shared edge']);
+  rows.push([`<line x1="3" y1="13" x2="3" y2="1" stroke="${INK}" stroke-width="1.25"/><path d="M15,13 A12,12 0 0 0 3,1" fill="none" stroke="${INK}" stroke-width="0.5"/><rect x="0" y="12" width="26" height="2" fill="${INK}"/>`,'Door']);
+  rows.push([`<rect x="0" y="4" width="5" height="6" fill="${INK}"/><rect x="21" y="4" width="5" height="6" fill="${INK}"/><line x1="5" y1="5.5" x2="21" y2="5.5" stroke="${INK}" stroke-width="0.75"/><line x1="5" y1="8.5" x2="21" y2="8.5" stroke="${INK}" stroke-width="0.75"/>`,'Window']);
+  box.innerHTML=rows.map(([svg,label])=>`<svg viewBox="0 0 26 14" aria-hidden="true">${svg}</svg><span>${label}</span>`).join('');
 }
 
 // Resizable left sidebar — drag the divider; width persists per browser.
@@ -3253,12 +3312,14 @@ function updateTopoFlagsPanel(){
   const checks=flags&&Array.isArray(flags.checks)?flags.checks:null;
   if(!checks){section.style.display='none';el.innerHTML='';return;}
   section.style.display='block';
-  el.innerHTML=checks.map((chk)=>{
-    const ok=!!chk?.ok;
+  const sig=JSON.stringify(checks);
+  if(el.dataset.sig===sig)return;   // render() runs often; rebuild only on a change
+  el.dataset.sig=sig;
+  el.innerHTML='';
+  [...checks].sort((a,b)=>(a?.ok?1:0)-(b?.ok?1:0)).forEach((chk)=>{
     const label=FLAG_SENSOR_LABELS[chk?.sensor]||chk?.sensor||'?';
-    return `<div style="color:var(--ds-ink);margin-bottom:3px">${stateMark(ok,false)}`+
-      `${label} — ${chk?.detail??''}</div>`;
-  }).join('');
+    el.appendChild(readoutRow(!!chk?.ok,false,label,chk?.detail??'',null));
+  });
 }
 
 // ── boundary edge types (inter-tenancy / exterior / hallway) ────────────────
@@ -3268,7 +3329,12 @@ function updateTopoFlagsPanel(){
 // types (boundary_to_schema) — see docs/adaptation-process-model.md.
 const EDGE_TYPE_LABELS={external:'exterior',shared_wall:'inter-tenancy',facing_corridor:'hallway'};
 const EDGE_TYPE_ORDER=['external','shared_wall','facing_corridor'];
-const EDGE_TYPE_COLOURS={external:'#22c55e',shared_wall:'#64748b',facing_corridor:'#eab308'};
+// Edge-type swatches follow the strips drawn beyond each edge on the Unit tab: external an ink line, hallway the light hatch, inter-tenancy the dense hatch.
+const EDGE_TYPE_SWATCH={
+  external:'background:var(--ds-ink);height:2px;margin:4px 0',
+  facing_corridor:'background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--ds-ink) 30%,transparent) 0 1px,transparent 1px 6px);border:1px solid var(--ds-ink)',
+  shared_wall:'background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--ds-ink) 45%,transparent) 0 1px,transparent 1px 3px);border:1px solid var(--ds-ink)',
+};
 
 // ── interaction mode (2026-10-30) ───────────────────────────────────────────
 // setMode() is the only place mode is assigned. It clears the state of the
@@ -3387,9 +3453,12 @@ function measurePoint(lx,ly,shift){
   }
   const [qx,qy]=best?c2n(best.x,best.y):c2n(lx,ly);
   const q={x:qx,y:qy};
+  // On the floor plate, also keep the point in the plate frame (the renderer's frame), so a resize keeps it in place.
+  const T=activeTab==='fp'?getPlateTransform():null;
+  if(T&&T.scale){const [lx2,ly2]=n2c(qx,qy);q.pf=[(lx2-T.xOffset)/T.scale,(ly2-T.yOffset)/T.scale];}
   if(measureA&&!measureB&&shift){
     const horiz=Math.abs(q.x-measureA.x)>=Math.abs(q.y-measureA.y);
-    return{p:horiz?{x:q.x,y:measureA.y}:{x:measureA.x,y:q.y},snapped:!!best,locked:horiz?'h':'v',raw:q};
+    return{p:horiz?{x:q.x,y:measureA.y,pf:T&&measureA.pf?[q.pf[0],measureA.pf[1]]:undefined}:{x:measureA.x,y:q.y,pf:T&&measureA.pf?[measureA.pf[0],q.pf[1]]:undefined},snapped:!!best,locked:horiz?'h':'v',raw:q};
   }
   return{p:q,snapped:!!best,locked:null,raw:null};
 }
@@ -3398,7 +3467,20 @@ function updateMeasureHover(lx,ly,shift){
   measureHover=measureMode?measurePoint(lx,ly,shift):null;
 }
 // Read-only test hook: the measure points, the live hover and the drawn readout.
-window.__measure=()=>({measureA,measureB,measureHover,text:getMeasureText(),mpu:METRES_PER_UNIT,
+// Page position of a measure point (plate-frame position when it has one), for the tests.
+const measureScreen=(q)=>{
+  if(!q)return null;
+  const T=activeTab==='fp'?getPlateTransform():null;
+  const [lx,ly]=(q.pf&&T)?[q.pf[0]*T.scale+T.xOffset,q.pf[1]*T.scale+T.yOffset]:n2c(q.x,q.y);
+  const r=canvas.getBoundingClientRect(),k=r.width/cW;
+  return{x:r.left+((lx-cW/2)*viewport.zoom+cW/2+viewport.panX)*k,y:r.top+((ly-cH/2)*viewport.zoom+cH/2+viewport.panY)*k};
+};
+// Test hook: generated rooms as page-position polygons.
+window.__unitRooms=()=>{
+  const r=canvas.getBoundingClientRect(),k=r.width/cW;
+  return (generatedRooms||[]).map(rm=>({id:String(rm.id),poly:(rm.polygon||[]).map(p=>{const [lx,ly]=n2c(p[0],p[1]);return [r.left+((lx-cW/2)*viewport.zoom+cW/2+viewport.panX)*k,r.top+((ly-cH/2)*viewport.zoom+cH/2+viewport.panY)*k];})}));
+};
+window.__measure=()=>({measureA,measureB,measureHover,text:getMeasureText(),mpu:METRES_PER_UNIT,aScreen:measureScreen(measureA),bScreen:measureScreen(measureB),
   targets:getMeasureTargets().map(t=>{
     const r=canvas.getBoundingClientRect(),k=r.width/cW;
     const [nx,ny]=c2n(t.x,t.y);
@@ -3414,18 +3496,18 @@ function openEdgeTypePicker(edgeIdx,clientX,clientY){
   const cur=edgeTypes[edgeIdx]||'external';
   const el=document.createElement('div');
   el.style.cssText='position:fixed;z-index:9999;left:'+(clientX+8)+'px;top:'+(clientY+8)+'px;'+
-    'background:var(--bg2,#1e293b);border:1px solid var(--border2,#475569);border-radius:6px;padding:4px;'+
-    'box-shadow:0 4px 16px rgba(0,0,0,0.45);font-family:var(--mono,monospace);font-size:11px;min-width:140px';
+    'background:var(--ds-ground);border:1px solid var(--ds-ink);border-radius:0;padding:4px;'+
+    'font-family:var(--mono);font-size:11px;min-width:140px';
   EDGE_TYPE_ORDER.forEach((t)=>{
     const b=document.createElement('button');
     b.style.cssText='display:flex;align-items:center;gap:7px;width:100%;text-align:left;padding:4px 7px;'+
-      'background:transparent;border:none;border-radius:4px;color:var(--text,#e2e8f0);cursor:pointer;line-height:1.5';
+      'background:transparent;border:none;border-radius:0;color:var(--ds-ink);cursor:pointer;line-height:1.5';
     const dot=document.createElement('span');
-    dot.style.cssText='flex-shrink:0;width:10px;height:10px;border-radius:2px;background:'+EDGE_TYPE_COLOURS[t];
+    dot.style.cssText='flex-shrink:0;width:14px;height:10px;'+EDGE_TYPE_SWATCH[t];
     const lbl=document.createElement('span');
     lbl.textContent=(t===cur?'● ':'○ ')+EDGE_TYPE_LABELS[t];
     b.appendChild(dot);b.appendChild(lbl);
-    b.onmouseover=()=>{b.style.background='rgba(148,163,184,0.18)';};
+    b.onmouseover=()=>{b.style.background='var(--bg2)';};
     b.onmouseout=()=>{b.style.background='transparent';};
     b.onclick=()=>{edgeTypes[edgeIdx]=t;closeEdgeTypePicker();render();};
     el.appendChild(b);
@@ -3749,7 +3831,7 @@ async function runProposeMoves(){
   }catch(err){
     console.error('[stage2] moves/propose failed:',err);
     moveCandidates=[];
-    el.innerHTML=`<span style="color:#f87171">propose failed: ${err.message}</span>`;
+    el.innerHTML=`<span style="color:var(--ds-magenta)">propose failed: ${err.message}</span>`;
   }
 }
 
@@ -3768,8 +3850,8 @@ function renderMoveCandidates(){
     const parts=[];
     for(const d of c.delta||[]){
       const fx=d.rooms_fixed||[],br=d.rooms_broken||[];
-      if(fx.length)parts.push(`<span style="color:#15803d">${d.cleared?'clears':'fixes'} ${d.sensor} ${fx.map(roomLabelFor).join(', ')}</span>`);
-      if(br.length)parts.push(`<span style="color:#b91c1c">breaks ${d.sensor} ${br.map(roomLabelFor).join(', ')}</span>`);
+      if(fx.length)parts.push(`<span style="color:var(--ds-ink)">${d.cleared?'clears':'fixes'} ${d.sensor} ${fx.map(roomLabelFor).join(', ')}</span>`);
+      if(br.length)parts.push(`<span style="color:var(--ds-magenta)">breaks ${d.sensor} ${br.map(roomLabelFor).join(', ')}</span>`);
     }
     const tail=parts.length?parts.join(' · '):'no predicted gain';
     // SetPrecedence is predicted by a rollout; realised=false = step 2c found no
@@ -3853,17 +3935,17 @@ async function runFeasibilityCheck(){
       boundary_typed_edges:boundaryTypedEdgesPayload(),
     },{timeoutMs:10000});
     if(data.error)throw new Error(data.error);
-    const mark=(ok)=>ok?'<span style="color:#4ade80">✓</span>':'<span style="color:#f87171">✗</span>';
+    const mark=(ok)=>ok?'<span style="color:var(--ds-ink)">✓</span>':'<span style="color:var(--ds-magenta)">✗</span>';
     const verdict=data.feasible
-      ?'<span style="color:#4ade80;font-weight:600">✓ program can fit</span>'
-      :'<span style="color:#f87171;font-weight:600">✗ program does not fit</span>';
+      ?'<span style="color:var(--ds-ink);font-weight:600">✓ program can fit</span>'
+      :'<span style="color:var(--ds-magenta);font-weight:600">✗ program does not fit</span>';
     el.innerHTML=verdict
       +`<div>${mark(data.area.ok)} area: need ${data.area.required_m2} m², have ${data.area.available_m2} m²</div>`
       +`<div>${mark(data.frontage.ok)} frontage: need ${data.frontage.required_m} m, have ${data.frontage.available_m} m</div>`
       +`<div style="color:var(--muted)">program: ${data.program.join(', ')}</div>`;
     console.log('[feasibility]',data);
   }catch(err){
-    el.innerHTML='<span style="color:#f87171">check failed: '+err.message+'</span>';
+    el.innerHTML='<span style="color:var(--ds-magenta)">check failed: '+err.message+'</span>';
     console.error('feasibility_check failed:',err);
   }
 }
@@ -4035,7 +4117,7 @@ canvas.addEventListener('click',e=>{
   // branch resets instead of appending a 3rd point).
   if(measureMode){
     const h=measurePoint(cx,cy,e.shiftKey);
-    const pt={x:h.p.x,y:h.p.y};
+    const pt={x:h.p.x,y:h.p.y,pf:h.p.pf};
     if(!measureA||measureB){measureA=pt;measureB=null;}
     else measureB=pt;
     measureLast={lx:cx,ly:cy};

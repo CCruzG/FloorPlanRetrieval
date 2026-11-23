@@ -545,7 +545,7 @@ export function createRenderPipeline({
     const el=document.getElementById('comfy-status');
     if(!el)return;
     el.textContent=msg;
-    el.style.color=isError?'#b91c1c':'#4b5563';
+    el.style.color=isError?'var(--ds-magenta)':'var(--muted)';
   }
 
   function getWorkflowNodeTypes(parsed){
