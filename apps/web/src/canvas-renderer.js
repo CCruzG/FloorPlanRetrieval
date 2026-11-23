@@ -39,9 +39,60 @@ function readPalette(){
     ink:rgba(ink,1),ground:rgba(ground,1),
     inkA:(a)=>rgba(ink,a),groundA:(a)=>rgba(ground,a),
     inkRgb:ink,mono,
+    magenta:cssVar('--ds-magenta')||'#EC008C',   // a room fails a sensor
+    cyan:cssVar('--ds-cyan')||'#00AEEF',         // selection, agent and search changes
     key:ink.join(',')+'|'+ground.join(','),
   };
 }
+// ---- State bands -------------------------------------------------------------
+// Magenta = a room fails a sensor; cyan = selected. Both are a band 1.5 px wide just inside the wall face:
+// the room interior (room minus wall poche, mm) is outlined at 3 px and clipped to itself, so 1.5 px shows.
+const BAND_PX=1.5;
+const INTERIORS=new WeakMap();   // wall geometry -> Map(room id -> interior rings, mm)
+function roomInterior(walls,id,polyMm){
+  const CL=globalThis.ClipperLib;
+  if(!walls||!CL)return [polyMm];
+  let m=INTERIORS.get(walls);
+  if(!m){m=new Map();INTERIORS.set(walls,m);}
+  const key=String(id);
+  if(m.has(key))return m.get(key);
+  const K=100;
+  const path=(poly)=>poly.map(([x,y])=>({X:Math.round(x*K),Y:Math.round(y*K)}));
+  const cl=new CL.Clipper();
+  cl.AddPaths([path(polyMm)],CL.PolyType.ptSubject,true);
+  cl.AddPaths((walls.wallPolygons||[]).map(path),CL.PolyType.ptClip,true);
+  const sol=new CL.Paths();
+  cl.Execute(CL.ClipType.ctDifference,sol,CL.PolyFillType.pftNonZero,CL.PolyFillType.pftEvenOdd);
+  const rings=sol.map((p)=>p.map(({X,Y})=>[X/K,Y/K])).filter((r)=>r.length>=3);
+  m.set(key,rings);
+  return rings;
+}
+// Stroke the rings (canvas px) as a band inside them. dashed: cyan over a failing room, so the magenta shows between.
+function strokeBand(c,rings,colour,dashed){
+  if(!rings||!rings.length)return;
+  c.save();
+  c.beginPath();
+  rings.forEach((ring)=>{ring.forEach(([x,y],i)=>{i?c.lineTo(x,y):c.moveTo(x,y);});c.closePath();});
+  c.clip('evenodd');
+  c.strokeStyle=colour;c.lineWidth=2*BAND_PX/curZoom;c.lineJoin='miter';
+  c.setLineDash(dashed?[3/curZoom,4/curZoom]:[]);
+  c.stroke();
+  c.restore();
+}
+// Bands for a set of rooms: failing in magenta, selected in cyan (dashed when the room also fails).
+// rooms: [{id, polyMm}]; map: mm -> canvas px.
+function drawStateBands(c,rooms,walls,map,failing,selected){
+  rooms.forEach(({id,polyMm})=>{
+    const base=String(id).split('/')[0];
+    const fails=!!failing&&failing.has(base);
+    const sel=!!selected&&(selected.has(String(id))||selected.has(base));
+    if(!fails&&!sel)return;
+    const rings=roomInterior(walls,id,polyMm).map((r)=>r.map(map));
+    if(fails)strokeBand(c,rings,PAL.magenta,false);
+    if(sel)strokeBand(c,rings,PAL.cyan,fails);
+  });
+}
+
 // A diagonal hatch as a canvas pattern. The tile is drawn once per colour and spacing.
 function hatchPattern(c,spacing,alpha){
   const dpr=window.devicePixelRatio||1;
@@ -263,6 +314,7 @@ export function createCanvasRenderer({
       generatedEdges,
       generatedRoomEdges,
       generatedWalls,
+      generatedFailing,
       measureMode,
       measureA,
       measureB,
@@ -292,7 +344,7 @@ export function createCanvasRenderer({
     // Plate overlay only on the Floor plate tab (2026-11-09): elsewhere it hid the
     // unit opened from an assembled plate and its retrieved plan.
     if(activeTab==='fp'&&devMode?.enabled&&devMode?.showFloorPlateOverlay&&floorPlateState){
-      renderFloorPlate(ctx,floorPlateState,cW,cH,devMode);
+      renderFloorPlate(ctx,floorPlateState,cW,cH,devMode,fpLibOverlay);
       ctx.restore();
       drawScaleBar(ctx,cW,cH,vpZoom);
       if(fpLibOverlay)drawNorthArrow(ctx,cW,cH,fpLibOverlay.northDeg);
@@ -426,7 +478,7 @@ export function createCanvasRenderer({
         i===0?ctx.moveTo(cx,cy):ctx.lineTo(cx,cy);
       });
       ctx.closePath();
-      ctx.fillStyle='rgba(59,130,246,0.04)';
+      ctx.fillStyle=PAL.inkA(0.04);
       ctx.fill();
     }
 
@@ -479,20 +531,19 @@ export function createCanvasRenderer({
           const noLight=rr.daylight_ok===false;
           const noAccess=rr.access_ok===false;
           if(!underMin&&!noLight&&!noAccess)return;
-          // Outline red for a dimensional failure, amber for a daylight-only one,
-          // violet for an access-only one (most-severe wins the outline).
+          // Every failure (size, daylight, access) is magenta; the tag glyph tells them apart.
           ctx.beginPath();
           room.polygon.forEach((p,i)=>{const[px,py]=toPx(p);i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);});
           ctx.closePath();
-          ctx.fillStyle=underMin?'rgba(239,68,68,0.16)':noLight?'rgba(245,158,11,0.16)':'rgba(168,85,247,0.16)';ctx.fill();
-          ctx.strokeStyle=underMin?'#ef4444':noLight?'#f59e0b':'#a855f7';ctx.lineWidth=2.5;ctx.setLineDash([]);ctx.stroke();
+          ctx.fillStyle=PAL.magenta;ctx.globalAlpha=0.16;ctx.fill();ctx.globalAlpha=1;
+          ctx.strokeStyle=PAL.magenta;ctx.lineWidth=2.5;ctx.setLineDash([]);ctx.stroke();
           const cx=room.polygon.reduce((a,p)=>a+p[0],0)/room.polygon.length;
           const cy=room.polygon.reduce((a,p)=>a+p[1],0)/room.polygon.length;
           const[tx,ty]=toPx([cx,cy]);
           const tags=[];
-          if(underMin)tags.push([`▲ ${rr.label} ${rr.area_m2}/${rr.min_area_m2}m²`,'rgba(239,68,68,0.92)']);
-          if(noLight)tags.push([`☼ ${rr.label} no daylight`,'rgba(245,158,11,0.95)']);
-          if(noAccess)tags.push([`↛ ${rr.label} no access`,'rgba(168,85,247,0.95)']);
+          if(underMin)tags.push([`▲ ${rr.label} ${rr.area_m2}/${rr.min_area_m2}m²`,PAL.magenta]);
+          if(noLight)tags.push([`☼ ${rr.label} no daylight`,PAL.magenta]);
+          if(noAccess)tags.push([`↛ ${rr.label} no access`,PAL.magenta]);
           ctx.font='9px monospace';ctx.textAlign='center';
           tags.forEach((tg,ti)=>{
             const top=ty-7+ti*16;
@@ -548,7 +599,7 @@ export function createCanvasRenderer({
         const line=(p,q,pinned)=>{
           const[ax,ay]=toPx(p),[bx,by]=toPx(q);
           ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);
-          ctx.strokeStyle=pinned?'rgba(217,119,6,0.85)':'rgba(51,65,85,0.55)';
+          ctx.strokeStyle=pinned?PAL.inkA(0.85):PAL.inkA(0.4);
           ctx.lineWidth=pinned?1.5:1;ctx.setLineDash(pinned?[]:[4,3]);ctx.stroke();
         };
         gx.forEach((x,k)=>line([x,y0],[x,y1],pinX.has(k)));
@@ -565,8 +616,10 @@ export function createCanvasRenderer({
       });
       // Without walls (draw walls off) an outline separates the rooms.
       if(!drawnWalls)genRoomsPx.forEach(({px})=>{polyPath(ctx,px);ctx.strokeStyle=PAL.ink;ctx.lineWidth=1;ctx.setLineDash([]);ctx.stroke();});
+      const mapMm=([x,y])=>toPx([x/MM_UNIT,y/MM_UNIT]);
+      drawStateBands(ctx,genRoomsPx.map(({room})=>({id:room.id,polyMm:room.polygon.map(([x,y])=>[x*MM_UNIT,y*MM_UNIT])})),
+        drawnWalls?generatedWalls:null,mapMm,generatedFailing,new Set((graphSelection||[]).map(String)));
       if(drawnWalls){
-        const mapMm=([x,y])=>toPx([x/MM_UNIT,y/MM_UNIT]);
         drawWallGeometry(ctx,generatedWalls,mapMm,PAL.ink,null,PAL.ink,0.75);
         drawDoorSymbols(ctx,generatedWalls,mapMm,genRoomsPx.map(({kind,px})=>({px,kind})));
       }
@@ -591,15 +644,15 @@ export function createCanvasRenderer({
           if(!cb||!cb.rect)return;
           const[ax,ay]=toPx([cb.rect[0],cb.rect[1]]),[bx,by]=toPx([cb.rect[2],cb.rect[3]]);
           const good=cb.meets&&cb.intact;
-          ctx.strokeStyle=good?'rgba(22,163,74,0.95)':'rgba(220,38,38,0.95)';
-          ctx.fillStyle=good?'rgba(22,163,74,0.08)':'rgba(220,38,38,0.10)';
+          ctx.strokeStyle=good?PAL.ink:PAL.magenta;
+          ctx.fillStyle=good?PAL.inkA(0.05):PAL.magenta;ctx.globalAlpha=good?1:0.10;
           ctx.lineWidth=2;ctx.setLineDash([6,3]);
           const x=Math.min(ax,bx),y=Math.min(ay,by),w=Math.abs(bx-ax),h=Math.abs(by-ay);
-          ctx.fillRect(x+2,y+2,w-4,h-4);ctx.strokeRect(x+2,y+2,w-4,h-4);
+          ctx.fillRect(x+2,y+2,w-4,h-4);ctx.globalAlpha=1;ctx.strokeRect(x+2,y+2,w-4,h-4);
           if(cb.w_mm!=null&&cb.h_mm!=null){
             const txt=`${(cb.w_mm/1000).toFixed(2)}×${(cb.h_mm/1000).toFixed(2)} / ${(cb.min_edge_mm/1000).toFixed(1)}${cb.intact?'':' cut'}${(cb.relaxed||[]).length?' relaxed '+cb.relaxed.join(''):''}`;
             ctx.font='9px monospace';ctx.textAlign='left';
-            ctx.fillStyle=good?'rgba(21,128,61,1)':'rgba(185,28,28,1)';
+            ctx.fillStyle=good?PAL.ink:PAL.magenta;
             ctx.fillText(txt,x+5,y+12);
           }
         });
@@ -610,7 +663,7 @@ export function createCanvasRenderer({
       // where its placed core moved it — how far placement departs from retrieval.
       const PL=G&&G.placement&&G.placement.rooms;
       if(PL){
-        ctx.save();ctx.strokeStyle='rgba(124,58,237,0.9)';ctx.fillStyle='rgba(124,58,237,0.9)';ctx.lineWidth=1.5;
+        ctx.save();ctx.strokeStyle=PAL.cyan;ctx.fillStyle=PAL.cyan;ctx.lineWidth=1.5;
         Object.values(PL).forEach((v)=>{
           if(!v||!v.from||!v.to||(v.moved_m||0)<0.05)return;
           const[ax,ay]=toPx(v.from),[bx,by]=toPx(v.to);
@@ -685,10 +738,10 @@ export function createCanvasRenderer({
       boundary.forEach(({x,y})=>{
         const [vx,vy]=n2c(x,y);
         const nearH=g&&Math.abs(gy-y)<0.004;
-        ctx.strokeStyle=nearH?'rgba(251,146,60,0.85)':'rgba(100,116,139,0.35)';
+        ctx.strokeStyle=nearH?PAL.inkA(0.85):PAL.inkA(0.25);
         ctx.beginPath();ctx.moveTo(-99999,vy);ctx.lineTo(99999,vy);ctx.stroke();
         const nearV=g&&Math.abs(gx-x)<0.004;
-        ctx.strokeStyle=nearV?'rgba(251,146,60,0.85)':'rgba(100,116,139,0.35)';
+        ctx.strokeStyle=nearV?PAL.inkA(0.85):PAL.inkA(0.25);
         ctx.beginPath();ctx.moveTo(vx,-99999);ctx.lineTo(vx,99999);ctx.stroke();
       });
       ctx.restore();
@@ -818,14 +871,14 @@ export function createCanvasRenderer({
       const [ax,ay]=n2c(measureA.x,measureA.y),[bx,by]=n2c(end.x,end.y);
       ctx.save();
       ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);
-      ctx.strokeStyle=measureB?'#dc2626':'rgba(220,38,38,0.55)';
+      ctx.strokeStyle=measureB?PAL.ink:PAL.inkA(0.55);
       ctx.lineWidth=1.5;ctx.setLineDash(measureB?[]:[5,4]);ctx.stroke();ctx.setLineDash([]);
       [[ax,ay],[bx,by]].forEach(([px,py])=>{
-        ctx.beginPath();ctx.arc(px,py,3.5,0,Math.PI*2);ctx.fillStyle='#dc2626';ctx.fill();
+        ctx.beginPath();ctx.arc(px,py,3.5,0,Math.PI*2);ctx.fillStyle=PAL.ink;ctx.fill();
       });
       const lenM=Math.hypot(end.x-measureA.x,end.y-measureA.y)*METRES_PER_UNIT;
       const mx=(ax+bx)/2,my=(ay+by)/2-9;
-      ctx.font='11px monospace';ctx.fillStyle='#dc2626';ctx.textAlign='center';
+      ctx.font='11px monospace';ctx.fillStyle=PAL.ink;ctx.textAlign='center';
       ctx.fillText(lenM.toFixed(2)+' m',mx,my);
       ctx.restore();
     }
@@ -842,19 +895,30 @@ export function createCanvasRenderer({
         return [(ax+bx)/2,(ay+by)/2,bx-ax,by-ay];
       };
       if(fpLibOverlay.streetMode&&hoveredEdge!==null&&!fpLibOverlay.streetEdges.includes(hoveredEdge)){
-        edgeLine(hoveredEdge,6,'rgba(217,119,6,0.45)',[8/vpZoom,5/vpZoom]);
+        edgeLine(hoveredEdge,4,PAL.inkA(0.35),[8/vpZoom,5/vpZoom]); // street frontage is a plate property, not a selection: ink, not cyan
       }
       for(const streetEdge of fpLibOverlay.streetEdges){
-        const [mx,my,ex,ey]=edgeLine(streetEdge,8,'#d97706',[]);
+        const [mx,my,ex,ey]=edgeLine(streetEdge,4,PAL.ink,[10/vpZoom,6/vpZoom]);
         const eL=Math.hypot(ex,ey)||1;
         // outward-ish label offset: away from the plate centroid
         const cxm=boundary.reduce((t,p)=>t+n2c(p.x,p.y)[0],0)/boundary.length;
         const cym=boundary.reduce((t,p)=>t+n2c(p.x,p.y)[1],0)/boundary.length;
         let nx=-ey/eL,ny=ex/eL;
         if(nx*(mx-cxm)+ny*(my-cym)<0){nx=-nx;ny=-ny;}
+        // STREET sits beyond the edge-length dimension (drawDimOutside), so the two never overlap:
+        // wall half + gap + the dimension's extent along the normal, then a gap and STREET's own half-extent.
         ctx.save();
-        ctx.font=`bold ${11/vpZoom}px monospace`;ctx.fillStyle='#b45309';ctx.textAlign='center';ctx.textBaseline='middle';
-        ctx.fillText('STREET',mx+nx*16/vpZoom,my+ny*16/vpZoom);
+        const a=boundary[streetEdge],b=boundary[(streetEdge+1)%boundary.length];
+        const lenTxt=(Math.hypot(b.x-a.x,b.y-a.y)*METRES_PER_UNIT).toFixed(1)+' m';
+        const pxPerM=(n2c(1,0)[0]-n2c(0,0)[0])/METRES_PER_UNIT;
+        ctx.font=`400 ${10/vpZoom}px ${PAL.mono}`;
+        const dimHw=ctx.measureText(lenTxt).width/2,dimHh=5/vpZoom;
+        ctx.font=`600 ${10.5/vpZoom}px ${PAL.mono}`;
+        const stHw=ctx.measureText('STREET').width/2,stHh=5.5/vpZoom;
+        const ext=(hw,hh)=>Math.abs(nx)*hw+Math.abs(ny)*hh;
+        const d=0.1*pxPerM+4/vpZoom+2*ext(dimHw,dimHh)+6/vpZoom+ext(stHw,stHh);
+        ctx.fillStyle=PAL.ink;ctx.textAlign='center';ctx.textBaseline='middle';
+        ctx.fillText('STREET',mx+nx*d,my+ny*d);
         ctx.restore();
       }
     }
@@ -967,7 +1031,7 @@ export function createCanvasRenderer({
     c.restore();
   }
 
-  function renderFloorPlate(c,state,W,H,devMode={}){
+  function renderFloorPlate(c,state,W,H,devMode={},overlay=null){
     const floorPlate=state?.floor_plate||state;
     const boundary=floorPlate?.boundary;
     if(!Array.isArray(boundary)||boundary.length<3)return;
@@ -1091,7 +1155,21 @@ export function createCanvasRenderer({
     }
 
     if(showUnitBoundaries){
-      (floorPlate.units||[]).forEach((unit,unitIdx)=>{
+      const wallPx=(Math.max(spanX,spanY)>1000?200:200/(METRES_PER_UNIT*1000))*scale;
+      const drawUnitHalo=(unit)=>{
+        if(overlay?.selectedUnit==null||unit.id!==overlay.selectedUnit||!Array.isArray(unit.polygon)||unit.polygon.length<3)return;
+        c.save();
+        polyPath(c,unit.polygon.map(t));
+        c.strokeStyle=PAL.cyan;c.lineWidth=wallPx+3/curZoom;c.lineJoin='miter';c.setLineDash([]);
+        c.stroke();
+        c.restore();
+      };
+      // The selected unit is drawn last, so its halo is not covered by a neighbour's room tones.
+      const unitOrder=(floorPlate.units||[]).map((_u,i)=>i);
+      const selUnitId=overlay?.selectedUnit??null;
+      if(selUnitId!=null)unitOrder.sort((a,b)=>((floorPlate.units[a].id===selUnitId)-(floorPlate.units[b].id===selUnitId)));
+      unitOrder.forEach((unitIdx)=>{
+        const unit=floorPlate.units[unitIdx];
         const poly=unit.polygon;
 
         // Plate composition: the unit's generated rooms (floorPlate.composed[unitIdx], mm), toned by
@@ -1101,6 +1179,7 @@ export function createCanvasRenderer({
         const [ux,uy]=t(centroid(poly));
         if(!composedRooms.length){
           // No generated layout yet: the unit outline in ink, with its name and area.
+          drawUnitHalo(unit);
           drawPoly(poly,{fill:null,stroke:PAL.ink,lineWidth:1.25});
         }else{
           const roomsPx=composedRooms.filter((room)=>Array.isArray(room.polygon)&&room.polygon.length>=3)
@@ -1109,27 +1188,35 @@ export function createCanvasRenderer({
             const fillS=roomFillStyle(c,kind);
             if(fillS){polyPath(c,px);c.fillStyle=fillS;c.fill();}
           });
+          // Selected unit: a cyan halo around its outer wall (external wall 200 mm + 3 px), under the walls.
+          drawUnitHalo(unit);
+          // Failing rooms: a magenta band inside the wall face.
+          if(composedUnit.failing?.length){
+            drawStateBands(c,composedRooms.filter((r)=>Array.isArray(r.polygon)&&r.polygon.length>=3).map((r)=>({id:r.id,polyMm:r.polygon})),
+              composedUnit.walls,t,new Set(composedUnit.failing),null);
+          }
           if(composedUnit.walls){
             drawWallGeometry(c,composedUnit.walls,t,PAL.ink,null,PAL.ink,0.75);
             drawDoorSymbols(c,composedUnit.walls,t,roomsPx.map(({kind,px})=>({px,kind})));
           }else{
             roomsPx.forEach(({px})=>{polyPath(c,px);c.strokeStyle=PAL.ink;c.lineWidth=1;c.setLineDash([]);c.stroke();});
           }
-          // The unit tag takes the living room's label slot (the largest living room).
+          // As in the mockup: the largest living room carries the unit tag as its main label
+          // ("U1 2B1b 5/7"), with LIV on a muted line underneath. Other rooms keep their own label.
           const living=roomsPx.filter((r)=>r.kind==='living')
             .sort((a,b)=>polygonArea(b.room.polygon)-polygonArea(a.room.polygon))[0];
+          const tag=composedUnit.badge;
           roomsPx.forEach((entry)=>{
-            if(entry===living)return;
+            if(entry===living&&tag)return;
             const lp=labelPoint(entry.px);
             if(lp.r*curZoom<12)return;
             drawLabel(c,KIND_ABBR[entry.kind]||String(entry.room.label||'').slice(0,4).toUpperCase(),lp.p[0],lp.p[1]+4/curZoom);
           });
-          const tag=composedUnit.badge;
           if(tag){
             const anchor=living?labelPoint(living.px).p:[ux,uy];
             const name=tag.tag||String(tag.text||'').toUpperCase();
-            drawLabel(c,name,anchor[0],anchor[1]-4/curZoom,{size:11});
-            if(tag.score)drawLabel(c,tag.score,anchor[0],anchor[1]+10/curZoom,{weight:400,fill:PAL.inkA(0.6)});
+            drawLabel(c,tag.score?`${name} ${tag.score}`:name,anchor[0],anchor[1]-4/curZoom,{size:11});
+            if(living)drawLabel(c,'LIV',anchor[0],anchor[1]+10/curZoom,{weight:400,fill:PAL.inkA(0.6)});
           }
         }
 
@@ -1239,13 +1326,7 @@ export function createCanvasRenderer({
             // (no daylight / no access) is seen, not read as an id. Base fill
             // stays visible underneath so the room type is still legible.
             if(Array.isArray(room.flags)&&room.flags.length){
-              c.fillStyle='rgba(220,38,38,0.40)';
-              c.fill();
-              c.strokeStyle='rgba(185,28,28,0.95)';
-              c.lineWidth=2;
-              c.setLineDash([5,3]);
-              c.stroke();
-              c.setLineDash([]);
+              strokeBand(c,[rpoly.map(t)],PAL.magenta,false);
             }
           });
         }
@@ -1254,7 +1335,7 @@ export function createCanvasRenderer({
 
     if(showCommonAreas){
       (floorPlate.unresolved_regions||[]).forEach((region)=>{
-        drawPoly(region,{fill:'rgba(255,242,0,0.55)',stroke:'rgba(161,98,7,0.95)',lineWidth:1.5,dash:[4,3]});
+        drawPoly(region,{fill:PAL.inkA(0.12),stroke:PAL.ink,lineWidth:1.5,dash:[4,3]});
       });
     }
 
@@ -1271,7 +1352,7 @@ export function createCanvasRenderer({
         c.beginPath();
         c.moveTo(x1,y1);
         c.lineTo(x2,y2);
-        c.strokeStyle='rgba(30,64,175,0.85)';
+        c.strokeStyle=PAL.inkA(0.85);
         c.lineWidth=1.5;
         c.setLineDash([6,4]);
         c.stroke();
@@ -1280,22 +1361,22 @@ export function createCanvasRenderer({
 
       (activeOffset.apartment_strips||[]).forEach((strip)=>{
         (strip.polygons||[]).forEach((poly)=>{
-          drawPoly(poly,{fill:'rgba(34,197,94,0.08)',stroke:'rgba(22,163,74,0.45)',lineWidth:1,dash:[3,2]});
+          drawPoly(poly,{fill:PAL.inkA(0.04),stroke:PAL.inkA(0.45),lineWidth:1,dash:[3,2]});
         });
       });
 
       (activeOffset.corner_bays||[]).forEach((bay)=>{
-        drawPoly(bay.polygon,{fill:'rgba(249,115,22,0.15)',stroke:'rgba(194,65,12,0.75)',lineWidth:1,dash:[2,2]});
+        drawPoly(bay.polygon,{fill:PAL.inkA(0.08),stroke:PAL.inkA(0.75),lineWidth:1,dash:[2,2]});
       });
 
       (activeOffset.inner_polygons||[]).forEach((region)=>{
-        drawPoly(region.polygon,{fill:'rgba(59,130,246,0.08)',stroke:'rgba(37,99,235,0.9)',lineWidth:1.5,dash:[6,3]});
+        drawPoly(region.polygon,{fill:PAL.inkA(0.04),stroke:PAL.ink,lineWidth:1.5,dash:[6,3]});
       });
 
       const primary=activeOffset.primary_inner_polygon;
       if(primary?.polygon?.length){
         const [cx,cy]=t(centroid(primary.polygon));
-        c.fillStyle='rgba(30,64,175,0.9)';
+        c.fillStyle=PAL.ink;
         c.font='9px monospace';
         c.textAlign='center';
         c.fillText(`offset ${activeOffset.depth_m?.toFixed?.(1)??'n/a'}m`,cx,cy-8);
@@ -1449,9 +1530,9 @@ export function createCanvasRenderer({
       c.fillStyle=showClipped&&room.clipped?col+'88':col+(dark?'cc':'bb');
       c.fill();
       if(ri===hiliteRoom){
-        c.strokeStyle='#f59e0b';c.lineWidth=2.5;c.setLineDash([]);c.stroke();
+        c.strokeStyle=PAL.cyan;c.lineWidth=2.5;c.setLineDash([]);c.stroke();
       }else if(showClipped&&room.clipped){
-        c.strokeStyle='#f59e0b';c.lineWidth=1.5;c.setLineDash([3,2]);c.stroke();c.setLineDash([]);
+        c.strokeStyle=PAL.ink;c.lineWidth=1.5;c.setLineDash([3,2]);c.stroke();c.setLineDash([]);
       }else{
         c.strokeStyle='#00000020';c.lineWidth=0.5;c.stroke();
       }
@@ -1480,7 +1561,7 @@ export function createCanvasRenderer({
       if(hr&&hr.polygon){
         const poly=hr.polygon,n=poly.length;
         const axis=hoveredRoom.edgeAxis,cv=hoveredRoom.coordValue;
-        c.strokeStyle='rgba(245,158,11,0.9)';c.lineWidth=2.5;c.setLineDash([]);
+        c.strokeStyle=PAL.ink;c.lineWidth=2.5;c.setLineDash([]);
         for(let i=0;i<n;i++){
           const [px1,py1]=poly[i],[px2,py2]=poly[(i+1)%n];
           const match=axis==='h'?Math.abs((py1+py2)/2-cv)<1e-4:Math.abs((px1+px2)/2-cv)<1e-4;
@@ -1894,15 +1975,15 @@ export function createCanvasRenderer({
       const ux=dx/len,uy=dy/len;
       const HEAD=10,WING=5;
       c.beginPath();c.moveTo(fx,fy);c.lineTo(tx,ty);
-      c.strokeStyle='rgba(239,68,68,0.85)';c.lineWidth=2;c.setLineDash([4,3]);c.stroke();c.setLineDash([]);
+      c.strokeStyle=PAL.cyan;c.lineWidth=2;c.setLineDash([4,3]);c.stroke();c.setLineDash([]);
       c.beginPath();
       c.moveTo(tx,ty);
       c.lineTo(tx-HEAD*ux+WING*uy,ty-HEAD*uy-WING*ux);
       c.lineTo(tx-HEAD*ux-WING*uy,ty-HEAD*uy+WING*ux);
       c.closePath();
-      c.fillStyle='rgba(239,68,68,0.85)';c.fill();
+      c.fillStyle=PAL.cyan;c.fill();
       c.beginPath();c.arc(fx,fy,3,0,Math.PI*2);
-      c.fillStyle='rgba(239,68,68,0.65)';c.fill();
+      c.fillStyle=PAL.cyan;c.fill();
     });
     c.restore();
   }
@@ -1925,7 +2006,7 @@ export function createCanvasRenderer({
       c.beginPath();
       room.polygon.forEach((pt,i)=>{const [cx,cy]=t(pt);i===0?c.moveTo(cx,cy):c.lineTo(cx,cy);});
       c.closePath();
-      c.strokeStyle='rgba(34,197,94,0.9)';
+      c.strokeStyle=PAL.cyan;
       c.lineWidth=2;c.setLineDash([4,2]);c.stroke();c.setLineDash([]);
     });
   }

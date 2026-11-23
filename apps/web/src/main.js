@@ -129,6 +129,16 @@ function generatedWallsFor(resp){
   return _wallCache.get(resp);
 }
 
+// Room ids that fail a sensor in a /generate sensors block (base ids: r_2/primary belongs to r_2).
+function failingRoomIds(sensors){
+  const out=new Set();
+  for(const c of (sensors&&Array.isArray(sensors.checks)?sensors.checks:[])){
+    if(!c||c.ok||c.skipped)continue;
+    for(const r of (c.failing_rooms||c.rooms||[]))out.add(String(r).split('/')[0]);
+  }
+  return out;
+}
+
 // Stage 2 (agent harness, moves) — the session's SetConnection edits, applied
 // (in order) to the Spec on every /generate call via `connections`, and the
 // candidates /moves/propose last returned (cleared whenever the plan the
@@ -2908,6 +2918,7 @@ function getActiveFPState(){
     generatedEdges,
     generatedRoomEdges,
     generatedWalls:generatedWallsFor(lastGenResp),
+    generatedFailing:failingRoomIds(lastGenResp?.sensors),
     measureMode,
     measureA,
     measureB,
@@ -3105,21 +3116,21 @@ function updateCanvasHud(){
   const el=document.getElementById('canvas-hud');
   if(!el)return;
   const lines=[];
-  if(areaM2!=null)lines.push(['<span style="font-size:13px;font-weight:600">boundary: '+areaM2.toFixed(1)+' m²</span>','#1e293b']);
-  if(graphSelection.length===1)lines.push(['swap: pick a 2nd room','#2563eb']);
-  else if(graphSelection.length===2)lines.push(['swap: '+graphSelection.join(' ↔ '),'#2563eb']);
+  if(areaM2!=null)lines.push(['<span style="font-size:13px;font-weight:600">boundary: '+areaM2.toFixed(1)+' m²</span>','var(--ds-ink)']);
+  if(graphSelection.length===1)lines.push(['swap: pick a 2nd room','var(--ds-cyan)']);
+  else if(graphSelection.length===2)lines.push(['swap: '+graphSelection.join(' ↔ '),'var(--ds-cyan)']);
   const rep=arapDebugReport;
   if(rep){
-    lines.push([rep.feasible?'✓ feasible':'✗ not feasible',rep.feasible?'#4ade80':'#f87171']);
+    lines.push([rep.feasible?'✓ feasible':'✗ not feasible',rep.feasible?'var(--ds-ink)':'var(--ds-magenta)']);
     const under=(rep.rooms||[]).filter(r=>!r.ok).map(r=>r.label);
-    if(under.length)lines.push(['under-min: '+under.join(', '),'#f87171']);
-    if((rep.no_daylight||[]).length)lines.push(['no-daylight: '+rep.no_daylight.join(', '),'#d97706']);
-    if((rep.no_access||[]).length)lines.push(['no-access: '+rep.no_access.join(', '),'#a855f7']);
-    if((rep.clipped_out_rooms||[]).length)lines.push(['clipped-out: '+rep.clipped_out_rooms.join(', '),'#f87171']);
-    if(rep.enclosures)lines.push(['enclosures: '+rep.enclosures,'#f87171']);
-    if(rep.clip_splits)lines.push(['clip-splits: '+rep.clip_splits,'#f87171']);
-    if((rep.dropped_adjacencies||[]).length)lines.push(['dropped-adj: '+rep.dropped_adjacencies.join(', '),'#d97706']);
-    lines.push([`${rep.mode} · grid ${(rep.grid||[]).join('×')} · rot ${rep.rotation_deg||0}°`,'#64748b']);
+    if(under.length)lines.push(['under-min: '+under.join(', '),'var(--ds-magenta)']);
+    if((rep.no_daylight||[]).length)lines.push(['no-daylight: '+rep.no_daylight.join(', '),'var(--ds-ink)']);
+    if((rep.no_access||[]).length)lines.push(['no-access: '+rep.no_access.join(', '),'var(--ds-magenta)']);
+    if((rep.clipped_out_rooms||[]).length)lines.push(['clipped-out: '+rep.clipped_out_rooms.join(', '),'var(--ds-magenta)']);
+    if(rep.enclosures)lines.push(['enclosures: '+rep.enclosures,'var(--ds-magenta)']);
+    if(rep.clip_splits)lines.push(['clip-splits: '+rep.clip_splits,'var(--ds-magenta)']);
+    if((rep.dropped_adjacencies||[]).length)lines.push(['dropped-adj: '+rep.dropped_adjacencies.join(', '),'var(--ds-ink)']);
+    lines.push([`${rep.mode} · grid ${(rep.grid||[]).join('×')} · rot ${rep.rotation_deg||0}°`,'var(--ds-ink)']);
   }
   if(!lines.length){el.style.display='none';el.innerHTML='';return;}
   el.style.display='block';
@@ -3134,6 +3145,13 @@ const FLAG_SENSOR_LABELS={reachability:'reachability',access_typed:'access typin
 // Stage-1: render the scored sensor registry returned by /generate. Shows the
 // hard/soft kind, pass/fail, signed margin and detail, plus the gates/soft-score
 // summary. Pure consumption; hides when absent.
+// Readout list mark: a magenta square for a failing item, a hollow ink square for a passing one,
+// a dash for a skipped one.
+function stateMark(ok,skipped){
+  if(skipped)return '<span style="display:inline-block;width:9px;margin-right:5px;text-align:center">–</span>';
+  const box=ok?'border:1px solid var(--ds-ink)':'background:var(--ds-magenta)';
+  return `<span style="display:inline-block;width:9px;height:9px;box-sizing:border-box;${box};margin-right:5px"></span>`;
+}
 function renderStage1Sensors(sensors){
   const label=document.getElementById('stage1-sensors-label');
   const el=document.getElementById('stage1-sensors');
@@ -3142,17 +3160,15 @@ function renderStage1Sensors(sensors){
   if(!checks){if(label)label.style.display='none';el.innerHTML='';return;}
   if(label)label.style.display='';
   const s=sensors.summary||{};
-  const head=`<div style="margin-bottom:4px;color:${s.gates_pass?'#4ade80':'#f87171'}">`+
+  const head=`<div style="margin-bottom:4px;color:var(--ds-ink)">`+
     `${s.gates_pass?'✓ gates pass':'✗ gates fail'} · ${s.passed}/${s.total} sensors · soft ${s.soft_score}</div>`;
   const rows=checks.map((chk)=>{
     const ok=!!chk?.ok,skipped=!!chk?.skipped;
     const name=FLAG_SENSOR_LABELS[chk?.sensor]||chk?.sensor||'?';
     const kind=chk?.kind==='soft'?'soft':'hard';
-    const mark=skipped?'–':(ok?'✓':'✗');
-    const colour=skipped?'#64748b':(ok?'#4ade80':'#f87171');
     const m=(typeof chk?.margin==='number')?` <span style="opacity:0.6">[${chk.margin>=0?'+':''}${Math.round(chk.margin*1000)/1000}]</span>`:'';
-    return `<div style="color:${colour};opacity:${ok&&!skipped?0.92:1};margin-bottom:3px">`+
-      `${mark} <span style="opacity:0.65">${kind}</span> ${name}${m} — ${chk?.detail??''}</div>`;
+    return `<div style="color:var(--ds-ink);margin-bottom:3px">${stateMark(ok,skipped)}`+
+      `<span style="opacity:0.65">${kind}</span> ${name}${m} — ${chk?.detail??''}</div>`;
   }).join('');
   el.innerHTML=head+rows;
 }
@@ -3169,7 +3185,7 @@ function renderRoomAreas(report, sensors){
   if(!rooms||!rooms.length){if(sec)sec.style.display='none';el.innerHTML='';return;}
   if(sec)sec.style.display='';
   const LIN=18, AREA=324;   // 1 boundary unit = 18 m → 324 m²/unit²
-  const RED='#f87171', TXT='var(--text)', MUT='var(--muted)';
+  const RED='var(--ds-ink)', TXT='var(--text)', MUT='var(--muted)';
   let total=0;
   const rows=rooms.map((r)=>{
     const m2=(typeof r.area==='number')?r.area*AREA:0; total+=m2;
@@ -3229,8 +3245,8 @@ function updateTopoFlagsPanel(){
   el.innerHTML=checks.map((chk)=>{
     const ok=!!chk?.ok;
     const label=FLAG_SENSOR_LABELS[chk?.sensor]||chk?.sensor||'?';
-    return `<div style="color:${ok?'#4ade80':'#f87171'};opacity:${ok?0.75:1};margin-bottom:3px">`+
-      `${ok?'✓':'✗'} ${label} — ${chk?.detail??''}</div>`;
+    return `<div style="color:var(--ds-ink);margin-bottom:3px">${stateMark(ok,false)}`+
+      `${label} — ${chk?.detail??''}</div>`;
   }).join('');
 }
 
@@ -3989,7 +4005,8 @@ canvas.addEventListener('click',e=>{
     return;
   }
 
-  // Floor plate tab: a click on an assembled unit opens it in the Unit tab.
+  // Floor plate tab: a click on an assembled unit selects it, a click on empty plate clears the selection
+  // (a double click opens it: see the dblclick handler).
   if(activeTab==='fp'&&mode==='select'&&closed&&fpLib?.clickPlate(cx,cy))return;
 
   if(mode!=='draw'||closed)return;
@@ -4010,6 +4027,11 @@ canvas.addEventListener('click',e=>{
 });
 
 canvas.addEventListener('dblclick',e=>{
+  if(activeTab==='fp'&&mode==='select'&&closed){
+    const r=canvas.getBoundingClientRect();
+    const [lx,ly]=cssToLogical((e.clientX-r.left)*(cW/r.width),(e.clientY-r.top)*(cH/r.height));
+    if(fpLib?.dblClickPlate(lx,ly)){e.preventDefault();return;}
+  }
   if(mode!=='draw'||closed||boundary.length<3)return;
   e.preventDefault();closeBoundary();
 });

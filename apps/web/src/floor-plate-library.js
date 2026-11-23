@@ -44,6 +44,7 @@ export function createFloorPlateLibrary({
   // the Unit tab, and the plate outline to restore when the Floor plate tab shows again.
   let composed=null;
   let assembledUnits=[];
+  let selectedUnit=null;   // id of the unit selected on the plate (cyan halo); kept across tab switches
   let activeUnit=null;
   let plateStash=null;
 
@@ -117,7 +118,7 @@ export function createFloorPlateLibrary({
   function overlay(){
     const { boundary, closed, mode }=getState();
     const edges=closed?streetEdges.filter((e)=>e<boundary.length):[];
-    return {northDeg:northDeg(),streetEdges:edges,streetMode:mode==='streetEdge'};
+    return {northDeg:northDeg(),streetEdges:edges,streetMode:mode==='streetEdge',selectedUnit};
   }
 
   // ── street frontage ─────────────────────────────────────────────────────────────
@@ -458,7 +459,7 @@ export function createFloorPlateLibrary({
   const SLOT_DONE=['generated','failed','edited','placed'];
 
   function resetComposition(){
-    composed=null;assembledUnits=[];activeUnit=null;plateStash=null;
+    composed=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
     setComposedView?.(null);
     showBuilding?.(null);
     syncReturn();
@@ -496,7 +497,9 @@ export function createFloorPlateLibrary({
       if(slot.plan.frame){
         try{walls=wallGeometryForPlan(slot.plan);}catch(e){console.warn('wall drawing failed',u.id,e);}
       }
-      view[idx]={rooms,walls,badge:{
+      // Rooms that fail a sensor (base ids: a node id r_2/primary belongs to room r_2).
+      const failing=[...new Set((slot.sensors?.failing||[]).flatMap((c)=>c.failing_rooms||c.rooms||[]).map((r)=>String(r).split('/')[0]))];
+      view[idx]={rooms,walls,failing,badge:{
         text:`${u.id} ${u.type}${score}${slot.status==='edited'?' edited':''}`,
         tag:`${String(u.id).toUpperCase()} ${u.type}`,
         score:score.trim()?score.trim()+(slot.status==='edited'?' edited':''):'',
@@ -753,12 +756,24 @@ export function createFloorPlateLibrary({
     }finally{if(btn)btn.disabled=false;}
   }
 
-  // Click on the drawn plate (Floor plate tab): open the unit under the pointer.
+  // Single click on the drawn plate (Floor plate tab, select mode): select the unit under the
+  // pointer, or clear the selection on empty plate. Returns true when a unit was hit.
   function clickPlate(lx,ly){
     if(!visible||!assembledUnits.length)return false;
     const id=plateHit?.(lx,ly);
     const u=id?assembledUnits.find((x)=>x.id===id):null;
+    const next=u?u.id:null;
+    if(next!==selectedUnit){selectedUnit=next;render();}
+    return !!u;
+  }
+
+  // Double click on the plate: open the unit under the pointer in the Unit tab.
+  function dblClickPlate(lx,ly){
+    if(!visible||!assembledUnits.length)return false;
+    const id=plateHit?.(lx,ly);
+    const u=id?assembledUnits.find((x)=>x.id===id):null;
     if(!u)return false;
+    selectedUnit=u.id;
     openUnit(u);
     return true;
   }
@@ -897,6 +912,7 @@ export function createFloorPlateLibrary({
       }
       loadAssembled(res);
       assembledUnits=res.units||[];
+      if(selectedUnit&&!assembledUnits.some((u)=>u.id===selectedUnit))selectedUnit=null;
       const counts=MIX_TYPES.filter((t)=>(m.achieved_counts||{})[t]).map((t)=>`${m.achieved_counts[t]}×${t}`).join(' ');
       showAssembleResult(
         `status: ok\n${m.units} units: ${counts}\ncommons ${m.commons_pct}% · farthest walk ${m.max_walk_m} m · residual ${m.residual_m2} m²`);
@@ -959,5 +975,5 @@ export function createFloorPlateLibrary({
   buildAssembleBlock();
   bind();
 
-  return { setVisible, sync, overlay, clickStreetEdge, onBoundaryCleared, syncModeButton, clickPlate };
+  return { setVisible, sync, overlay, clickStreetEdge, onBoundaryCleared, syncModeButton, clickPlate, dblClickPlate };
 }
