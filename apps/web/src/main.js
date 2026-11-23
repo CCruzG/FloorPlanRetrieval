@@ -3278,7 +3278,49 @@ function setMode(next){
   document.getElementById('btn-entrance-mode')?.classList.toggle('active',mode==='entrance');
   document.getElementById('btn-edge-type-mode')?.classList.toggle('active',mode==='edgeType');
   document.getElementById('fpl-btn-street')?.classList.toggle('active',mode==='streetEdge');
+  syncToolStrip();
   updateCursor();render();
+}
+
+// ── tool strip (T5) ─────────────────────────────────────────────────────────
+// The strip buttons call the original (now hidden) buttons, so the existing
+// handlers run. aria-pressed mirrors setMode via syncToolStrip().
+const TB_TOOLS={
+  boundary:{id:'tb-boundary',orig:'btn-draw-boundary',mode:'draw'},
+  street:{id:'tb-street',orig:'fpl-btn-street',mode:'streetEdge'},
+  entrance:{id:'tb-entrance',orig:'btn-entrance-mode',mode:'entrance'},
+  edge:{id:'tb-edge',orig:'btn-edge-type-mode',mode:'edgeType'},
+  measure:{id:'tb-measure',orig:'btn-measure-mode',mode:'measure'},
+};
+const TB_HINTS={
+  idle:'Wheel zooms, middle button pans, Z fits.',
+  draw:'Boundary: click to add corners, Shift locks horizontal or vertical, Enter or double-click closes, Esc cancels.',
+  streetEdge:'Street frontage: click a plate edge to mark it as street frontage. Esc ends.',
+  entrance:'Entrance: click a boundary edge to place the entrance. Esc ends.',
+  edgeType:'Edge type: click a boundary edge to set external, corridor or shared. Esc ends.',
+  measure:'Measure: click two points. Esc clears.',
+};
+function syncToolStrip(){
+  for(const t of Object.values(TB_TOOLS)){
+    document.getElementById(t.id)?.setAttribute('aria-pressed',mode===t.mode?'true':'false');
+  }
+  const h=document.getElementById('tb-hint');
+  if(h)h.textContent=TB_HINTS[mode]||TB_HINTS.idle;
+}
+// Same clean-up as Escape for the mode being left.
+function leaveTool(){
+  if(mode==='draw'){clearBoundary();setMode('select');}
+  else if(mode==='measure'){clearMeasure();setMode('select');}
+  else if(mode==='entrance'||mode==='edgeType'||mode==='streetEdge'){
+    setMode('select');
+    document.getElementById('canvas-hint').textContent='boundary closed · press retrieve';
+  }
+}
+function toolStripActivate(name){
+  const t=TB_TOOLS[name];if(!t)return;
+  if(mode===t.mode){leaveTool();return;}
+  if(mode!=='select')leaveTool();   // switching tools: leave the current one the way Esc does
+  document.getElementById(t.orig)?.click();
 }
 
 // "draw boundary" (2026-10-30) — explicit entry point into draw mode. Replaces
@@ -4065,13 +4107,8 @@ document.addEventListener('keydown',e=>{
   }
   if(e.target&&e.target.matches&&e.target.matches('input, textarea, select'))return;
   if(e.key==='Escape'){
-    if(mode==='draw'){
-      clearBoundary();setMode('select');            // delete the unfinished boundary, back to select (clearBoundary leaves mode alone)
-    }else if(mode==='measure'){
-      clearMeasure();setMode('select');
-    }else if(mode==='entrance'||mode==='edgeType'||mode==='streetEdge'){
-      setMode('select');                            // setMode() clears that mode's own transient state
-      document.getElementById('canvas-hint').textContent='boundary closed · press retrieve';
+    if(mode!=='select'){
+      leaveTool();                                  // draw: deletes the unfinished boundary; measure: clears the line; others: back to select
     }else if(graphSelection.length||selectedRoom!==null){
       // select mode: clear the current selection only — never touch retrieval results
       graphSelection=[];selectedRoom=null;render();
@@ -4676,11 +4713,34 @@ function wirePhase1UI(){
   const syncLayerBoxes=()=>{
     const set=(id,v)=>{const el=document.getElementById(id);if(el)el.checked=v;};
     set('chk-graph',!!params.showGraph);set('chk-show-graph',!!params.showGraph);set('chk-show-contacts',!!params.showContacts);
+    document.getElementById('tb-graph')?.setAttribute('aria-pressed',params.showGraph?'true':'false');
+    document.getElementById('tb-contacts')?.setAttribute('aria-pressed',params.showContacts?'true':'false');
   };
   syncLayerBoxes();
   on('chk-graph','change',(e)=>{params.showGraph=e.target.checked;syncLayerBoxes();render();});
   on('chk-show-graph','change',(e)=>{params.showGraph=e.target.checked;syncLayerBoxes();render();});
   on('chk-show-contacts','change',(e)=>{params.showContacts=e.target.checked;syncLayerBoxes();render();});
+  syncToolStrip();
+  // Tool strip: clicks, layer toggles and the B S E T M keys.
+  for(const [name,t] of Object.entries(TB_TOOLS))on(t.id,'click',()=>toolStripActivate(name));
+  on('tb-clear','click',()=>clearMeasure());
+  const toggleLayer=(key)=>{params[key]=!params[key];syncLayerBoxes();render();};
+  on('tb-graph','click',()=>toggleLayer('showGraph'));
+  on('tb-contacts','click',()=>toggleLayer('showContacts'));
+  document.addEventListener('keydown',(e)=>{
+    if(e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.repeat)return;
+    if(activeTab!=='fp'&&activeTab!=='2d')return;
+    if(e.target&&e.target.matches&&e.target.matches('input,textarea,select,[contenteditable]'))return;
+    const k=e.key.toLowerCase();
+    const name={b:'boundary',s:'street',e:'entrance',t:'edge',m:'measure'}[k];
+    if(!name)return;
+    if(name==='street'&&activeTab!=='fp')return;
+    if((name==='entrance'||name==='edge')&&activeTab!=='2d')return;
+    if(name==='edge'&&!devUi)return;
+    if(name==='boundary'&&mode!=='draw'&&closed)return;   // entering draw clears the boundary; a stray key must not wipe a plate
+    e.preventDefault();
+    toolStripActivate(name);
+  });
   document.addEventListener('keydown',(e)=>{
     if(e.ctrlKey||e.metaKey||e.altKey||activeTab!=='2d')return;
     if(e.target&&e.target.matches&&e.target.matches('input[type=text],input[type=number],input[type=search],input:not([type]),textarea,select,[contenteditable]'))return;

@@ -55,6 +55,23 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color:var(--
 #panel-2d { display:flex; }
 #panel-3d { display:none; flex-direction:column; background:var(--ds-ground); }
 
+/* tool strip */
+#tool-strip { display:none; flex-direction:column; padding:8px 16px 4px; background:var(--ds-ground); border-bottom:1px solid var(--border); }
+body[data-tab="fp"] #tool-strip, body[data-tab="2d"] #tool-strip { display:flex; }
+.tb-row { display:flex; gap:6px; align-items:stretch; flex-wrap:wrap; }
+body[data-tab="fp"] .tb-unit-only, body[data-tab="2d"] .tb-fp-only { display:none; }
+.tb-tools { display:inline-flex; border:1px solid var(--ds-ink); }
+.tb-tool, .tb-action { font:12px var(--ds-font-sans); background:var(--ds-ground); color:var(--ds-ink); border:0; padding:5px 10px; cursor:pointer; border-radius:0; }
+.tb-action { border:1px solid var(--ds-ink); }
+.tb-tools .tb-tool + .tb-tool { border-left:1px solid var(--ds-ink); }
+.tb-tool kbd { font:10.5px var(--ds-font-mono); color:var(--muted); margin-left:8px; }
+.tb-tool:hover, .tb-action:hover { background:var(--bg2); }
+.tb-tool[aria-pressed="true"] { background:var(--ds-ink); color:var(--ds-ground); }
+.tb-tools .tb-tool[aria-pressed="true"] + .tb-tool[aria-pressed="true"] { border-left-color:var(--ds-ground); }
+.tb-tool[aria-pressed="true"] kbd { color:color-mix(in srgb, var(--ds-ground) 70%, var(--ds-ink)); }
+.tb-tools.tb-layer { margin-left:8px; }
+#tb-hint { font-size:12px; color:var(--muted); min-height:18px; margin-top:4px; }
+#draw-section > .hint, #btn-draw-boundary, #btn-measure-mode, #btn-entrance-mode, #btn-edge-type-mode, #fpl-btn-street { display:none !important; }
 #viewer-3d-toolbar { height:36px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:8px; padding:0 10px; color:var(--ds-ink); background:var(--ds-ground); }
 #viewer-3d-status { font-family:var(--mono); font-size:11px; color:var(--muted); }
 #viewer-3d { flex:1; min-height:0; position:relative; }
@@ -546,6 +563,24 @@ details.ss[open] > summary { margin-bottom:8px; }
       <button class="view-tab dev-only" id="tab-fit">Fit</button>
       <button class="view-tab" id="tab-3d">3D render</button>
       <button class="view-tab dev-only" id="tab-grid">grid test</button>
+    </div>
+
+    <div id="tool-strip">
+      <div class="tb-row" role="toolbar" aria-label="drawing tools">
+        <span class="tb-tools">
+          <button class="tb-tool" id="tb-boundary" data-tool="boundary" aria-pressed="false" title="draw boundary (B)">Boundary<kbd>B</kbd></button>
+          <button class="tb-tool tb-fp-only" id="tb-street" data-tool="street" aria-pressed="false" title="street frontage (S)">Street frontage<kbd>S</kbd></button>
+          <button class="tb-tool tb-unit-only" id="tb-entrance" data-tool="entrance" aria-pressed="false" title="place entrance (E)">Entrance<kbd>E</kbd></button>
+          <button class="tb-tool tb-unit-only dev-only" id="tb-edge" data-tool="edge" aria-pressed="false" title="edge type (T)">Edge type<kbd>T</kbd></button>
+          <button class="tb-tool" id="tb-measure" data-tool="measure" aria-pressed="false" title="measure (M)">Measure<kbd>M</kbd></button>
+        </span>
+        <button class="tb-action" id="tb-clear" title="clear the measurement">Clear</button>
+        <span class="tb-tools tb-layer tb-unit-only">
+          <button class="tb-tool" id="tb-graph" aria-pressed="true" title="room graph overlay (G)">Graph<kbd>G</kbd></button>
+          <button class="tb-tool" id="tb-contacts" aria-pressed="false" title="room-edge contacts (C)">Contacts<kbd>C</kbd></button>
+        </span>
+      </div>
+      <div id="tb-hint"></div>
     </div>
 
     <div id="panel-2d" class="view-panel">
