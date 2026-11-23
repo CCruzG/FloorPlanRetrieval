@@ -1,0 +1,1082 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI style mockup</title>
+<!-- Static mockup for review. Not wired to the app. Serve with Vite (npm --prefix apps/web run dev): /mockups/ui-style/. Data: plate-data.js from capture.py. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="tokens.css">
+<style>
+/* App-level semantic tokens, built on the design-system tokens. */
+:root {
+  --tone-private: color-mix(in srgb, var(--ds-ink) 7%, var(--ds-ground));
+  --tone-wet: color-mix(in srgb, var(--ds-ink) 16%, var(--ds-ground));
+  --tone-panel: color-mix(in srgb, var(--ds-ink) 3%, var(--ds-ground));
+  --rule: color-mix(in srgb, var(--ds-ink) 22%, transparent);
+  --muted: color-mix(in srgb, var(--ds-ink) 60%, var(--ds-ground));
+  --state-fail: var(--ds-magenta);
+  --state-select: var(--ds-cyan);
+  --state-highlight: var(--ds-yellow);
+  /* Hover highlight replaces the room tone: yellow mixed into the ground (light 55%, dark 30% per style sheet). */
+  --hi-fill: color-mix(in srgb, var(--ds-yellow) 55%, var(--ds-ground));
+}
+:root[data-theme="dark"] { --hi-fill: color-mix(in srgb, var(--ds-yellow) 30%, var(--ds-ground)); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --hi-fill: color-mix(in srgb, var(--ds-yellow) 30%, var(--ds-ground)); } }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--ds-ground); color: var(--ds-ink);
+  font-family: var(--ds-font-sans); font-size: 13px; line-height: 1.45;
+  display: grid; grid-template-rows: auto 1fr; min-height: 100vh;
+}
+.mono { font-family: var(--ds-font-mono); }
+.cap { font-family: var(--ds-font-mono); font-size: 10.5px; letter-spacing: var(--ds-tracking-caps); text-transform: uppercase; color: var(--muted); }
+
+/* Header */
+header {
+  display: flex; align-items: flex-end; gap: var(--ds-space-4);
+  padding: var(--ds-space-2) var(--ds-space-3) 0;
+  border-bottom: var(--ds-line-outline) solid var(--ds-ink);
+}
+.brand { padding-bottom: 10px; font-weight: var(--ds-weight-strong); white-space: nowrap; }
+.brand span { font-weight: var(--ds-weight-regular); color: var(--muted); margin-left: 6px; }
+nav.tabs { display: flex; gap: var(--ds-space-3); }
+.tab {
+  background: none; border: 0; padding: 0 0 10px; cursor: pointer;
+  font: inherit; color: var(--muted); border-bottom: var(--ds-line-datum) solid transparent; margin-bottom: -1.6px;
+}
+.tab:hover { color: var(--ds-ink); }
+.tab[aria-selected="true"] { color: var(--ds-ink); border-bottom-color: var(--ds-ink); }
+.tab.dev { font-family: var(--ds-font-mono); font-size: 11px; }
+.spacer { flex: 1; }
+.review { display: flex; gap: var(--ds-space-2); align-items: center; padding-bottom: 8px; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid var(--ds-ink); }
+.seg button { font: 11px var(--ds-font-mono); background: none; color: var(--ds-ink); border: 0; padding: 3px 8px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--ds-ink); }
+.seg button[aria-pressed="true"] { background: var(--ds-ink); color: var(--ds-ground); }
+
+/* Layout */
+main { display: grid; grid-template-columns: 264px 1fr 300px; min-height: 0; }
+aside { padding: var(--ds-space-3); overflow: auto; }
+aside.left { border-right: 1px solid var(--rule); }
+aside.right { border-left: 1px solid var(--rule); }
+section.s { padding-bottom: var(--ds-space-3); margin-bottom: var(--ds-space-3); border-bottom: 1px solid var(--rule); }
+section.s:last-child { border-bottom: 0; }
+section.s > .cap { margin-bottom: var(--ds-space-1); display: block; }
+
+/* Steps */
+ol.steps { list-style: none; margin: 0; padding: 0; }
+ol.steps li { display: grid; grid-template-columns: 22px 1fr auto; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--rule); }
+ol.steps li:first-child { border-top: 0; }
+ol.steps .n { font-family: var(--ds-font-mono); font-size: 11px; color: var(--muted); }
+ol.steps .st { font-family: var(--ds-font-mono); font-size: 10.5px; color: var(--muted); }
+ol.steps li.done .n::after { content: ""; }
+ol.steps li.current { font-weight: var(--ds-weight-strong); }
+ol.steps li.current .n { color: var(--ds-ink); }
+
+/* Fields */
+.row { display: flex; justify-content: space-between; align-items: baseline; padding: 3px 0; }
+.row .k { color: var(--muted); }
+.row .v { font-family: var(--ds-font-mono); font-variant-numeric: tabular-nums; }
+.mix { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.mix label { display: grid; gap: 2px; font: 10.5px var(--ds-font-mono); color: var(--muted); }
+input[type=number], input[type=text] {
+  width: 100%; font: 12px var(--ds-font-mono); color: var(--ds-ink); background: var(--ds-ground);
+  border: 0; border-bottom: 1px solid var(--ds-ink); padding: 3px 0; border-radius: 0;
+}
+input:focus { outline: none; border-bottom-width: 2px; }
+
+/* Buttons: flat, square, outline. One primary action per panel. */
+.btn {
+  display: block; width: 100%; text-align: left; font: inherit; cursor: pointer;
+  padding: 6px 10px; margin-top: 6px; border: 1px solid var(--ds-ink); border-radius: 0;
+  background: none; color: var(--ds-ink);
+}
+.btn:hover { background: var(--tone-panel); }
+.btn.primary { background: var(--ds-ink); color: var(--ds-ground); }
+.btn.primary:hover { background: color-mix(in srgb, var(--ds-ink) 85%, var(--ds-ground)); }
+.btn .hint { float: right; font: 10.5px var(--ds-font-mono); opacity: .7; padding-top: 2px; }
+.btn[disabled] { opacity: .35; cursor: default; }
+
+/* Drawing area */
+.sheet { position: relative; display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; padding: var(--ds-space-3) var(--ds-space-4); }
+.sheet h1 { font-size: 15px; font-weight: var(--ds-weight-strong); margin: 0; }
+.sheet .caption { color: var(--muted); margin: 2px 0 0; max-width: 64ch; }
+.sheet svg { width: 100%; height: 100%; min-height: 420px; display: block; overflow: hidden; touch-action: none; }
+/* Tool strip: one bordered group of toggles, then the Clear action. The active tool is ink-filled. */
+.toolbar { display: flex; gap: var(--ds-space-1); align-items: stretch; margin-top: var(--ds-space-2); flex-wrap: wrap; }
+.tools { display: inline-flex; border: 1px solid var(--ds-ink); }
+.tool, .tool-action { font: 12px var(--ds-font-sans); background: var(--ds-ground); color: var(--ds-ink); border: 0; padding: 5px 10px; cursor: pointer; }
+.tool-action { border: 1px solid var(--ds-ink); }
+.tools .tool + .tool { border-left: 1px solid var(--ds-ink); }
+body:not(.dev) .tools .tool.dev-only + .tool, .tools .tool:first-child { border-left: 0; }
+.tool kbd { font: 10.5px var(--ds-font-mono); color: var(--muted); margin-left: 8px; }
+.tool:hover, .tool-action:hover { background: var(--tone-panel); }
+.tool[aria-pressed="true"] { background: var(--ds-ink); color: var(--ds-ground); }
+.tools .tool[aria-pressed="true"] + .tool[aria-pressed="true"] { border-left-color: var(--ds-ground); }
+.tool[aria-pressed="true"] kbd { color: color-mix(in srgb, var(--ds-ground) 70%, var(--ds-ink)); }
+.tools.layer { margin-left: var(--ds-space-2); }
+.tool-hint { font-size: 12px; color: var(--muted); min-height: 18px; margin-top: 4px; }
+.num-in { width: 64px !important; text-align: right; }
+/* Retrieved plans: thumbnail, rank and id, distance, pre-checks, room counts. Selected row: cyan bar. */
+.retr-head { display: flex !important; justify-content: space-between; }
+.retr { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--rule); cursor: pointer; }
+.retr:first-child { border-top: 0; }
+.retr:hover { background: var(--tone-panel); }
+.retr.sel { box-shadow: inset 2px 0 0 var(--state-select); padding-left: 8px; }
+.retr svg { width: 52px; height: 52px; display: block; }
+.retr .t1 { font-family: var(--ds-font-mono); font-size: 12px; display: flex; justify-content: space-between; }
+.retr .t2, .retr .t3 { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.retr .bad { color: var(--ds-ink); border-bottom: 2px solid var(--state-fail); }
+.retr .used { font: 10px var(--ds-font-mono); letter-spacing: var(--ds-tracking-caps); text-transform: uppercase; color: var(--muted); }
+.fit-btn { position: absolute; right: var(--ds-space-4); bottom: var(--ds-space-3); font: 11px var(--ds-font-mono); background: var(--ds-ground); color: var(--ds-ink); border: 1px solid var(--ds-ink); padding: 3px 8px; cursor: pointer; }
+.fit-btn:hover { background: var(--tone-panel); }
+
+/* Readouts */
+.sensor { display: grid; grid-template-columns: 12px 1fr; gap: 6px; padding: 6px 0; border-top: 1px solid var(--rule); cursor: default; }
+.sensor:first-of-type { border-top: 0; }
+.sensor .mark { width: 9px; height: 9px; margin-top: 4px; border: 1px solid var(--ds-ink); }
+.sensor.fail .mark { background: var(--state-fail); border-color: var(--state-fail); }
+.sensor .name { font-family: var(--ds-font-mono); font-size: 12px; }
+.sensor .detail { color: var(--muted); font-size: 12px; }
+.sensor.fail:hover { background: var(--tone-panel); }
+table.areas { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.areas th { text-align: left; font: 600 10.5px var(--ds-font-mono); letter-spacing: var(--ds-tracking-caps); text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--ds-ink); padding: 4px 0; }
+table.areas th.num, table.areas td.num { text-align: right; font-family: var(--ds-font-mono); font-variant-numeric: tabular-nums; }
+table.areas td { padding: 4px 0; border-bottom: 1px solid var(--rule); }
+table.areas tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--state-select); padding-left: 6px; }
+table.areas tr { cursor: pointer; }
+
+/* Key */
+.key { display: grid; grid-template-columns: 26px 1fr; gap: 4px 8px; align-items: center; font-size: 12px; }
+.key svg { width: 26px; height: 14px; }
+
+/* Unit cards on plate tab */
+.unit-row { display: grid; grid-template-columns: 1fr auto; padding: 6px 0; border-top: 1px solid var(--rule); cursor: pointer; }
+.unit-row:first-of-type { border-top: 0; }
+.unit-row .id { font-family: var(--ds-font-mono); }
+.unit-row .meta { color: var(--muted); font-size: 12px; }
+.unit-row .score { font-family: var(--ds-font-mono); font-variant-numeric: tabular-nums; }
+.unit-row .score .bad { color: var(--ds-ink); border-bottom: 2px solid var(--state-fail); }
+.unit-row.sel { box-shadow: inset 2px 0 0 var(--state-select); padding-left: 8px; }
+
+.dev-only { display: none; }
+body.dev .dev-only { display: revert; }
+.view { display: none; }
+.view.on { display: contents; }
+
+.note { font-size: 12px; color: var(--muted); }
+
+@media (max-width: 1100px) {
+  main { grid-template-columns: 1fr; }
+  aside.left, aside.right { border: 0; border-bottom: 1px solid var(--rule); }
+  header { flex-wrap: wrap; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Floor-plan harness<span class="mono">demo</span></div>
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" data-tab="fp" aria-selected="true">Floor plate</button>
+    <button class="tab" role="tab" data-tab="unit" aria-selected="false">Unit</button>
+    <button class="tab" role="tab" data-tab="3d" aria-selected="false" disabled title="not mocked up">3D render</button>
+    <button class="tab dev dev-only" role="tab" disabled>grid test</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="review" title="review controls for this mockup only">
+    <span class="cap">review</span>
+    <span class="seg" id="seg-tone"><button data-v="ink" aria-pressed="true">ink tone</button><button data-v="type" aria-pressed="false">type colour</button></span>
+    <span class="seg" id="seg-theme"><button data-v="light" aria-pressed="true">light</button><button data-v="dark" aria-pressed="false">dark</button></span>
+    <span class="seg" id="seg-dev"><button data-v="off" aria-pressed="true">demo</button><button data-v="on" aria-pressed="false">dev</button></span>
+  </div>
+</header>
+
+<main>
+  <!-- ===== Floor plate tab ===== -->
+  <div class="view on" id="view-fp">
+    <aside class="left">
+      <section class="s">
+        <span class="cap">Plate</span>
+        <div class="row"><span class="k">Plate</span><span class="v" id="p-name">—</span></div>
+        <div class="row"><label class="k" for="p-north">North bearing °</label><input class="num-in" id="p-north" type="number" step="1" value="0"></div>
+        <div class="row"><span class="k">Plate area</span><span class="v" id="p-area">—</span></div>
+      </section>
+      <section class="s">
+        <span class="cap">Library</span>
+        <input type="text" id="p-libname" aria-label="plate name">
+        <button class="btn">Save new</button>
+        <button class="btn">Update boundary</button>
+      </section>
+      <section class="s">
+        <span class="cap">Mix</span>
+        <div class="mix">
+          <label>1B1b<input type="number" value="1"></label>
+          <label>2B1b<input type="number" value="1"></label>
+          <label>2B2b<input type="number" value="1"></label>
+          <label>3B2b<input type="number" value="0"></label>
+        </div>
+      </section>
+      <section class="s">
+        <span class="cap">Steps</span>
+        <ol class="steps">
+          <li class="done"><span class="n">1</span><span>Assemble</span><span class="st">done</span></li>
+          <li class="done"><span class="n">2</span><span>Generate all units</span><span class="st">done</span></li>
+          <li class="current"><span class="n">3</span><span>Fix placement</span><span class="st">next</span></li>
+          <li><span class="n">4</span><span>Generate 3D</span><span class="st"></span></li>
+        </ol>
+        <button class="btn primary">Fix placement<span class="hint">3 units</span></button>
+        <button class="btn">Assemble again</button>
+      </section>
+      <section class="s dev-only">
+        <span class="cap">Dev</span>
+        <div class="row"><span class="k">Candidates tried</span><span class="v" id="m-tried">—</span></div>
+        <div class="row"><span class="k">Survived</span><span class="v" id="m-surv">—</span></div>
+        <div class="row"><span class="k">Max walk</span><span class="v" id="m-walk">—</span></div>
+      </section>
+    </aside>
+
+    <div class="sheet">
+      <div>
+        <h1 id="p-title">Plate</h1>
+        <p class="caption">Three units after step 2. A magenta outline marks a room that fails a sensor. Select a unit to open it.</p>
+        <div class="toolbar" data-view="fp" role="toolbar" aria-label="plate drawing tools">
+          <span class="tools">
+            <button class="tool" data-tool="boundary">Boundary<kbd>B</kbd></button>
+            <button class="tool" data-tool="street">Street frontage<kbd>S</kbd></button>
+            <button class="tool" data-tool="measure">Measure<kbd>M</kbd></button>
+          </span>
+          <button class="tool-action" data-action="clear">Clear</button>
+        </div>
+        <div class="tool-hint" id="hint-fp"></div>
+      </div>
+      <svg id="svg-fp" aria-label="floor plate drawing"></svg>
+      <button class="fit-btn" data-fit="svg-fp" title="reset zoom and pan (F). Wheel zooms, middle button pans.">Fit</button>
+    </div>
+
+    <aside class="right">
+      <section class="s">
+        <span class="cap">Units</span>
+        <div id="unit-list"></div>
+      </section>
+      <section class="s">
+        <span class="cap">Key</span>
+        <div class="key" id="key-fp"></div>
+      </section>
+    </aside>
+  </div>
+
+  <!-- ===== Unit tab ===== -->
+  <div class="view" id="view-unit">
+    <aside class="left">
+      <section class="s">
+        <span class="cap">Plate composition</span>
+        <div class="row"><span class="k">Unit</span><span class="v" id="u-id">u3</span></div>
+        <div class="row"><span class="k">Type</span><span class="v" id="u-type">1B1b</span></div>
+        <div class="row"><span class="k">Status</span><span class="v" id="u-status">generated</span></div>
+        <button class="btn primary">Fix placement<span class="hint">rule, then search</span></button>
+        <button class="btn" data-goto="fp">Back to plate</button>
+      </section>
+      <section class="s">
+        <span class="cap">Requirements</span>
+        <div class="row"><span class="k">Boundary area</span><span class="v" id="u-area">—</span></div>
+        <div class="row"><span class="k">Bedrooms</span><span class="v" id="u-bed">1</span></div>
+        <div class="row"><span class="k">Bathrooms</span><span class="v" id="u-bath">1</span></div>
+        <button class="btn">Retrieve</button>
+      </section>
+      <section class="s">
+        <span class="cap retr-head"><span>Retrieved</span><span id="u-retr-n"></span></span>
+        <div id="u-retrieved"></div>
+        <p class="note" style="margin:6px 0 0">Click a plan to select it. The mockup does not regenerate the unit.</p>
+      </section>
+      <section class="s">
+        <span class="cap">Boundary library</span>
+        <button class="btn">Add current boundary</button>
+        <button class="btn dev-only">Export library JSON</button>
+      </section>
+      <section class="s">
+        <span class="cap">Edits</span>
+        <p class="note" style="margin:0">No edits yet. Agent and search changes are listed here and drawn in cyan over the base plan.</p>
+        <button class="btn" disabled>Undo last</button>
+      </section>
+      <section class="s dev-only">
+        <span class="cap">Dev</span>
+        <button class="btn">Propose moves</button>
+        <button class="btn">Run agent</button>
+        <button class="btn">Copy sensor output</button>
+      </section>
+    </aside>
+
+    <div class="sheet">
+      <div>
+        <h1 id="u-title">Unit u3</h1>
+        <p class="caption" id="u-caption"></p>
+        <div class="toolbar" data-view="unit" role="toolbar" aria-label="unit drawing tools">
+          <span class="tools">
+            <button class="tool" data-tool="boundary">Boundary<kbd>B</kbd></button>
+            <button class="tool" data-tool="entrance">Entrance<kbd>E</kbd></button>
+            <button class="tool dev-only" data-tool="edge">Edge type<kbd>T</kbd></button>
+            <button class="tool" data-tool="measure">Measure<kbd>M</kbd></button>
+          </span>
+          <button class="tool-action" data-action="clear">Clear</button>
+          <span class="tools layer"><button class="tool" id="btn-graph" aria-pressed="true" title="room graph overlay (G)">Graph<kbd>G</kbd></button><button class="tool" id="btn-contacts" aria-pressed="false" title="room-edge contacts: each room's contact with the unit boundary (C)">Contacts<kbd>C</kbd></button></span>
+        </div>
+        <div class="tool-hint" id="hint-unit"></div>
+      </div>
+      <svg id="svg-unit" aria-label="unit plan drawing"></svg>
+      <button class="fit-btn" data-fit="svg-unit" title="reset zoom and pan (F). Wheel zooms, middle button pans.">Fit</button>
+    </div>
+
+    <aside class="right">
+      <section class="s">
+        <span class="cap" id="u-sensor-head">Sensors</span>
+        <div id="u-sensors"></div>
+      </section>
+      <section class="s">
+        <span class="cap">Room areas</span>
+        <table class="areas"><thead><tr><th>Room</th><th>Type</th><th class="num">m²</th></tr></thead><tbody id="u-areas"></tbody></table>
+      </section>
+      <section class="s">
+        <span class="cap">Key</span>
+        <div class="key" id="key-unit"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<svg id="global-defs" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>
+<script src="plate-data.js"></script>
+<script type="module">
+// Walls, openings and door leaves come from the app's own renderer (read-only import):
+// plan-drawing-adapter.js -> plan-drawing-renderer.js (Clipper offsets and unions).
+// This page only styles the result. Door swings follow the action app's rule (capture.py).
+import { wallGeometryForPlan } from '../../src/plan-drawing-adapter.js';
+
+const P = window.PLATE;
+const CL = globalThis.ClipperLib;
+const NS = 'http://www.w3.org/2000/svg';
+const ABBR = { living: 'LIV', bedroom: 'BED', master_bedroom: 'MBED', kitchen: 'KIT', bathroom: 'BATH', hallway: 'HALL', dining: 'DIN', study: 'STU', balcony: 'BAL', storage: 'STO', entrance: 'ENT' };
+const GROUP = { living: 'common', dining: 'common', hallway: 'circ', entrance: 'circ', bedroom: 'private', master_bedroom: 'private', study: 'private', kitchen: 'wet', bathroom: 'wet' };
+// The app's current pastel type colours, for the comparison toggle only.
+const TYPE_COLOUR = { living: '#FCE6B8', kitchen: '#F5CAD8', bathroom: '#CFEDE6', bedroom: '#D2E3F3', master_bedroom: '#F1F0DD', hallway: '#EDEDED' };
+const BAND_PX = 1.5; // width of a state band inside the wall face
+const GDEF = document.getElementById('global-defs');
+const state = { tab: 'fp', tone: 'ink', unit: 'u3', selRoom: null, hiRooms: [], selUnit: 'u3', graph: true, contacts: false };
+// Zoom and pan per drawing: screen = fitted * k + (tx, ty). Wheel zooms about the cursor; middle button pans.
+const VIEW = { 'svg-fp': { k: 1, tx: 0, ty: 0 }, 'svg-unit': { k: 1, tx: 0, ty: 0 } };
+const resetView = id => Object.assign(VIEW[id], { k: 1, tx: 0, ty: 0 });
+
+/* ---------- geometry ---------- */
+const el = (tag, attrs = {}, parent) => {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const ptsToStr = (pts, f) => pts.map(p => f(p).join(',')).join(' ');
+const ringsToD = (rings, f) => rings.map(r => 'M' + r.map(p => f(p).join(',')).join('L') + 'Z').join('');
+
+function bbox(polys) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const poly of polys) for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+function inside(pt, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+function segDist(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+// Label anchor: the sampled interior point farthest from the edges.
+function labelPoint(poly) {
+  const b = bbox([poly]); let best = null, bd = -1;
+  for (let i = 1; i < 24; i++) for (let j = 1; j < 24; j++) {
+    const p = [b.x0 + b.w * i / 24, b.y0 + b.h * j / 24];
+    if (!inside(p, poly)) continue;
+    let d = Infinity;
+    for (let k = 0; k < poly.length; k++) d = Math.min(d, segDist(p, poly[k], poly[(k + 1) % poly.length]));
+    if (d > bd) { bd = d; best = p; }
+  }
+  return { p: best || [b.x0 + b.w / 2, b.y0 + b.h / 2], r: bd };
+}
+const CS = 10000; // metres -> Clipper integers (0.1 mm)
+const toPath = poly => poly.map(([x, y]) => ({ X: Math.round(x * CS), Y: Math.round(y * CS) }));
+const fromPath = path => path.map(p => [p.X / CS, p.Y / CS]);
+function difference(subject, clip) {
+  const c = new CL.Clipper();
+  c.AddPaths(subject.map(toPath), CL.PolyType.ptSubject, true);
+  c.AddPaths(clip.map(toPath), CL.PolyType.ptClip, true);
+  const out = new CL.Paths();
+  c.Execute(CL.ClipType.ctDifference, out, CL.PolyFillType.pftNonZero, CL.PolyFillType.pftNonZero);
+  return out.map(fromPath);
+}
+
+function clipOp(type, subject, clip) {
+  const c = new CL.Clipper();
+  c.AddPaths(subject.map(toPath), CL.PolyType.ptSubject, true);
+  if (clip.length) c.AddPaths(clip.map(toPath), CL.PolyType.ptClip, true);
+  const out = new CL.Paths();
+  c.Execute(type, out, CL.PolyFillType.pftNonZero, CL.PolyFillType.pftNonZero);
+  return out.map(fromPath);
+}
+// Edge-property strips outside the unit (Unit view): a light hatch beyond a corridor edge,
+// a denser one beyond a shared edge. Each edge gives a rectangle on its outer side; the union per
+// type is cut by the unit, and the corridor strip is cut by the shared one where they meet.
+const STRIP_M = 0.6; // one depth for both strips
+const STRIP_DEPTH = { facing_corridor: STRIP_M, shared_wall: STRIP_M };
+function edgeStrips(u) {
+  const rects = { facing_corridor: [], shared_wall: [] };
+  u.polygon.forEach((a, i) => {
+    const t = u.edges[i]; if (!(t in rects)) return;
+    const c = u.polygon[(i + 1) % u.polygon.length];
+    const L = Math.hypot(c[0] - a[0], c[1] - a[1]); if (L < 1e-6) return;
+    let n = [-(c[1] - a[1]) / L, (c[0] - a[0]) / L];
+    const mid = [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2];
+    if (inside([mid[0] + n[0] * 0.05, mid[1] + n[1] * 0.05], u.polygon)) n = [-n[0], -n[1]];
+    const d = STRIP_DEPTH[t];
+    rects[t].push([a, c, [c[0] + n[0] * d, c[1] + n[1] * d], [a[0] + n[0] * d, a[1] + n[1] * d]]);
+  });
+  const shared = clipOp(CL.ClipType.ctDifference, rects.shared_wall, [u.polygon]);
+  const corridor = clipOp(CL.ClipType.ctDifference, rects.facing_corridor, [u.polygon, ...shared]);
+  return { shared, corridor };
+}
+
+// Per unit, in plate metres: wall poché, glazing lines, room interiors (room minus walls),
+// door symbols and the entrance arrow.
+const GEO = {};
+for (const u of P.units) {
+  const k = u.plan.frame.mm_per_unit / 1000; // plan units -> metres
+  const g = wallGeometryForPlan(u.plan);     // mm
+  const m = p => [p[0] / 1000, p[1] / 1000];
+  const walls = g.wallPolygons.map(r => r.map(m));
+  const glazing = (g.windows || []).flatMap(w => w.lines.map(l => l.map(m)));
+  const interiors = {};
+  for (const r of u.rooms) interiors[r.id] = difference([r.polygon], walls);
+  const doors = (u.plan.door_syms || []).map(d => ({ hinge: [d.hinge[0] * k, d.hinge[1] * k], u: d.u, n: d.n, w: d.w * k }));
+  let entrance = null;
+  const ed = (u.plan.doors || []).find(d => d.kind === 'entrance');
+  if (ed) {
+    const c = [ed.centre[0] * k, ed.centre[1] * k];
+    const [a, b] = ed.wall.map(p => [p[0] * k, p[1] * k]);
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    let n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
+    if (!inside([c[0] + n[0] * 0.4, c[1] + n[1] * 0.4], u.polygon)) n = [-n[0], -n[1]];
+    entrance = { c, n };
+  }
+  // Room graph, in plate metres: nodes at the generator's node positions; links by connection
+  // (0 wall, 1 door, 2 open), straight node to node; room-edge contacts from room_edges.
+  const nodes = {};
+  for (const [id, q] of Object.entries(u.plan.node_pos || {})) nodes[id] = [q[0] * k, q[1] * k];
+  const links = (u.plan.edges || []).filter(e => nodes[e.u] && nodes[e.v])
+    .map(e => ({ a: nodes[e.u], b: nodes[e.v], kind: e.connection })); // straight, node to node
+  // Entrance: a door link from the middle of the entrance door to the room it opens into.
+  let entryLink = null, entryRoom = null, entryEdge = -1;
+  if (entrance) {
+    const inPt = [entrance.c[0] + entrance.n[0] * 0.4, entrance.c[1] + entrance.n[1] * 0.4];
+    const room = u.rooms.find(r => inside(inPt, r.polygon));
+    let bd = Infinity;
+    u.polygon.forEach((a, i) => { const d = segDist(entrance.c, a, u.polygon[(i + 1) % u.polygon.length]); if (d < bd) { bd = d; entryEdge = i; } });
+    if (room && nodes[room.id]) { entryRoom = room.id; entryLink = { a: entrance.c, b: nodes[room.id] }; }
+  }
+  // Room-edge contacts; the entrance room's contact on the entrance edge is replaced by the entrance link.
+  const contacts = [];
+  for (const [id, list] of Object.entries(u.plan.room_edges || {})) for (const c of list || []) {
+    if (!nodes[id] || !c.target_point) continue;
+    if (id === entryRoom && c.edge_index === entryEdge) continue;
+    contacts.push({ a: nodes[id], b: [c.target_point[0] * k, c.target_point[1] * k], type: c.edge_type });
+  }
+  const circ = new Set(u.rooms.filter(r => GROUP[r.type] === 'circ').map(r => r.id));
+  GEO[u.id] = { walls, glazing, interiors, doors, entrance, strips: edgeStrips(u), graph: { nodes, links, contacts, entryLink, circ } };
+}
+
+/* ---------- styling helpers ---------- */
+function failingRooms(u) { return new Set(u.failing.flatMap(f => f.rooms)); }
+function roomFill(r) {
+  if (state.tone === 'type') return TYPE_COLOUR[r.type] || '#eee';
+  const g = GROUP[r.type];
+  if (g === 'private') return 'var(--tone-private)';
+  if (g === 'wet') return 'var(--tone-wet)';
+  if (g === 'circ') return 'url(#hatch)';
+  return 'var(--ds-ground)';
+}
+function defs(svg) {
+  const d = el('defs', {}, svg);
+  const h = el('pattern', { id: 'hatch', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, d);
+  el('rect', { width: 6, height: 6, fill: 'var(--ds-ground)' }, h);
+  el('line', { x1: 0, y1: 0, x2: 0, y2: 6, stroke: 'var(--ds-ink-hairline)', 'stroke-width': 1 }, h);
+  const h2 = el('pattern', { id: 'hatch-dense', width: 3, height: 3, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, d);
+  el('rect', { width: 3, height: 3, fill: 'var(--ds-ground)' }, h2);
+  el('line', { x1: 0, y1: 0, x2: 0, y2: 3, stroke: 'color-mix(in srgb, var(--ds-ink) 45%, transparent)', 'stroke-width': 1 }, h2);
+}
+function fitter(svg, b, pad) {
+  const r = svg.getBoundingClientRect();
+  const W = Math.max(r.width, 300), H = Math.max(r.height, 300);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const s0 = Math.min((W - 2 * pad) / b.w, (H - 2 * pad - 40) / b.h);
+  const v = VIEW[svg.id] || { k: 1, tx: 0, ty: 0 };
+  const s = s0 * v.k;
+  const ox = ((W - b.w * s0) / 2 - b.x0 * s0) * v.k + v.tx, oy = ((H - 40 - b.h * s0) / 2 - b.y0 * s0) * v.k + v.ty;
+  return { s, W, H, f: ([x, y]) => [+(x * s + ox).toFixed(2), +(y * s + oy).toFixed(2)], inv: ([px, py]) => [(px - ox) / s, (py - oy) / s] };
+}
+function scaleBar(svg, fit, x, y) {
+  const g = el('g', {}, svg); const m = fit.s;
+  // Longest of 1, 2, 5, 10, 20 m that stays under 260 px; ticks at 0, 1 m (when it fits) and the end.
+  const L = [20, 10, 5, 2, 1, 0.5].find(l => l * m <= 260) ?? 0.5;
+  el('rect', { x: x - 6, y: y - 10, width: L * m + 40, height: 34, fill: 'var(--ds-ground)' }, g);
+  el('line', { x1: x, y1: y, x2: x + L * m, y2: y, stroke: 'var(--ds-ink)', 'stroke-width': 1.5 }, g);
+  const ticks = [0, ...(L > 2 ? [1] : []), L];
+  for (const t of ticks) {
+    el('line', { x1: x + t * m, y1: y - 4, x2: x + t * m, y2: y + 4, stroke: 'var(--ds-ink)', 'stroke-width': 1 }, g);
+    const tx = el('text', { x: x + t * m, y: y + 16, 'text-anchor': 'middle', class: 'svg-label' }, g); tx.textContent = t + (t === L ? ' m' : '');
+  }
+}
+function northArrow(svg, x, y) {
+  const g = el('g', { transform: `translate(${x},${y}) rotate(${P.north_deg})` }, svg);
+  el('circle', { r: 11, fill: 'none', stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, g);
+  el('path', { d: 'M0,-11 L4,4 L0,1 L-4,4 Z', fill: 'var(--ds-ink)' }, g);
+  const t = el('text', { y: -16, 'text-anchor': 'middle', class: 'svg-label' }, g); t.textContent = 'N';
+}
+function svgText(parent, x, y, lines, opts = {}) {
+  const t = el('text', { x, y, 'text-anchor': opts.anchor || 'middle', class: opts.cls || 'svg-label', 'pointer-events': 'none' }, parent);
+  lines.forEach((ln, i) => { const s = el('tspan', { x, dy: i ? '1.2em' : 0 }, t); s.textContent = ln; if (i && opts.sub) s.setAttribute('class', 'svg-sub'); });
+  return t;
+}
+function style(svg) {
+  const st = el('style', {}, svg);
+  st.textContent = `.svg-label{font:600 10.5px ${cssVar('--ds-font-mono')};letter-spacing:.04em;fill:var(--ds-ink)}
+  .svg-sub{font-weight:400;fill:var(--muted)} .svg-unit{font:600 11px ${cssVar('--ds-font-mono')};fill:var(--ds-ink)}
+  .room-labels text{paint-order:stroke;stroke:var(--ds-ground);stroke-width:3px;stroke-linejoin:round}
+  .svg-edge{font:400 9.5px ${cssVar('--ds-font-mono')};letter-spacing:.06em;fill:var(--muted)}`;
+}
+let clipSeq = 0;
+// A band of colour just inside the wall face: the interior outline, stroked at twice the band
+// width and clipped to the interior so only the inner half shows.
+function stateBand(g, polys, colour, fit, dashed) {
+  const id = 'cp' + (clipSeq++);
+  const cp = el('clipPath', { id }, g);
+  el('path', { d: ringsToD(polys, fit.f), 'clip-rule': 'evenodd' }, cp);
+  const p = el('path', { d: ringsToD(polys, fit.f), fill: 'none', stroke: colour, 'stroke-width': BAND_PX * 2, 'clip-path': `url(#${id})`, 'pointer-events': 'none', 'stroke-linejoin': 'miter' }, g);
+  if (dashed) p.setAttribute('stroke-dasharray', '3 4');
+}
+
+/* ---------- the plan drawing, shared by both tabs ---------- */
+function drawUnitPlan(svg, u, fit, opts) {
+  const G = GEO[u.id];
+  const fails = failingRooms(u);
+  const g = el('g', {}, svg);
+  // 1 room tones (under the walls)
+  for (const r of u.rooms) el('polygon', { points: ptsToStr(r.polygon, fit.f), fill: roomFill(r), stroke: 'none' }, g);
+  // 2 hover highlight
+  for (const r of u.rooms) if (state.hiRooms.includes(r.id) && state.unit === u.id)
+    el('path', { d: ringsToD(G.interiors[r.id], fit.f), fill: 'var(--hi-fill)', 'pointer-events': 'none' }, g);
+  // 3 unit selection on the plate: a cyan halo around the walls
+  if (opts.unitSelected) el('polygon', { points: ptsToStr(u.polygon, fit.f), fill: 'none', stroke: 'var(--state-select)', 'stroke-width': 0.2 * fit.s + 2 * BAND_PX, 'pointer-events': 'none' }, g);
+  // 4 state bands inside the wall face: failing (magenta), selected (cyan; dotted over a failing room)
+  for (const r of u.rooms) if (fails.has(r.id)) stateBand(g, G.interiors[r.id], 'var(--state-fail)', fit);
+  if (opts.selectable) for (const r of u.rooms) if (state.selRoom === r.id)
+    stateBand(g, G.interiors[r.id], 'var(--state-select)', fit, fails.has(r.id));
+  // 5 wall poché
+  el('path', { d: ringsToD(G.walls, fit.f), fill: 'var(--ds-ink)', 'fill-rule': 'evenodd', 'pointer-events': 'none' }, g);
+  // 6 glazing: two lines in each window gap
+  for (const [a, b] of G.glazing) { const [x1, y1] = fit.f(a), [x2, y2] = fit.f(b); el('line', { x1, y1, x2, y2, stroke: 'var(--ds-ink)', 'stroke-width': opts.small ? 0.5 : 0.75 }, g); }
+  // 7 door leaves (open, at 90°) and swing arcs
+  for (const d of G.doors) {
+    const h = d.hinge, tip = [h[0] + d.n[0] * d.w, h[1] + d.n[1] * d.w], jamb = [h[0] + d.u[0] * d.w, h[1] + d.u[1] * d.w];
+    const [hx, hy] = fit.f(h), [tx, ty] = fit.f(tip), [jx, jy] = fit.f(jamb), r = d.w * fit.s;
+    const sweep = (d.u[0] * d.n[1] - d.u[1] * d.n[0]) > 0 ? 1 : 0;
+    el('line', { x1: hx, y1: hy, x2: tx, y2: ty, stroke: 'var(--ds-ink)', 'stroke-width': opts.small ? 0.75 : 1.25, 'pointer-events': 'none' }, g);
+    el('path', { d: `M${jx},${jy} A${r},${r} 0 0 ${sweep} ${tx},${ty}`, fill: 'none', stroke: 'var(--ds-ink)', 'stroke-width': 0.5, 'pointer-events': 'none' }, g);
+  }
+  // 8 entrance arrow, outside the wall, pointing in
+  if (G.entrance && opts.entrance) {
+    const { c, n } = G.entrance;
+    const tip = fit.f([c[0] - n[0] * 0.3, c[1] - n[1] * 0.3]), tail = fit.f([c[0] - n[0] * 1.3, c[1] - n[1] * 1.3]);
+    const ux = n[0], uy = n[1], px = -uy, py = ux, a = 9, w = 5;
+    el('line', { x1: tail[0], y1: tail[1], x2: tip[0] - ux * a, y2: tip[1] - uy * a, stroke: 'var(--ds-ink)', 'stroke-width': 1.25 }, g);
+    el('path', { d: `M${tip[0]},${tip[1]} L${tip[0] - ux * a + px * w},${tip[1] - uy * a + py * w} L${tip[0] - ux * a - px * w},${tip[1] - uy * a - py * w}Z`, fill: 'var(--ds-ink)' }, g);
+    if (Math.abs(n[0]) > Math.abs(n[1])) svgText(g, tail[0] - Math.sign(n[0]) * 6, tail[1] + 4, ['ENTRANCE'], { anchor: n[0] > 0 ? 'end' : 'start' });
+    else { const lp = fit.f([c[0] - n[0] * 1.75, c[1] - n[1] * 1.75]); svgText(g, lp[0], lp[1] + 4, ['ENTRANCE']); }
+  }
+  // 9 labels (own group, so the Unit view can raise it above the graph)
+  const lg = el('g', { class: 'room-labels' }, g);
+  for (const r of u.rooms) {
+    if (opts.skipLabel && opts.skipLabel(r)) continue;
+    const lp = labelPoint(r.polygon);
+    if (lp.r * fit.s < 16) continue;
+    // With the graph on, the label sits just below the room's node and names it.
+    const node = opts.graphNodes && opts.graphNodes[r.id];
+    const [x, y] = node ? (([nx, ny]) => [nx, ny + 21])(fit.f(node)) : fit.f(lp.p);
+    svgText(lg, x, y - (opts.small ? -4 : 4), opts.small ? [ABBR[r.type] || r.type] : [ABBR[r.type] || r.type, r.area.toFixed(1) + ' m²'], { sub: true });
+  }
+  // 10 hit targets (room interiors) on top
+  const hits = el('g', {}, g);
+  for (const r of u.rooms) el('path', { d: ringsToD(G.interiors[r.id], fit.f), fill: 'transparent', 'data-room': r.id, style: 'cursor:pointer' }, hits);
+  return { g, hits, labels: lg };
+}
+
+/* ---------- Floor plate tab ---------- */
+function drawPlate() {
+  const svg = document.getElementById('svg-fp'); svg.innerHTML = ''; style(svg);
+  const b = bbox([P.boundary]); const fit = fitter(svg, { x0: b.x0 - 2, y0: b.y0 - 2, w: b.w + 4, h: b.h + 4 }, 40);
+  for (const c of P.corridors) el('polygon', { points: ptsToStr(c.polygon, fit.f), fill: 'url(#hatch)', stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, svg);
+  for (const c of P.cores) {
+    el('polygon', { points: ptsToStr(c.lobby_polygon, fit.f), fill: 'url(#hatch)', stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, svg);
+    el('polygon', { points: ptsToStr(c.service_polygon, fit.f), fill: 'var(--ds-ink)', stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, svg);
+    const sb = bbox([c.service_polygon]); const [x, y] = fit.f([sb.x0 + sb.w / 2, sb.y0 + sb.h / 2]);
+    const t = svgText(svg, x, y + 4, ['CORE']); t.style.fill = 'var(--ds-ground)';
+    const lb = bbox([c.lobby_polygon]); const [lx, ly] = fit.f([lb.x0 + lb.w / 2, lb.y0 + lb.h / 2]); svgText(svg, lx, ly + 4, ['LOBBY']);
+  }
+  for (const c of P.corridors) { const cb = bbox([c.polygon]); const [x, y] = fit.f([cb.x0 + cb.w / 2, cb.y0 + cb.h / 2]); svgText(svg, x, y + 4, ['CORRIDOR']); }
+  for (const u of P.units) {
+    // The unit tag takes the living room's label slot (the largest open room).
+    const liv = [...u.rooms].filter(r => r.type === 'living').sort((a, b) => b.area - a.area)[0];
+    const { g, hits } = drawUnitPlan(svg, u, fit, { small: true, entrance: false, unitSelected: state.selUnit === u.id, skipLabel: r => r === liv });
+    const anchor = liv ? labelPoint(liv.polygon).p : [bbox([u.polygon]).x0 + 1, bbox([u.polygon]).y0 + 1];
+    const [tx, ty] = fit.f(anchor);
+    const t = el('text', { x: tx, y: ty - 4, 'text-anchor': 'middle', class: 'svg-unit', 'pointer-events': 'none' }, g);
+    t.textContent = `${u.id.toUpperCase()} ${u.type}`;
+    const t2 = el('text', { x: tx, y: ty + 10, 'text-anchor': 'middle', class: 'svg-label svg-sub', 'pointer-events': 'none' }, g);
+    t2.textContent = `LIV · ${u.summary.passed}/${u.summary.total}`;
+    hits.addEventListener('click', () => { state.selUnit = u.id; state.unit = u.id; renderUnitList(); drawPlate(); });
+    hits.addEventListener('dblclick', () => openUnit(u.id));
+  }
+  scaleBar(svg, fit, 24, fit.H - 24); northArrow(svg, fit.W - 30, 34);
+  afterDraw(svg, fit);
+}
+
+function renderUnitList() {
+  const box = document.getElementById('unit-list'); box.innerHTML = '';
+  for (const u of P.units) {
+    const d = document.createElement('div'); d.className = 'unit-row' + (state.selUnit === u.id ? ' sel' : '');
+    const nf = u.summary.total - u.summary.passed;
+    const sensors = [...new Set(u.failing.map(f => f.sensor))].join(', ');
+    d.innerHTML = `<div><span class="id">${u.id}</span> <span class="mono">${u.type}</span><div class="meta">${u.status}${sensors ? ' · fails ' + sensors : ''}</div></div>
+      <div class="score">${nf ? `<span class="bad">${u.summary.passed}/${u.summary.total}</span>` : `${u.summary.passed}/${u.summary.total}`}</div>`;
+    d.addEventListener('click', () => { state.selUnit = u.id; state.unit = u.id; renderUnitList(); drawPlate(); });
+    d.addEventListener('dblclick', () => openUnit(u.id));
+    box.appendChild(d);
+  }
+  const o = document.createElement('button'); o.className = 'btn'; o.textContent = 'Open unit'; o.disabled = !state.selUnit;
+  o.addEventListener('click', () => openUnit(state.selUnit)); box.appendChild(o);
+}
+
+/* ---------- Unit tab ---------- */
+const EDGE_TAG = { external: 'EXTERNAL', facing_corridor: 'CORRIDOR', shared_wall: 'SHARED' };
+function drawUnit() {
+  const u = P.units.find(x => x.id === state.unit);
+  const svg = document.getElementById('svg-unit'); svg.innerHTML = ''; style(svg);
+  const b = bbox([u.polygon]); const fit = fitter(svg, { x0: b.x0 - 2.2, y0: b.y0 - 2.2, w: b.w + 4.4, h: b.h + 4.4 }, 24);
+  const S = GEO[u.id].strips;
+  if (S.corridor.length) el('path', { d: ringsToD(S.corridor, fit.f), fill: 'url(#hatch)', 'pointer-events': 'none' }, svg);
+  if (S.shared.length) el('path', { d: ringsToD(S.shared, fit.f), fill: 'url(#hatch-dense)', 'pointer-events': 'none' }, svg);
+  const { hits, labels } = drawUnitPlan(svg, u, fit, { selectable: true, entrance: true, graphNodes: (state.graph || state.contacts) ? GEO[u.id].graph.nodes : null });
+  hits.querySelectorAll('[data-room]').forEach(p => p.addEventListener('click', () => {
+    state.selRoom = state.selRoom === p.dataset.room ? null : p.dataset.room; drawUnit(); renderAreas(); }));
+  // Edge-type tags outside the boundary (hatches come in step 3).
+  const poly = u.polygon, cx = b.x0 + b.w / 2, cy = b.y0 + b.h / 2;
+  const merged = [];
+  poly.forEach((a, i) => { const c = poly[(i + 1) % poly.length]; const t = u.edges[i]; const last = merged[merged.length - 1];
+    const col = last && last.t === t && ((Math.abs(last.a[0] - last.c[0]) < 1e-6 && Math.abs(a[0] - c[0]) < 1e-6 && Math.abs(a[0] - last.c[0]) < 1e-6) || (Math.abs(last.a[1] - last.c[1]) < 1e-6 && Math.abs(a[1] - c[1]) < 1e-6 && Math.abs(a[1] - last.c[1]) < 1e-6));
+    if (col) last.c = c; else merged.push({ a, c, t }); });
+  for (const e of merged) {
+    const mx = (e.a[0] + e.c[0]) / 2, my = (e.a[1] + e.c[1]) / 2;
+    if (Math.hypot(e.c[0] - e.a[0], e.c[1] - e.a[1]) < 0.8) continue;
+    const vertical = Math.abs(e.c[0] - e.a[0]) < 1e-6, off = STRIP_DEPTH[e.t] ? STRIP_DEPTH[e.t] / 2 : 0.45; // strip tags sit inside their hatch
+    // Keep the tag clear of the entrance arrow: slide it along the edge, away from the door.
+    let sx = mx, sy = my; const ent = GEO[u.id].entrance;
+    if (ent && segDist(ent.c, e.a, e.c) < 0.05) {
+      const L = Math.hypot(e.c[0] - e.a[0], e.c[1] - e.a[1]), ux = (e.c[0] - e.a[0]) / L, uy = (e.c[1] - e.a[1]) / L;
+      const te = (ent.c[0] - e.a[0]) * ux + (ent.c[1] - e.a[1]) * uy, tt = te > L / 2 ? Math.max(0.6, te - 2.2) : Math.min(L - 0.6, te + 2.2);
+      sx = e.a[0] + ux * tt; sy = e.a[1] + uy * tt;
+    }
+    const [x, y] = fit.f([sx + (vertical ? Math.sign(mx - cx) * off : 0), sy + (vertical ? 0 : Math.sign(my - cy) * off)]);
+    const t = el('text', { x, y: y + 3, 'text-anchor': 'middle', class: 'svg-edge' }, svg); t.textContent = EDGE_TAG[e.t] || e.t;
+    if (STRIP_DEPTH[e.t]) { // a ground patch behind the tag, so it reads over the hatch
+      const bb = t.getBBox();
+      const r = el('rect', { x: bb.x - 4, y: bb.y - 1, width: bb.width + 8, height: bb.height + 2, fill: 'var(--ds-ground)' });
+      svg.insertBefore(r, t);
+      if (vertical) r.setAttribute('transform', `rotate(-90 ${x} ${y + 3})`);
+    }
+    if (vertical) t.setAttribute('transform', `rotate(-90 ${x} ${y + 3})`);
+  }
+  if (state.graph || state.contacts) { drawGraph(svg, GEO[u.id].graph, fit, { links: state.graph, contacts: state.contacts }); svg.appendChild(labels); svg.appendChild(hits); }
+  scaleBar(svg, fit, 24, fit.H - 24); northArrow(svg, fit.W - 30, 34);
+  afterDraw(svg, fit);
+
+  document.getElementById('u-id').textContent = u.id;
+  document.getElementById('u-type').textContent = u.type;
+  document.getElementById('u-status').textContent = u.status;
+  document.getElementById('u-title').textContent = `Unit ${u.id} · ${u.type}`;
+  document.getElementById('u-area').textContent = (bbox([u.polygon]) && polyArea(u.polygon)).toFixed(1) + ' m²';
+  document.getElementById('u-bed').textContent = u.type.match(/(\d)B/)?.[1] ?? '—';
+  document.getElementById('u-bath').textContent = u.type.match(/(\d)b/)?.[1] ?? '—';
+  document.getElementById('u-caption').textContent = `Plan from step 2, before fix placement. ${u.summary.passed} of ${u.summary.total} sensors pass. Hover a failing sensor to mark its rooms.`;
+  renderSensors(u); renderAreas(); renderRetrieved(u);
+}
+const polyArea = p => Math.abs(p.reduce((s, q, i) => s + q[0] * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * q[1], 0)) / 2;
+function renderSensors(u) {
+  document.getElementById('u-sensor-head').textContent = `Sensors  ${u.summary.passed}/${u.summary.total}`;
+  const box = document.getElementById('u-sensors'); box.innerHTML = '';
+  for (const f of u.failing) {
+    const d = document.createElement('div'); d.className = 'sensor fail';
+    d.innerHTML = `<span class="mark"></span><div><div class="name">${f.sensor}</div><div class="detail">${f.detail.replace(/—/g, '–')}</div></div>`;
+    d.addEventListener('mouseenter', () => { state.hiRooms = f.rooms; drawUnit(); });
+    d.addEventListener('mouseleave', () => { state.hiRooms = []; drawUnit(); });
+    box.appendChild(d);
+  }
+  const d = document.createElement('div'); d.className = 'sensor';
+  d.innerHTML = `<span class="mark"></span><div><div class="name">${u.summary.passed} passing</div><div class="detail">Names listed in the app; the capture holds failures only.</div></div>`;
+  box.appendChild(d);
+}
+function renderAreas() {
+  const u = P.units.find(x => x.id === state.unit);
+  const tb = document.getElementById('u-areas'); tb.innerHTML = '';
+  for (const r of [...u.rooms].sort((a, b) => b.area - a.area)) {
+    const tr = document.createElement('tr'); if (state.selRoom === r.id) tr.className = 'sel';
+    tr.innerHTML = `<td class="mono">${r.id}</td><td>${r.type.replace('_', ' ')}</td><td class="num">${r.area.toFixed(1)}</td>`;
+    tr.addEventListener('click', () => { state.selRoom = state.selRoom === r.id ? null : r.id; drawUnit(); });
+    tb.appendChild(tr);
+  }
+}
+
+/* ---------- room graph overlay (Unit view) ---------- */
+// Ink only: cyan, magenta and yellow already carry state in this view. Line style sets the link kind.
+const LINK_STYLE = {
+  2: { w: 2.5, dash: null },     // open: no barrier
+  1: { w: 1.25, dash: null },    // door
+  0: { w: 0.75, dash: '1 3' },   // adjacent, wall between
+};
+function graphLine(g, pts, fit, w, dash) {
+  const d = 'M' + pts.map(p => fit.f(p).join(',')).join('L');
+  el('path', { d, fill: 'none', stroke: 'var(--ds-ground)', 'stroke-width': w + 3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.85 }, g); // halo
+  const p = el('path', { d, fill: 'none', stroke: 'var(--ds-ink)', 'stroke-width': w, 'stroke-linecap': dash ? 'round' : 'butt', 'stroke-linejoin': 'round' }, g);
+  if (dash) p.setAttribute('stroke-dasharray', dash);
+}
+function drawGraph(svg, G, fit, layers) {
+  const g = el('g', { class: 'graph', 'pointer-events': 'none' }, svg);
+  // room-edge contacts: room node to its target point on the boundary
+  if (layers.contacts) for (const c of G.contacts) {
+    graphLine(g, [c.a, c.b], fit, 0.5, '3 2');
+    const [x, y] = fit.f(c.b); el('rect', { x: x - 2.5, y: y - 2.5, width: 5, height: 5, fill: 'var(--ds-ink)' }, g);
+  }
+  if (layers.links) {
+    for (const kind of [0, 1, 2]) for (const l of G.links.filter(l => l.kind === kind)) { const st = LINK_STYLE[kind]; graphLine(g, [l.a, l.b], fit, st.w, st.dash); }
+    if (G.entryLink) {
+      graphLine(g, [G.entryLink.a, G.entryLink.b], fit, LINK_STYLE[1].w, null);
+      const [x, y] = fit.f(G.entryLink.a); el('circle', { cx: x, cy: y, r: 3, fill: 'var(--ds-ink)', stroke: 'var(--ds-ground)', 'stroke-width': 1 }, g);
+    }
+  }
+  for (const [id, q] of Object.entries(G.nodes)) {
+    const [x, y] = fit.f(q), hollow = G.circ.has(id);
+    el('circle', { cx: x, cy: y, r: 5, fill: hollow ? 'var(--ds-ground)' : 'var(--ds-ink)', stroke: hollow ? 'var(--ds-ink)' : 'var(--ds-ground)', 'stroke-width': 1.5 }, g);
+  }
+}
+// Two layers: room links (Graph) and room-edge contacts (Contacts). Nodes show when either is on.
+function setLayer(name, on) {
+  state[name] = on; document.getElementById('btn-' + name).setAttribute('aria-pressed', on);
+  if (state.tab === 'unit') { drawUnit(); renderKeys(); }
+}
+document.getElementById('btn-graph').addEventListener('click', () => setLayer('graph', !state.graph));
+document.getElementById('btn-contacts').addEventListener('click', () => setLayer('contacts', !state.contacts));
+window.addEventListener('keydown', e => {
+  if (state.tab !== 'unit' || e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const name = { g: 'graph', c: 'contacts' }[e.key.toLowerCase()]; if (name) setLayer(name, !state[name]);
+});
+
+/* ---------- retrieved plans (Unit view) ---------- */
+// RPlan labels -> the mockup's room types, for thumbnail tones and the room count.
+const RPLAN_TYPE = { LivingRoom: 'living', MasterBedroom: 'master_bedroom', Bedroom: 'bedroom', SecondRoom: 'bedroom', GuestRoom: 'bedroom', ChildRoom: 'bedroom',
+  Kitchen: 'kitchen', Bathroom: 'bathroom', DiningRoom: 'dining', StudyRoom: 'study', Balcony: 'balcony', Entrance: 'entrance', Storage: 'storage', Wall_in: 'storage' };
+const COUNT_ABBR = [['bedroom', 'Bed'], ['bathroom', 'Bath'], ['kitchen', 'Kit'], ['living', 'Liv'], ['dining', 'Din'], ['study', 'Stu'], ['balcony', 'Bal'], ['storage', 'Sto']];
+const RETR_SEL = {}; // unit id -> selected rank (starts at the rank used to generate)
+function thumb(c) {
+  const s = el('svg', { viewBox: '0 0 52 52', 'aria-hidden': 'true' });
+  const b = bbox([c.boundary]), k = 46 / Math.max(b.w, b.h), ox = (52 - b.w * k) / 2 - b.x0 * k, oy = (52 - b.h * k) / 2 - b.y0 * k;
+  const f = ([x, y]) => [+(x * k + ox).toFixed(2), +(y * k + oy).toFixed(2)];
+  for (const r of c.rooms) {
+    const type = RPLAN_TYPE[r.label] || 'living';
+    el('polygon', { points: ptsToStr(r.polygon, f), fill: roomFill({ type }), stroke: 'var(--ds-ink)', 'stroke-width': 0.5 }, s);
+  }
+  el('polygon', { points: ptsToStr(c.boundary, f), fill: 'none', stroke: 'var(--ds-ink)', 'stroke-width': 1.25 }, s);
+  return s;
+}
+function renderRetrieved(u) {
+  const box = document.getElementById('u-retrieved'); box.innerHTML = '';
+  document.getElementById('u-retr-n').textContent = u.candidates.length;
+  if (!(u.id in RETR_SEL)) RETR_SEL[u.id] = (u.candidates.find(c => c.chosen) || u.candidates[0])?.rank;
+  for (const c of u.candidates) {
+    const row = document.createElement('div'); row.className = 'retr' + (RETR_SEL[u.id] === c.rank ? ' sel' : '');
+    row.appendChild(thumb(c));
+    const cnt = {}; for (const r of c.rooms) { const t = RPLAN_TYPE[r.label]; const key = t === 'master_bedroom' ? 'bedroom' : t; if (key) cnt[key] = (cnt[key] || 0) + 1; }
+    const rooms = COUNT_ABBR.filter(([t]) => cnt[t]).map(([t, a]) => `${a} ${cnt[t]}`).join(' · ');
+    const fl = c.flags, ok = fl && fl.passed === fl.total;
+    const checks = fl ? (ok ? `checks ${fl.passed}/${fl.total}` : `checks <span class="bad">${fl.passed}/${fl.total}</span>`) : '';
+    const meta = document.createElement('div');
+    meta.innerHTML = `<div class="t1"><span>#${c.rank}  ${c.plan_id}</span>${c.chosen ? '<span class="used">used</span>' : ''}</div>
+      <div class="t2">dist ${c.dist.toFixed(4)}${checks ? ' · ' + checks : ''}</div><div class="t3">${rooms}</div>`;
+    if (fl && !ok) meta.title = 'failing pre-checks: ' + fl.failing.join(', ');
+    row.appendChild(meta);
+    row.addEventListener('click', () => { RETR_SEL[u.id] = c.rank; renderRetrieved(u); });
+    box.appendChild(row);
+  }
+}
+
+/* ---------- keys ---------- */
+function keyRow(box, draw, label) {
+  const s = el('svg', { viewBox: '0 0 26 14' }); draw(s); const sp = document.createElement('span'); sp.textContent = label;
+  box.appendChild(s); box.appendChild(sp);
+}
+function renderKeys() {
+  for (const id of ['key-fp', 'key-unit']) {
+    const box = document.getElementById(id); box.innerHTML = '';
+    const sw = fill => s => el('rect', { x: 1, y: 1, width: 24, height: 12, fill, stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, s);
+    if (state.tone === 'ink') {
+      keyRow(box, sw('var(--ds-ground)'), 'Living');
+      keyRow(box, sw('var(--tone-private)'), 'Bedrooms');
+      keyRow(box, sw('var(--tone-wet)'), 'Kitchen and bathroom');
+      keyRow(box, sw('url(#hatch)'), 'Circulation');
+    } else {
+      for (const [t, c] of Object.entries(TYPE_COLOUR)) keyRow(box, sw(c), t.replace('_', ' '));
+    }
+    const band = c => s => { el('rect', { x: 0, y: 0, width: 26, height: 14, fill: 'var(--ds-ink)' }, s); el('rect', { x: 3, y: 3, width: 20, height: 8, fill: 'var(--ds-ground)' }, s); el('rect', { x: 4.5, y: 4.5, width: 17, height: 5, fill: 'none', stroke: c, 'stroke-width': 3 }, s); };
+    keyRow(box, band('var(--state-fail)'), 'Fails a sensor');
+    keyRow(box, band('var(--state-select)'), 'Selected · agent change');
+    if (id === 'key-unit') {
+      keyRow(box, sw('var(--hi-fill)'), 'Rooms of the hovered sensor');
+      const ln = (w, dash) => s => { el('line', { x1: 1, y1: 7, x2: 25, y2: 7, stroke: 'var(--ds-ink)', 'stroke-width': w, ...(dash ? { 'stroke-dasharray': dash, 'stroke-linecap': 'round' } : {}) }, s); };
+      if (state.graph || state.contacts)
+        keyRow(box, s => { el('circle', { cx: 8, cy: 7, r: 4.5, fill: 'var(--ds-ink)' }, s); el('circle', { cx: 19, cy: 7, r: 4, fill: 'var(--ds-ground)', stroke: 'var(--ds-ink)', 'stroke-width': 1.25 }, s); }, 'Graph node · circulation node');
+      if (state.graph) {
+        keyRow(box, ln(2.5), 'Open link');
+        keyRow(box, ln(1.25), 'Door link · entrance link');
+        keyRow(box, ln(0.75, '1 3'), 'Adjacent, wall between');
+      }
+      if (state.contacts) keyRow(box, s => { ln(0.5, '3 2')(s); el('rect', { x: 21, y: 4.5, width: 5, height: 5, fill: 'var(--ds-ink)' }, s); }, 'Room-edge contact');
+      keyRow(box, sw('url(#hatch)'), 'Beyond a corridor edge');
+      keyRow(box, sw('url(#hatch-dense)'), 'Beyond a shared edge');
+      keyRow(box, s => { el('line', { x1: 3, y1: 13, x2: 3, y2: 1, stroke: 'var(--ds-ink)', 'stroke-width': 1.25 }, s); el('path', { d: 'M15,13 A12,12 0 0 0 3,1', fill: 'none', stroke: 'var(--ds-ink)', 'stroke-width': 0.5 }, s); el('rect', { x: 0, y: 12, width: 26, height: 2, fill: 'var(--ds-ink)' }, s); }, 'Door');
+      keyRow(box, s => { el('rect', { x: 0, y: 4, width: 5, height: 6, fill: 'var(--ds-ink)' }, s); el('rect', { x: 21, y: 4, width: 5, height: 6, fill: 'var(--ds-ink)' }, s); el('line', { x1: 5, y1: 5.5, x2: 21, y2: 5.5, stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, s); el('line', { x1: 5, y1: 8.5, x2: 21, y2: 8.5, stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, s); }, 'Window');
+    }
+  }
+}
+
+/* ---------- tabs and review toggles ---------- */
+function setTab(t) {
+  state.tab = t;
+  document.querySelectorAll('.tab[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+  document.getElementById('view-fp').classList.toggle('on', t === 'fp');
+  document.getElementById('view-unit').classList.toggle('on', t === 'unit');
+  redraw();
+}
+function openUnit(id) { if (!id) return; state.unit = id; state.selRoom = null; resetView('svg-unit'); setTab('unit'); }
+function redraw() { renderKeys(); if (state.tab === 'fp') { renderUnitList(); drawPlate(); } else drawUnit(); }
+document.querySelectorAll('.tab[data-tab]').forEach(b => b.addEventListener('click', () => !b.disabled && setTab(b.dataset.tab)));
+document.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.goto)));
+function seg(id, fn) {
+  const s = document.getElementById(id);
+  s.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    s.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); fn(b.dataset.v); }));
+}
+seg('seg-tone', v => { state.tone = v; redraw(); });
+seg('seg-theme', v => { document.documentElement.setAttribute('data-theme', v); redraw(); });
+seg('seg-dev', v => { document.body.classList.toggle('dev', v === 'on'); });
+window.addEventListener('resize', redraw);
+// The drawing area settles after the web fonts load; redraw then, and whenever an area changes size.
+document.fonts?.ready.then(redraw);
+const ro = new ResizeObserver(() => redraw());
+for (const id of ['svg-fp', 'svg-unit']) ro.observe(document.getElementById(id));
+
+/* ---------- tool strip ---------- */
+// One active tool per view. Only Measure works in the mockup; the others show their state and a hint.
+const VIEW_OF = { 'svg-fp': 'fp', 'svg-unit': 'unit' }, SVG_OF = { fp: 'svg-fp', unit: 'svg-unit' };
+const TOOL_KEYS = { fp: { b: 'boundary', s: 'street', m: 'measure' }, unit: { b: 'boundary', e: 'entrance', t: 'edge', m: 'measure' } };
+const DEV_TOOLS = new Set(['edge']);
+const HINTS = {
+  idle: 'Wheel zooms, middle button pans, F fits.',
+  boundary: { fp: 'Boundary: click the plate corners; click the first corner to close. Not wired in this mockup.',
+              unit: 'Boundary: click the unit corners; click the first corner to close. Not wired in this mockup.' },
+  street: 'Street frontage: click a plate edge to mark it as street frontage. Not wired in this mockup.',
+  entrance: 'Entrance: click a boundary edge to place the entrance. Not wired in this mockup.',
+  edge: 'Edge type: click a boundary edge to cycle external, corridor and shared. Not wired in this mockup.',
+  measure: 'Measure: click two points. Wall and room corners snap. Hold Shift to lock horizontal or vertical. Esc clears.',
+};
+const TOOL = { fp: null, unit: null };
+const MEAS = { fp: { pts: [], hover: null }, unit: { pts: [], hover: null } };
+const FIT = {}, SNAP = {};
+function setTool(view, name) {
+  TOOL[view] = TOOL[view] === name ? null : name;
+  document.querySelectorAll(`.toolbar[data-view="${view}"] .tool`).forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === TOOL[view]));
+  const h = TOOL[view] ? HINTS[TOOL[view]] : HINTS.idle;
+  document.getElementById('hint-' + view).textContent = typeof h === 'string' ? h : h[view];
+  document.getElementById(SVG_OF[view]).style.cursor = TOOL[view] ? 'crosshair' : '';
+  if (TOOL[view] !== 'measure') MEAS[view].hover = null;
+  drawMeasure(view);
+}
+function clearMeasure(view) { MEAS[view].pts = []; MEAS[view].hover = null; drawMeasure(view); }
+document.querySelectorAll('.toolbar').forEach(tb => {
+  const view = tb.dataset.view;
+  tb.querySelectorAll('.tool').forEach(b => b.addEventListener('click', () => setTool(view, b.dataset.tool)));
+  tb.querySelector('[data-action="clear"]').addEventListener('click', () => clearMeasure(view));
+});
+// Called at the end of each draw: keep the transform for hit tests, collect snap corners, redraw the measure.
+function afterDraw(svg, fit) {
+  const view = VIEW_OF[svg.id]; FIT[view] = fit;
+  // Snap targets: the corners of the wall poché (wall faces) plus the room and unit corners.
+  const units = view === 'fp' ? P.units : [P.units.find(x => x.id === state.unit)];
+  const polys = [...(view === 'fp' ? [P.boundary] : []), ...units.flatMap(u => [u.polygon, ...u.rooms.map(r => r.polygon), ...GEO[u.id].walls])];
+  SNAP[view] = polys.flat();
+  drawMeasure(view);
+}
+function worldAt(view, e) {
+  const svg = document.getElementById(SVG_OF[view]), r = svg.getBoundingClientRect(), fit = FIT[view];
+  const px = [e.clientX - r.left, e.clientY - r.top];
+  let best = null, bd = 9; // snap radius, px
+  for (const q of SNAP[view] || []) { const [x, y] = fit.f(q), d = Math.hypot(x - px[0], y - px[1]); if (d < bd) { bd = d; best = q; } }
+  let out = best ? { p: best, snapped: true } : { p: fit.inv(px), snapped: false };
+  // Shift: lock the second point to the horizontal or vertical through the first (the larger offset wins).
+  // A snapped corner still gives its coordinate along the locked axis.
+  const a = MEAS[view].pts.length === 1 ? MEAS[view].pts[0] : null;
+  if (a && e.shiftKey) {
+    const q = out.p, horiz = Math.abs(q[0] - a[0]) >= Math.abs(q[1] - a[1]);
+    out = { p: horiz ? [q[0], a[1]] : [a[0], q[1]], snapped: out.snapped, locked: horiz ? 'h' : 'v', raw: q };
+  }
+  return out;
+}
+// Dimension in drawing convention: a thin line with 45° end ticks and the length on a ground patch.
+function drawMeasure(view) {
+  const svg = document.getElementById(SVG_OF[view]), fit = FIT[view]; if (!fit) return;
+  svg.querySelector('.measure')?.remove();
+  const m = MEAS[view], g = el('g', { class: 'measure', 'pointer-events': 'none' }, svg);
+  const pts = m.pts.length === 1 && m.hover ? [m.pts[0], m.hover.p] : m.pts;
+  if (m.hover && TOOL[view] === 'measure') {
+    const [x, y] = fit.f(m.hover.p);
+    const [sx, sy] = m.hover.raw ? fit.f(m.hover.raw) : [x, y];
+    if (m.hover.snapped) el('rect', { x: sx - 4, y: sy - 4, width: 8, height: 8, fill: 'none', stroke: 'var(--ds-ink)', 'stroke-width': 1 }, g);
+    if (m.hover.locked && (Math.abs(sx - x) > 1 || Math.abs(sy - y) > 1)) // projection from the snapped corner to the locked line
+      el('line', { x1: sx, y1: sy, x2: x, y2: y, stroke: 'var(--ds-ink)', 'stroke-width': 0.5, 'stroke-dasharray': '3 3' }, g);
+  }
+  if (pts.length === 1) { const [x, y] = fit.f(pts[0]); el('path', { d: `M${x - 5},${y + 5}L${x + 5},${y - 5}`, stroke: 'var(--ds-ink)', 'stroke-width': 1.25 }, g); }
+  if (pts.length !== 2) return;
+  const [a, b] = pts.map(fit.f), L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1) return;
+  const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+  el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: 'var(--ds-ink)', 'stroke-width': 0.75 }, g);
+  for (const [x, y] of [a, b]) {
+    el('path', { d: `M${x - 5 * (ux + uy)},${y - 5 * (uy - ux)}L${x + 5 * (ux + uy)},${y + 5 * (uy - ux)}`, stroke: 'var(--ds-ink)', 'stroke-width': 1.25 }, g);
+  }
+  const d = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+  const mx = (a[0] + b[0]) / 2 - uy * 12, my = (a[1] + b[1]) / 2 + ux * 12;
+  const t = el('text', { x: mx, y: my + 4, 'text-anchor': 'middle', class: 'svg-label' }, g); t.textContent = d.toFixed(2) + ' m';
+  const bb = t.getBBox(); g.insertBefore(el('rect', { x: bb.x - 4, y: bb.y - 1, width: bb.width + 8, height: bb.height + 2, fill: 'var(--ds-ground)' }), t);
+}
+for (const [id, view] of Object.entries(VIEW_OF)) {
+  const svg = document.getElementById(id);
+  // Capture phase: while a tool is active, a click on the drawing belongs to the tool, not to selection.
+  svg.addEventListener('click', e => {
+    if (!TOOL[view]) return;
+    e.stopImmediatePropagation(); // also blocks the deselect listener on this element
+    if (TOOL[view] !== 'measure') return;
+    const { p } = worldAt(view, e), m = MEAS[view];
+    m.pts = m.pts.length === 1 ? [m.pts[0], p] : [p];
+    drawMeasure(view);
+  }, true);
+  svg.addEventListener('pointermove', e => {
+    if (TOOL[view] !== 'measure' || e.buttons & 4) return;
+    MEAS[view].last = e; MEAS[view].hover = worldAt(view, e); drawMeasure(view);
+  });
+}
+// Pressing or releasing Shift updates the preview without a mouse move.
+for (const type of ['keydown', 'keyup']) window.addEventListener(type, e => {
+  if (e.key !== 'Shift') return;
+  const view = state.tab === 'fp' ? 'fp' : 'unit', m = MEAS[view];
+  if (TOOL[view] !== 'measure' || !m.last) return;
+  const ev = { clientX: m.last.clientX, clientY: m.last.clientY, shiftKey: type === 'keydown' };
+  m.hover = worldAt(view, ev); drawMeasure(view);
+});
+window.addEventListener('keydown', e => {
+  if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const view = state.tab === 'fp' ? 'fp' : 'unit', key = e.key.toLowerCase();
+  if (key === 'escape') { clearMeasure(view); if (TOOL[view]) setTool(view, TOOL[view]); return; }
+  const tool = TOOL_KEYS[view][key];
+  if (!tool || (DEV_TOOLS.has(tool) && !document.body.classList.contains('dev'))) return;
+  setTool(view, tool);
+});
+// Leaving dev mode switches off a dev-only tool.
+document.querySelectorAll('#seg-dev button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.v === 'off') for (const v of ['fp', 'unit']) if (DEV_TOOLS.has(TOOL[v])) setTool(v, TOOL[v]);
+}));
+for (const v of ['fp', 'unit']) document.getElementById('hint-' + v).textContent = HINTS.idle;
+window.__mockup = { FIT, MEAS, GEO, TOOL }; // test hook
+
+/* ---------- zoom (wheel) and pan (middle button) ---------- */
+function drawOne(id) { if (id === 'svg-fp') drawPlate(); else drawUnit(); }
+for (const id of Object.keys(VIEW)) {
+  const svg = document.getElementById(id);
+  const local = e => { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  svg.addEventListener('wheel', e => {
+    e.preventDefault();
+    const v = VIEW[id], [mx, my] = local(e);
+    const f = Math.exp(-e.deltaY * 0.0015), k = Math.min(12, Math.max(0.5, v.k * f)), g = k / v.k;
+    v.tx = mx - (mx - v.tx) * g; v.ty = my - (my - v.ty) * g; v.k = k;
+    drawOne(id);
+  }, { passive: false });
+  let drag = null;
+  svg.addEventListener('pointerdown', e => {
+    if (e.button !== 1) return;
+    e.preventDefault(); svg.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, tx: VIEW[id].tx, ty: VIEW[id].ty }; svg.style.cursor = 'grabbing';
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!drag) return;
+    VIEW[id].tx = drag.tx + e.clientX - drag.x; VIEW[id].ty = drag.ty + e.clientY - drag.y; drawOne(id);
+  });
+  const end = () => { drag = null; svg.style.cursor = ''; };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  svg.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
+  svg.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }); // no autoscroll
+}
+// A click on empty drawing clears the selection: units on the plate, rooms in the unit.
+document.getElementById('svg-fp').addEventListener('click', e => {
+  if (e.target.closest('[data-room]') || !state.selUnit) return;
+  state.selUnit = null; renderUnitList(); drawPlate();
+});
+document.getElementById('svg-unit').addEventListener('click', e => {
+  if (e.target.closest('[data-room]') || !state.selRoom) return;
+  state.selRoom = null; drawUnit();
+});
+document.querySelectorAll('[data-fit]').forEach(b => b.addEventListener('click', () => { resetView(b.dataset.fit); drawOne(b.dataset.fit); }));
+window.addEventListener('keydown', e => {
+  if (e.key.toLowerCase() !== 'f' || e.target.closest('input, textarea')) return;
+  const id = state.tab === 'fp' ? 'svg-fp' : 'svg-unit'; resetView(id); drawOne(id);
+});
+
+defs(GDEF);
+document.getElementById('p-name').textContent = P.plate_name;
+document.getElementById('p-north').value = P.north_deg;
+document.getElementById('p-libname').value = P.plate_name;
+if (P.metrics) { document.getElementById('m-tried').textContent = (P.metrics.candidates_tried ?? '—').toLocaleString('en-AU'); document.getElementById('m-surv').textContent = P.metrics.candidates_survived ?? '—'; document.getElementById('m-walk').textContent = P.metrics.max_walk_m != null ? P.metrics.max_walk_m.toFixed(2) + ' m' : '—'; }
+document.getElementById('p-area').textContent = P.area_m2.toFixed(1) + ' m²';
+document.getElementById('p-title').textContent = P.plate_name.charAt(0).toUpperCase() + P.plate_name.slice(1);
+
+// URL parameters for review links and screenshots: ?tab=unit&unit=u1&theme=dark&tone=type&dev=1&hi=1&sel=r_2
+const q = new URLSearchParams(location.search);
+const press = (id, v) => document.querySelector(`#${id} button[data-v="${v}"]`)?.click();
+if (q.get('theme')) press('seg-theme', q.get('theme'));
+if (q.get('tone')) press('seg-tone', q.get('tone'));
+if (q.get('dev')) press('seg-dev', 'on');
+if (q.get('unit')) { state.unit = q.get('unit'); state.selUnit = q.get('unit'); }
+if (q.get('hi')) { const u = P.units.find(x => x.id === state.unit); state.hiRooms = u.failing[0]?.rooms || []; }
+if (q.get('sel')) state.selRoom = q.get('sel');
+if (q.get('tab') === 'unit') setTab('unit'); else redraw();
+</script>
+</body>
+</html>

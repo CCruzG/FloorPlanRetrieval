@@ -1,0 +1,116 @@
+/*
+  tokens.css — the one source for design tokens.
+  Source of values: style-sheet.md (2026-11-20).
+  Each block says whether its values are Decided or Provisional.
+  Change a value here and in the style sheet together.
+
+  Use: link this file, then use the semantic tokens (--ds-*).
+  Dark mode: set data-theme="dark" on <html>, or follow the OS setting.
+*/
+
+/* ---------- Primitives ---------- */
+:root {
+  /* Process inks, screen approximations. Provisional values (Values table). */
+  --ds-cyan: #00AEEF;
+  --ds-magenta: #EC008C;
+  --ds-yellow: #FFF200;
+
+  /* Neutrals. Provisional values (Values table). */
+  --ds-paper: #F4F4F2;      /* desaturated off-white */
+  --ds-black: #161616;
+  --ds-paper-dark: #EFEFED; /* ink on dark grounds */
+
+  /* Type. Decided: IBM Plex Sans, Serif, Mono. */
+  --ds-font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --ds-font-serif: "IBM Plex Serif", Georgia, serif;
+  --ds-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  /* Provisional: two weights at most. */
+  --ds-weight-regular: 400;
+  --ds-weight-strong: 600;
+  /* Provisional: tracked capitals for short labels only. */
+  --ds-tracking-caps: 0.08em;
+
+  /* Lines at output size. Provisional (Lines table). Single values sit inside the stated range. */
+  --ds-line-datum: 2.5pt;
+  --ds-line-outline: 1.25pt;
+  --ds-line-secondary: 0.5pt;
+  --ds-line-hairline: 0.25pt;
+  --ds-line-dashed: 0.5pt;
+  --ds-line-accent: 1.25pt;
+  --ds-dash: 4 3; /* SVG stroke-dasharray for projection or hidden edges */
+
+  /* Space. Provisional: 8 px base unit. */
+  --ds-space: 8px;
+  --ds-space-1: calc(var(--ds-space) * 1);
+  --ds-space-2: calc(var(--ds-space) * 2);
+  --ds-space-3: calc(var(--ds-space) * 3);
+  --ds-space-4: calc(var(--ds-space) * 4);
+  --ds-space-6: calc(var(--ds-space) * 6);
+  --ds-space-8: calc(var(--ds-space) * 8);
+}
+
+/* ---------- Semantic tokens, light ground ---------- */
+:root {
+  --ds-ground: var(--ds-paper);
+  --ds-ink: var(--ds-black);
+  /* Provisional: hairline context is ink at 30%. */
+  --ds-ink-hairline: color-mix(in srgb, var(--ds-ink) 30%, transparent);
+
+  /* Decided: on light grounds, cyan and magenta work as lines; yellow is fill only. */
+  --ds-line-cyan: var(--ds-cyan);
+  --ds-line-magenta: var(--ds-magenta);
+  --ds-line-yellow: none; /* not allowed on light grounds */
+  --ds-fill-cyan: var(--ds-cyan);
+  --ds-fill-magenta: var(--ds-magenta);
+  --ds-fill-yellow: var(--ds-yellow);
+
+  /* Provisional: overprint mixing works on light grounds. */
+  --ds-overlap-blend: multiply;
+  --ds-overlap-alpha: 1;
+  /* Light grounds have no set yellow-overlay alpha; yellow is an opaque fill there. */
+  --ds-yellow-overlay-blend: multiply;
+  --ds-yellow-overlay-alpha: 1;
+}
+
+/* ---------- Semantic tokens, dark ground ---------- */
+:root[data-theme="dark"] {
+  --ds-ground: var(--ds-black);
+  --ds-ink: var(--ds-paper-dark);
+  --ds-ink-hairline: color-mix(in srgb, var(--ds-ink) 30%, transparent);
+
+  /* Decided: on dark grounds, all three work as lines. */
+  --ds-line-cyan: var(--ds-cyan);
+  --ds-line-magenta: var(--ds-magenta);
+  --ds-line-yellow: var(--ds-yellow);
+
+  /* Decided: overlaps on dark use screen at 60%. */
+  --ds-overlap-blend: screen;
+  --ds-overlap-alpha: 0.6;
+  /* Decided: yellow overlay on dark uses normal blend at 30%. */
+  --ds-yellow-overlay-blend: normal;
+  --ds-yellow-overlay-alpha: 0.3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ds-ground: var(--ds-black);
+    --ds-ink: var(--ds-paper-dark);
+    --ds-ink-hairline: color-mix(in srgb, var(--ds-ink) 30%, transparent);
+    --ds-line-cyan: var(--ds-cyan);
+    --ds-line-magenta: var(--ds-magenta);
+    --ds-line-yellow: var(--ds-yellow);
+    --ds-overlap-blend: screen;
+    --ds-overlap-alpha: 0.6;
+    --ds-yellow-overlay-blend: normal;
+    --ds-yellow-overlay-alpha: 0.3;
+  }
+}
+
+/*
+  Rules these tokens cannot enforce (see style-sheet.md, Decided):
+  - Each colour has one meaning per view.
+  - Red appears only as the magenta + yellow overlap. There is no red token.
+  - Yellow is never the accent in greyscale output.
+  - Coloured fills always carry an outline (Provisional).
+  - Body text stays in ink (Provisional).
+*/
