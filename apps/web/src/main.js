@@ -2933,6 +2933,11 @@ render=()=>{
   if(activeTab==='fit')_fitSyncRunButton();
 };
 
+// The canvas reads its colours from the CSS tokens at draw time: redraw when the theme switches,
+// and once the Plex fonts are loaded (canvas text falls back to monospace until then).
+new MutationObserver(()=>render()).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+document.fonts?.ready?.then(()=>render());
+
 fpLib=createFloorPlateLibrary({
   doc:document,
   getState:()=>({boundary,closed,entrance,edgeTypes,mode,cW,cH}),

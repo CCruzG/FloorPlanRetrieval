@@ -5,9 +5,192 @@ import { drawWallGeometry } from './plan-drawing-renderer.js';
 // id -> abbr lookup for the debug type label drawn on each room in drawFP.
 const ROOM_ABBR = Object.fromEntries((ROOM_TYPES.types || []).map((t) => [t.id, t.abbr]));
 
-// Shared boundary-edge-type colour convention — same values as the live
-// boundary-edge-type overlay in render() (EDGE_COLOURS, ~line 264).
+// Boundary-edge-type colours, still used by the graph overlay (drawTopologyGraph); the graph restyle is a later task.
 const EDGE_TYPE_COLOURS = { external: '#22c55e', shared_wall: '#64748b', facing_corridor: '#eab308' };
+
+// ---- Working-drawing style (design system) ---------------------------------
+// Colours come from the CSS tokens at draw time, so the canvas follows light and dark.
+let PAL=null;       // palette of the current render pass
+let curZoom=1;      // viewport zoom of the current render pass (text stays screen-size)
+const PATTERNS=new Map();
+
+function cssVar(name){
+  try{return getComputedStyle(document.documentElement).getPropertyValue(name).trim();}catch(_e){return '';}
+}
+function parseColour(str,fallback){
+  const s=(str||'').trim();
+  let m=/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if(m){
+    let h=m[1];
+    if(h.length===3)h=h.split('').map((ch)=>ch+ch).join('');
+    return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];
+  }
+  m=/^rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)/i.exec(s);
+  if(m)return [+m[1],+m[2],+m[3]];
+  return fallback;
+}
+function readPalette(){
+  // The fallbacks apply only when tokens.css did not load.
+  const ink=parseColour(cssVar('--ds-ink'),[22,22,22]);
+  const ground=parseColour(cssVar('--ds-ground'),[244,244,242]);
+  const rgba=(c,a)=>`rgba(${c[0]},${c[1]},${c[2]},${a})`;
+  const mono=cssVar('--ds-font-mono')||'"IBM Plex Mono", monospace';
+  return {
+    ink:rgba(ink,1),ground:rgba(ground,1),
+    inkA:(a)=>rgba(ink,a),groundA:(a)=>rgba(ground,a),
+    inkRgb:ink,mono,
+    key:ink.join(',')+'|'+ground.join(','),
+  };
+}
+// A diagonal hatch as a canvas pattern. The tile is drawn once per colour and spacing.
+function hatchPattern(c,spacing,alpha){
+  const dpr=window.devicePixelRatio||1;
+  const key=`${PAL.key}|${spacing}|${alpha}|${dpr}`;
+  let pat=PATTERNS.get(key);
+  if(!pat){
+    const px=Math.max(1,Math.round(spacing*dpr));
+    const tile=document.createElement('canvas');
+    tile.width=px;tile.height=px;
+    const t=tile.getContext('2d');
+    t.strokeStyle=PAL.inkA(alpha);t.lineWidth=Math.max(1,dpr);
+    t.beginPath();
+    t.moveTo(0,px);t.lineTo(px,0);
+    t.moveTo(-px/2,px/2);t.lineTo(px/2,-px/2);
+    t.moveTo(px/2,px*1.5);t.lineTo(px*1.5,px/2);
+    t.stroke();
+    pat=c.createPattern(tile,'repeat');
+    PATTERNS.set(key,pat);
+  }
+  try{pat.setTransform(new DOMMatrix().scale(1/(dpr*curZoom)));}catch(_e){/* older engines: unscaled */}
+  return pat;
+}
+const FILL_HATCH=(c)=>hatchPattern(c,6,0.30);
+const FILL_HATCH_DENSE=(c)=>hatchPattern(c,3,0.45);
+
+// Room kinds from the generator's type strings, or from the source type id.
+const KIND_BY_TYPE_NAME={LivingRoom:'living',MasterRoom:'master_bedroom',Kitchen:'kitchen',Bathroom:'bathroom',DiningRoom:'dining',
+  ChildRoom:'bedroom',SecondRoom:'bedroom',GuestRoom:'bedroom',StudyRoom:'study',Balcony:'balcony',Entrance:'entrance',Storage:'storage',WalkIn:'storage'};
+const KIND_BY_ID=Object.fromEntries((ROOM_TYPES.types||[]).map((t)=>[t.id,KIND_BY_TYPE_NAME[t.name]||'']));
+const KIND_ABBR={living:'LIV',bedroom:'BED',master_bedroom:'MBED',kitchen:'KIT',bathroom:'BATH',hallway:'HALL',dining:'DIN',study:'STU',balcony:'BAL',storage:'STO',entrance:'ENT'};
+function roomKind(room){
+  if(String(room?.id??'').includes('/circ'))return 'hallway';
+  const raw=String(room?.type??room?.label??'').toLowerCase().replace(/[\s-]+/g,'_');
+  if(KIND_ABBR[raw])return raw;
+  if(raw==='masterroom'||raw==='master')return 'master_bedroom';
+  if(raw==='circulation')return 'hallway';
+  if(raw.includes('master'))return 'master_bedroom';
+  if(raw.includes('bed')||raw==='child_room'||raw==='second_room'||raw==='guest_room')return 'bedroom';
+  if(raw.includes('hall')||raw.includes('circ'))return 'hallway';
+  const byId=KIND_BY_ID[room?.source_type];
+  return byId||raw;
+}
+// Fill style for a room kind: hatch for circulation, ink tones for the rest, none for living and dining.
+function roomFillStyle(c,kind){
+  if(kind==='hallway'||kind==='entrance')return FILL_HATCH(c);
+  if(kind==='kitchen'||kind==='bathroom')return PAL.inkA(0.16);
+  if(kind==='bedroom'||kind==='master_bedroom'||kind==='study'||kind==='balcony'||kind==='storage')return PAL.inkA(0.07);
+  return null;
+}
+function polyPath(c,pts){
+  c.beginPath();
+  pts.forEach(([x,y],i)=>{i===0?c.moveTo(x,y):c.lineTo(x,y);});
+  c.closePath();
+}
+function pointInPoly(pt,poly){
+  let inside=false;
+  for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+    const [xi,yi]=poly[i],[xj,yj]=poly[j];
+    if((yi>pt[1])!==(yj>pt[1])&&pt[0]<(xj-xi)*(pt[1]-yi)/(yj-yi)+xi)inside=!inside;
+  }
+  return inside;
+}
+function segDist(p,a,b){
+  const dx=b[0]-a[0],dy=b[1]-a[1];
+  const t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1)));
+  return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);
+}
+// Label anchor: the sampled interior point farthest from the edges. r is that distance.
+function labelPoint(poly){
+  const xs=poly.map((p)=>p[0]),ys=poly.map((p)=>p[1]);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  let best=null,bd=-1;
+  for(let i=1;i<24;i++)for(let j=1;j<24;j++){
+    const p=[x0+(x1-x0)*i/24,y0+(y1-y0)*j/24];
+    if(!pointInPoly(p,poly))continue;
+    let d=Infinity;
+    for(let k=0;k<poly.length;k++)d=Math.min(d,segDist(p,poly[k],poly[(k+1)%poly.length]));
+    if(d>bd){bd=d;best=p;}
+  }
+  return {p:best||[(x0+x1)/2,(y0+y1)/2],r:Math.max(bd,0)};
+}
+// Plex Mono text at screen size under zoom, with a ground halo so it reads over hatch and lines.
+function drawLabel(c,text,x,y,{weight=600,size=10.5,fill=null,halo=true,align='center',rotate=0,spacing='0.04em'}={}){
+  c.save();
+  c.translate(x,y);
+  if(rotate)c.rotate(rotate);
+  c.font=`${weight} ${size/curZoom}px ${PAL.mono}`;
+  c.textAlign=align;c.textBaseline='alphabetic';
+  try{c.letterSpacing=spacing;}catch(_e){/* not supported */}
+  if(halo){c.lineJoin='round';c.lineWidth=3/curZoom;c.strokeStyle=PAL.ground;c.strokeText(text,0,0);}
+  c.fillStyle=fill||PAL.ink;
+  c.fillText(text,0,0);
+  c.restore();
+}
+// A dimension label beside a boundary edge, on the outer side, clear of the wall poché (half thickness,
+// wallHalfPx) plus 4 screen px. a, b: edge ends in ctx px; outward: unit normal in ctx px.
+function drawDimOutside(c,text,a,b,outward,wallHalfPx){
+  c.save();
+  c.font=`400 ${10/curZoom}px ${PAL.mono}`;
+  try{c.letterSpacing='0.04em';}catch(_e){/* not supported */}
+  const hw=c.measureText(text).width/2,hh=5/curZoom;
+  c.restore();
+  const d=wallHalfPx+4/curZoom+Math.abs(outward[0])*hw+Math.abs(outward[1])*hh;
+  const x=(a[0]+b[0])/2+outward[0]*d,y=(a[1]+b[1])/2+outward[1]*d;
+  drawLabel(c,text,x,y+3.5/curZoom,{weight:400,size:10,fill:PAL.inkA(0.6)});
+}
+function outwardNormal(a,b,poly,probe){
+  const L=Math.hypot(b[0]-a[0],b[1]-a[1])||1;
+  let nn=[-(b[1]-a[1])/L,(b[0]-a[0])/L];
+  const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+  if(pointInPoly([mid[0]+nn[0]*probe,mid[1]+nn[1]*probe],poly))nn=[-nn[0],-nn[1]];
+  return nn;
+}
+// Door symbols from the wall geometry (mm): the leaf open at 90 degrees from a hinge at the jamb
+// nearer a wall end, and the quarter-circle swing. The leaf swings into the more private room,
+// or into the unit for the entrance. rooms: [{px (polygons in ctx coordinates, as map() returns), kind}].
+// Side tests run in ctx coordinates, so the rooms and the walls cannot disagree on scale.
+const PRIVACY={bedroom:3,master_bedroom:3,study:3,bathroom:3,kitchen:2,storage:2,balcony:1,living:1,dining:1,hallway:0,entrance:0};
+function drawDoorSymbols(c,geo,map,rooms){
+  const kindAt=(pt)=>{const m=map(pt);const r=rooms.find((q)=>pointInPoly(m,q.px));return r?(PRIVACY[r.kind]??1):-1;};
+  c.save();
+  c.setLineDash([]);c.strokeStyle=PAL.ink;
+  for(const d of geo.doors||[]){
+    if(!d.width||!d.edge)continue;
+    const a=d.edge.start,b=d.edge.end;
+    const L=Math.hypot(b[0]-a[0],b[1]-a[1])||1;
+    let u=[(b[0]-a[0])/L,(b[1]-a[1])/L];
+    const w=d.width;
+    // hinge on the jamb nearer a wall end
+    const ca=Math.hypot(d.centre[0]-a[0],d.centre[1]-a[1]),cb=Math.hypot(d.centre[0]-b[0],d.centre[1]-b[1]);
+    let hinge;
+    if(ca<=cb){hinge=[d.centre[0]-u[0]*w/2,d.centre[1]-u[1]*w/2];}
+    else{u=[-u[0],-u[1]];hinge=[d.centre[0]-u[0]*w/2,d.centre[1]-u[1]*w/2];}
+    let n=[-u[1],u[0]];
+    const mid=[d.centre[0],d.centre[1]];
+    const sideA=kindAt([mid[0]+n[0]*300,mid[1]+n[1]*300]),sideB=kindAt([mid[0]-n[0]*300,mid[1]-n[1]*300]);
+    if(d.kind==='entrance'){if(sideB>=0&&sideA<0)n=[-n[0],-n[1]];}
+    else if(sideB>sideA)n=[-n[0],-n[1]];
+    const tip=[hinge[0]+n[0]*w,hinge[1]+n[1]*w],jamb=[hinge[0]+u[0]*w,hinge[1]+u[1]*w];
+    const [hx,hy]=map(hinge),[tx,ty]=map(tip),[jx,jy]=map(jamb);
+    const r=Math.hypot(jx-hx,jy-hy);
+    c.lineWidth=1.25;
+    c.beginPath();c.moveTo(hx,hy);c.lineTo(tx,ty);c.stroke();
+    const cross=u[0]*n[1]-u[1]*n[0];
+    c.lineWidth=0.5;
+    c.beginPath();c.arc(hx,hy,r,Math.atan2(jy-hy,jx-hx),Math.atan2(ty-hy,tx-hx),cross<0);c.stroke();
+  }
+  c.restore();
+}
 
 export function createCanvasRenderer({
   canvas,
@@ -92,8 +275,10 @@ export function createCanvasRenderer({
 
     lastGraphNodes=null;
 
+    PAL=readPalette();
+    curZoom=vpZoom;
     ctx.clearRect(0,0,cW,cH);
-    ctx.fillStyle='#e8eaed';
+    ctx.fillStyle=PAL.ground;
     ctx.fillRect(0,0,cW,cH);
 
     // Apply viewport transform for all world-space drawing
@@ -113,6 +298,8 @@ export function createCanvasRenderer({
       if(fpLibOverlay)drawNorthArrow(ctx,cW,cH,fpLibOverlay.northDeg);
       return;
     }
+
+    if(activeTab!=='fp')drawEdgeStrips(ctx,boundary,closed,edgeTypes);
 
     if(selected!==null&&results[selected]?.fp){
       let selRot=results[selected].rot||0;
@@ -334,7 +521,6 @@ export function createCanvasRenderer({
       // centroid, and the node dot on top so "node inside its room" is visible.
       const pad=0.07,sc=Math.min(cW,cH)*(1-2*pad),dox=(cW-sc)/2,doy=(cH-sc)/2;
       const toPx=([x,y])=>[x*sc+dox,y*sc+doy];
-      const GPAL=['#60a5fa','#f472b6','#34d399','#fbbf24','#a78bfa','#fb7185','#22d3ee','#a3e635','#fca5a5','#c4b5fd'];
       ctx.save();
       // Solver grid UNDER the rooms (report.grid_lines): how step 3 cut the
       // boundary. Dashed slate = cut between node bands (moves with the solve);
@@ -370,22 +556,29 @@ export function createCanvasRenderer({
         ctx.setLineDash([]);
         ctx.restore();
       }
-      (generatedRooms||[]).forEach((room,ri)=>{
-        if(!room.polygon||room.polygon.length<3)return;
-        ctx.beginPath();
-        room.polygon.forEach((p,i)=>{const[px,py]=toPx(p);i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);});
-        ctx.closePath();
-        // Hallways are amber, as in the node graph, so generated circulation reads at once.
-        ctx.fillStyle=(room.label==='Hallway'||room.type==='hallway')?'#f59e0bcc':GPAL[ri%GPAL.length]+'99';ctx.fill();
-        // With walls drawn the poché is the outline; an open edge then shows no line.
-        if(!drawnWalls){ctx.strokeStyle='#1e293b';ctx.lineWidth=1.5;ctx.setLineDash([]);ctx.stroke();}
-        const cx=room.polygon.reduce((a,p)=>a+p[0],0)/room.polygon.length;
-        const cy=room.polygon.reduce((a,p)=>a+p[1],0)/room.polygon.length;
-        const[lx,ly]=toPx([cx,cy]);
-        ctx.fillStyle='#0f172a';ctx.font='10px monospace';ctx.textAlign='center';
-        ctx.fillText(String(room.type??room.id),lx,ly);
+      // Working-drawing style: tones by room group under the walls; the walls give the edges.
+      const genRoomsPx=(generatedRooms||[]).filter((r)=>r.polygon&&r.polygon.length>=3)
+        .map((room)=>({room,kind:roomKind(room),px:room.polygon.map(toPx)}));
+      genRoomsPx.forEach(({kind,px})=>{
+        const fillS=roomFillStyle(ctx,kind);
+        if(fillS){polyPath(ctx,px);ctx.fillStyle=fillS;ctx.fill();}
       });
-      if(drawnWalls)drawWallGeometry(ctx,generatedWalls,([x,y])=>toPx([x/MM_UNIT,y/MM_UNIT]));
+      // Without walls (draw walls off) an outline separates the rooms.
+      if(!drawnWalls)genRoomsPx.forEach(({px})=>{polyPath(ctx,px);ctx.strokeStyle=PAL.ink;ctx.lineWidth=1;ctx.setLineDash([]);ctx.stroke();});
+      if(drawnWalls){
+        const mapMm=([x,y])=>toPx([x/MM_UNIT,y/MM_UNIT]);
+        drawWallGeometry(ctx,generatedWalls,mapMm,PAL.ink,null,PAL.ink,0.75);
+        drawDoorSymbols(ctx,generatedWalls,mapMm,genRoomsPx.map(({kind,px})=>({px,kind})));
+      }
+      // Labels: abbreviation and area (m2, muted), at the point farthest from the walls.
+      genRoomsPx.forEach(({room,kind,px})=>{
+        const lp=labelPoint(px);
+        if(lp.r*vpZoom<14)return;
+        const abbr=KIND_ABBR[kind]||String(room.type??room.id).slice(0,4).toUpperCase();
+        const area=polygonArea(room.polygon)*METRES_PER_UNIT*METRES_PER_UNIT;
+        drawLabel(ctx,abbr,lp.p[0],lp.p[1]-4/vpZoom);
+        drawLabel(ctx,`${area.toFixed(1)} m²`,lp.p[0],lp.p[1]+10/vpZoom,{weight:400,fill:PAL.inkA(0.6)});
+      });
       // Core blocks over the rooms (report.grid_lines.cores): the rectangle of each
       // room's cells that step 3 holds to min_edge. Green dashed = at least
       // min_edge on both sides and still whole after clip + arms; red = short or
@@ -479,8 +672,7 @@ export function createCanvasRenderer({
         ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.stroke();
       });
       ctx.restore();
-      ctx.fillStyle='#1e293b';ctx.font='11px monospace';ctx.textAlign='left';
-      ctx.fillText('stage 0 · generated from nodes',8,cH-8);
+      drawLabel(ctx,'stage 0 · generated from nodes',8,cH-8,{weight:400,size:10,fill:PAL.inkA(0.6),halo:false,align:'left'});
     }
 
     if(!closed&&boundary.length>=1){
@@ -507,34 +699,32 @@ export function createCanvasRenderer({
       const last=boundary[boundary.length-1];
       const [lx,ly]=n2c(last.x,last.y),[gx,gy]=n2c(g.x,g.y);
       ctx.beginPath();ctx.moveTo(lx,ly);ctx.lineTo(gx,gy);
-      ctx.strokeStyle=snapFirst?'rgba(239,68,68,0.7)':'rgba(59,130,246,0.55)';
-      ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.stroke();ctx.setLineDash([]);
+      ctx.strokeStyle=snapFirst?PAL.ink:PAL.inkA(0.55);
+      ctx.lineWidth=1.25;ctx.setLineDash([5,4]);ctx.stroke();ctx.setLineDash([]);
       if(!snapFirst){
-        ctx.beginPath();ctx.arc(gx,gy,3,0,Math.PI*2);
-        ctx.fillStyle=shiftDown?'#f59e0b':'rgba(59,130,246,0.7)';ctx.fill();
+        ctx.fillStyle=shiftDown?PAL.ink:PAL.inkA(0.55);ctx.fillRect(gx-3,gy-3,6,6);
       }
       const lenM=Math.hypot(g.x-last.x,g.y-last.y)*METRES_PER_UNIT;
       if(lenM>0.05){
         const mx=(lx+gx)/2,my=(ly+gy)/2-8;
-        ctx.save();ctx.font='10px monospace';ctx.fillStyle='#1e40af';
-        ctx.textAlign='center';ctx.fillText(lenM.toFixed(1)+' m',mx,my);ctx.restore();
+        drawLabel(ctx,lenM.toFixed(1)+' m',mx,my,{weight:400,size:10,fill:PAL.inkA(0.6)});
       }
     }
 
     if(boundary.length>=2){
-      // Per-edge type colouring once the boundary is closed and edges are being
-      // classified (or any type is set); otherwise the plain single-stroke path.
-      const EDGE_COLOURS={external:'#22c55e',shared_wall:'#64748b',facing_corridor:'#eab308'};
-      const perEdge=closed&&(edgeTypeMode||(Array.isArray(edgeTypes)&&edgeTypes.some(Boolean)));
-      if(perEdge){
+      // The edge type is shown by the strip and tag outside the wall (drawEdgeStrips), not by line colour.
+      // Walls give the edge once drawn; this line carries the boundary before that and while editing.
+      const typed=closed&&Array.isArray(edgeTypes)&&edgeTypes.some(Boolean);
+      const edgeEdit=closed&&(edgeTypeMode||typed);
+      if(closed&&edgeEdit){
         const n=boundary.length;
         for(let i=0;i<n;i++){
           const a=boundary[i],b=boundary[(i+1)%n];
           const [ax,ay]=n2c(a.x,a.y),[bx,by]=n2c(b.x,b.y);
           const t=(edgeTypes&&edgeTypes[i])||null;
           ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);
-          ctx.strokeStyle=t?EDGE_COLOURS[t]:'#1e40af';
-          ctx.lineWidth=(hoveredEdge===i)?5:(t?3.5:2);
+          ctx.strokeStyle=PAL.ink;
+          ctx.lineWidth=(hoveredEdge===i)?4:1.25;
           ctx.setLineDash(t?[]:(edgeTypeMode?[4,3]:[]));
           ctx.stroke();
         }
@@ -546,35 +736,36 @@ export function createCanvasRenderer({
           i===0?ctx.moveTo(cx,cy):ctx.lineTo(cx,cy);
         });
         if(closed)ctx.closePath();
-        ctx.strokeStyle='#1e40af';ctx.lineWidth=2;ctx.setLineDash([]);ctx.stroke();
+        ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);ctx.stroke();
       }
 
       if(closed){
-        ctx.save();ctx.font='9px monospace';ctx.fillStyle='rgba(30,64,175,0.75)';ctx.textAlign='center';
         const n=boundary.length;
         for(let i=0;i<n;i++){
           const a=boundary[i],b=boundary[(i+1)%n];
           const lenM=Math.hypot(b.x-a.x,b.y-a.y)*METRES_PER_UNIT;
           if(lenM<0.1)continue;
           const [ax,ay]=n2c(a.x,a.y),[bx,by]=n2c(b.x,b.y);
-          const mx=(ax+bx)/2,my=(ay+by)/2;
-          const ex=bx-ax,ey=by-ay,eL=Math.hypot(ex,ey);
-          const ox=-ey/eL*10,oy=ex/eL*10;
-          ctx.fillText(lenM.toFixed(1)+' m',mx+ox,my+oy);
+          const pxPoly=boundary.map(({x,y})=>n2c(x,y));
+          const nn=outwardNormal([ax,ay],[bx,by],pxPoly,2);
+          const pxPerM=(n2c(1,0)[0]-n2c(0,0)[0])/METRES_PER_UNIT;
+          // wall half thickness 0.1 m; beyond a typed strip (0.6 m) the label clears the hatch too
+          const strip=(edgeTypes&&(edgeTypes[i]==='facing_corridor'||edgeTypes[i]==='shared_wall'))?STRIP_M:0;
+          drawDimOutside(ctx,lenM.toFixed(1)+' m',[ax,ay],[bx,by],nn,(0.1+strip)*pxPerM);
         }
-        ctx.restore();
       }
     }
 
+    // Vertex handles: hollow squares, the first one filled. Hit testing is unchanged.
     boundary.forEach(({x,y},i)=>{
       const [cx,cy]=n2c(x,y);
       if(i===0&&snapFirst&&!closed){
-        ctx.beginPath();ctx.arc(cx,cy,VR+5,0,Math.PI*2);
-        ctx.strokeStyle='#ef4444';ctx.lineWidth=1.5;ctx.stroke();
+        ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);
+        ctx.strokeRect(cx-8,cy-8,16,16);
       }
-      ctx.beginPath();ctx.arc(cx,cy,VR,0,Math.PI*2);
-      ctx.fillStyle=i===0?'#ef4444':'#1e40af';
-      ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.fill();ctx.stroke();
+      ctx.beginPath();ctx.rect(cx-3,cy-3,6,6);
+      ctx.fillStyle=i===0?PAL.ink:PAL.ground;ctx.fill();
+      ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);ctx.stroke();
     });
 
     const drawEnt=entrance||(entranceMode&&entranceSnap?{x:entranceSnap.px,y:entranceSnap.py}:null);
@@ -583,21 +774,37 @@ export function createCanvasRenderer({
       if(snap){
         const [ex,ey]=n2c(snap.px,snap.py);
         const isPreview=!entrance;
-        const alpha=isPreview?0.55:1.0;
-        const arrowLen=22,nx=snap.normX,ny=snap.normY;
-        const [ax,ay]=[ex+nx*arrowLen,ey+ny*arrowLen];
-        ctx.save();ctx.globalAlpha=alpha;
-        ctx.beginPath();ctx.moveTo(ex,ey);ctx.lineTo(ax,ay);
-        ctx.strokeStyle='#f59e0b';ctx.lineWidth=2.5;ctx.setLineDash([]);ctx.stroke();
-        const ang=Math.atan2(ny,nx);
-        const hs=7;
-        ctx.beginPath();
-        ctx.moveTo(ax,ay);
-        ctx.lineTo(ax-hs*Math.cos(ang-0.45),ay-hs*Math.sin(ang-0.45));
-        ctx.lineTo(ax-hs*Math.cos(ang+0.45),ay-hs*Math.sin(ang+0.45));
-        ctx.closePath();ctx.fillStyle='#f59e0b';ctx.fill();
-        ctx.beginPath();ctx.arc(ex,ey,5,0,Math.PI*2);
-        ctx.fillStyle='#f59e0b';ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.fill();ctx.stroke();
+        // Arrow outside the wall, pointing in; norm is the outward normal.
+        const inx=-snap.normX,iny=-snap.normY;
+        const mPx=n2c(1,0)[0]-n2c(0,0)[0]; // px per normalised unit
+        const mm=mPx/METRES_PER_UNIT;       // px per metre
+        const tip=[ex-inx*0.3*mm,ey-iny*0.3*mm],tail=[ex-inx*1.3*mm,ey-iny*1.3*mm];
+        const ah=9,aw=5,px=-iny,py=inx;
+        ctx.save();ctx.globalAlpha=isPreview?0.55:1;
+        ctx.strokeStyle=PAL.ink;ctx.fillStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);
+        ctx.beginPath();ctx.moveTo(tail[0],tail[1]);ctx.lineTo(tip[0]-inx*ah,tip[1]-iny*ah);ctx.stroke();
+        ctx.beginPath();ctx.moveTo(tip[0],tip[1]);
+        ctx.lineTo(tip[0]-inx*ah+px*aw,tip[1]-iny*ah+py*aw);
+        ctx.lineTo(tip[0]-inx*ah-px*aw,tip[1]-iny*ah-py*aw);ctx.closePath();ctx.fill();
+        // Label past the tail; beside the shaft when that would leave the visible canvas.
+        const toScreen=([wx,wy])=>[(wx-cW/2)*vpZoom+cW/2+vpPanX,(wy-cH/2)*vpZoom+cH/2+vpPanY];
+        let lx,ly,la='center';
+        if(Math.abs(inx)>Math.abs(iny)){lx=tail[0]-Math.sign(inx)*6/vpZoom;ly=tail[1]+4/vpZoom;la=inx>0?'right':'left';}
+        else{lx=ex-inx*1.75*mm;ly=ey-iny*1.75*mm+4/vpZoom;}
+        const [sx,sy]=toScreen([lx,ly]);
+        const wS=(66)/1; // label width on screen, about 8 chars at 10.5 px
+        const left=la==='right'?sx-wS:la==='left'?sx:sx-wS/2,right=left+wS;
+        if(sy>cH-8||sy<12||left<4||right>cW-4){
+          const shaft=[(tail[0]+tip[0])/2,(tail[1]+tip[1])/2];
+          lx=shaft[0]+(Math.abs(inx)>Math.abs(iny)?0:10/vpZoom);ly=shaft[1]+(Math.abs(inx)>Math.abs(iny)?-8/vpZoom:4/vpZoom);
+          la=Math.abs(inx)>Math.abs(iny)?'center':'left';
+          const [sx2]=toScreen([lx,ly]);
+          if(sx2+wS>cW-4)la='right',lx=shaft[0]-10/vpZoom;
+        }
+        drawLabel(ctx,'ENTRANCE',lx,ly,{align:la});
+        // Entrance handle: hollow square on the wall.
+        ctx.beginPath();ctx.rect(ex-3,ey-3,6,6);
+        ctx.fillStyle=PAL.ground;ctx.fill();ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.stroke();
         ctx.restore();
       }
     }
@@ -658,19 +865,105 @@ export function createCanvasRenderer({
     if(fpLibOverlay)drawNorthArrow(ctx,cW,cH,fpLibOverlay.northDeg);
   }
 
+  // Edge-property strips outside the unit (Unit tab): a light hatch beyond a facing_corridor edge,
+  // a denser one beyond a shared_wall edge, nothing beyond an external edge; a tag on each edge type.
+  const EDGE_TAG={external:'EXTERNAL',facing_corridor:'CORRIDOR',shared_wall:'SHARED'};
+  const STRIP_M=0.6;
+  function drawEdgeStrips(c,boundary,closed,edgeTypes){
+    if(!closed||boundary.length<3||!Array.isArray(edgeTypes)||!edgeTypes.some(Boolean))return;
+    const poly=boundary.map(({x,y})=>[x,y]);
+    const d=STRIP_M/METRES_PER_UNIT;
+    const rects={facing_corridor:[],shared_wall:[]};
+    const n=poly.length;
+    const outward=(a,b)=>{
+      const L=Math.hypot(b[0]-a[0],b[1]-a[1]);
+      let nn=[-(b[1]-a[1])/L,(b[0]-a[0])/L];
+      const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+      if(pointInPoly([mid[0]+nn[0]*d*0.1,mid[1]+nn[1]*d*0.1],poly))nn=[-nn[0],-nn[1]];
+      return nn;
+    };
+    poly.forEach((a,i)=>{
+      const t=edgeTypes[i];
+      if(!(t in rects))return;
+      const b=poly[(i+1)%n];
+      if(Math.hypot(b[0]-a[0],b[1]-a[1])<1e-9)return;
+      const nn=outward(a,b);
+      rects[t].push([a,b,[b[0]+nn[0]*d,b[1]+nn[1]*d],[a[0]+nn[0]*d,a[1]+nn[1]*d]].map(([x,y])=>n2c(x,y)));
+    });
+    c.save();
+    c.beginPath();
+    c.rect(-1e5,-1e5,2e5,2e5);
+    poly.forEach(([x,y],i)=>{const [px,py]=n2c(x,y);i===0?c.moveTo(px,py):c.lineTo(px,py);});
+    c.closePath();
+    c.clip('evenodd');   // the strips lie outside the unit
+    rects.facing_corridor.forEach((r)=>{polyPath(c,r);c.fillStyle=FILL_HATCH(c);c.fill();});
+    rects.shared_wall.forEach((r)=>{polyPath(c,r);c.fillStyle=PAL.ground;c.fill();c.fillStyle=FILL_HATCH_DENSE(c);c.fill();});
+    c.restore();
+
+    // Tags: one per run of collinear edges of one type, inside its strip (EXTERNAL just outside).
+    const merged=[];
+    poly.forEach((a,i)=>{
+      const b=poly[(i+1)%n],t=edgeTypes[i]||null;
+      const last=merged[merged.length-1];
+      const tol=1e-6;
+      const col=last&&last.t===t&&((Math.abs(last.a[0]-last.c[0])<tol&&Math.abs(a[0]-b[0])<tol&&Math.abs(a[0]-last.c[0])<tol)
+        ||(Math.abs(last.a[1]-last.c[1])<tol&&Math.abs(a[1]-b[1])<tol&&Math.abs(a[1]-last.c[1])<tol));
+      if(col)last.c=b;else merged.push({a,c:b,t});
+    });
+    const xs=poly.map((p)=>p[0]),ys=poly.map((p)=>p[1]);
+    const cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
+    const ent=getState().entrance;
+    const entSnap=ent?snapToEdge(ent.x,ent.y):null;
+    const entPt=entSnap?[entSnap.px,entSnap.py]:null;
+    for(const e of merged){
+      if(!e.t||!EDGE_TAG[e.t])continue;
+      const L=Math.hypot(e.c[0]-e.a[0],e.c[1]-e.a[1]);
+      if(L*METRES_PER_UNIT<0.8)continue;
+      const mx=(e.a[0]+e.c[0])/2,my=(e.a[1]+e.c[1])/2;
+      const vertical=Math.abs(e.c[0]-e.a[0])<1e-6;
+      const strip=e.t==='facing_corridor'||e.t==='shared_wall';
+      const off=(strip?STRIP_M/2:0.45)/METRES_PER_UNIT;
+      let sx=mx,sy=my;
+      if(entPt&&segDist(entPt,e.a,e.c)<0.003){
+        // keep the tag clear of the entrance arrow: slide it along the edge, away from the door
+        const ux=(e.c[0]-e.a[0])/L,uy=(e.c[1]-e.a[1])/L;
+        const te=(entPt[0]-e.a[0])*ux+(entPt[1]-e.a[1])*uy;
+        const step=2.2/METRES_PER_UNIT,margin=0.6/METRES_PER_UNIT;
+        const tt=te>L/2?Math.max(margin,te-step):Math.min(L-margin,te+step);
+        sx=e.a[0]+ux*tt;sy=e.a[1]+uy*tt;
+      }
+      const [px,py]=n2c(sx+(vertical?Math.sign(mx-cx)*off:0),sy+(vertical?0:Math.sign(my-cy)*off));
+      c.save();
+      c.translate(px,py);
+      if(vertical)c.rotate(-Math.PI/2);
+      c.font=`400 ${9.5/curZoom}px ${PAL.mono}`;
+      try{c.letterSpacing='0.06em';}catch(_e){/* not supported */}
+      c.textAlign='center';c.textBaseline='alphabetic';
+      const w=c.measureText(EDGE_TAG[e.t]).width;
+      if(strip){c.fillStyle=PAL.ground;c.fillRect(-w/2-4/curZoom,-9/curZoom,w+8/curZoom,12/curZoom);}
+      c.fillStyle=PAL.inkA(0.6);
+      c.fillText(EDGE_TAG[e.t],0,0);
+      c.restore();
+    }
+  }
+
   // North arrow in a fixed screen corner (bottom right; the HUD covers the top right). Bearing is degrees clockwise
   // from canvas up; the canvas never rotates, so the arrow is the only place it shows.
   function drawNorthArrow(c,W,H,deg){
-    const cx=W-44,cy=H-48,r=26;
+    const cx=W-44,cy=H-48,r=11;
     c.save();
     c.translate(cx,cy);
-    c.fillStyle='rgba(255,255,255,0.8)';c.strokeStyle='rgba(0,0,0,0.35)';c.lineWidth=1;
-    c.beginPath();c.ellipse(0,0,r+8,r+8,0,0,Math.PI*2);c.fill();c.stroke();
     c.rotate((Number.isFinite(deg)?deg:0)*Math.PI/180);
-    c.beginPath();c.moveTo(0,-r);c.lineTo(8,6);c.lineTo(0,1);c.lineTo(-8,6);c.closePath();
-    c.fillStyle='#111827';c.fill();
-    c.fillStyle='#111827';c.font='bold 12px monospace';c.textAlign='center';c.textBaseline='bottom';
-    c.fillText('N',0,-r-2);
+    c.beginPath();c.arc(0,0,r,0,Math.PI*2);
+    c.strokeStyle=PAL.ink;c.lineWidth=0.75;c.setLineDash([]);c.stroke();
+    c.beginPath();c.moveTo(0,-r);c.lineTo(4,4);c.lineTo(0,1);c.lineTo(-4,4);c.closePath();
+    c.fillStyle=PAL.ink;c.fill();
+    c.restore();
+    c.save();
+    c.translate(cx,cy);
+    c.rotate((Number.isFinite(deg)?deg:0)*Math.PI/180);
+    c.font=`600 10.5px ${PAL.mono}`;c.fillStyle=PAL.ink;c.textAlign='center';c.textBaseline='alphabetic';
+    c.fillText('N',0,-r-5);
     c.restore();
   }
 
@@ -710,7 +1003,7 @@ export function createCanvasRenderer({
       poly.forEach(([x,y])=>{sx+=x;sy+=y;});
       return[sx/n,sy/n];
     };
-    const drawPoly=(poly,{fill=null,stroke='#111',lineWidth=1.5,dash=[]}={})=>{
+    const drawPoly=(poly,{fill=null,stroke=PAL.ink,lineWidth=1.5,dash=[]}={})=>{
       if(!Array.isArray(poly)||poly.length<3)return;
       c.beginPath();
       poly.forEach((pt,i)=>{
@@ -733,8 +1026,8 @@ export function createCanvasRenderer({
     const grid=floorPlate.structural_grid||{};
     if(showGrid){
       c.save();
-      c.strokeStyle='rgba(30,64,175,0.28)';
-      c.lineWidth=1;
+      c.strokeStyle=PAL.inkA(0.15);
+      c.lineWidth=0.5;
       c.setLineDash([5,5]);
       (grid.x_lines||[]).forEach((x)=>{
         const [x1,y1]=t([x,minY]);
@@ -750,114 +1043,97 @@ export function createCanvasRenderer({
     }
 
     if(showBoundary){
-      drawPoly(boundary,{fill:'rgba(59,130,246,0.05)',stroke:'#1f2937',lineWidth:2});
-      const lengths = boundary.map(([x1, y1], index) => {
-        const [x2, y2] = boundary[(index + 1) % boundary.length];
-        return {
-          index,
-          len_m: linM(Math.hypot(x2 - x1, y2 - y1)),
-          mid: [(x1 + x2) * 0.5, (y1 + y2) * 0.5],
-        };
-      });
-      lengths.forEach((edge) => {
-        const [cx, cy] = t(edge.mid);
-        c.fillStyle='rgba(15,23,42,0.9)';
-        c.font='9px monospace';
-        c.textAlign='center';
-        c.fillText(`${edge.len_m.toFixed(1)}m`, cx, cy - 4);
+      drawPoly(boundary,{fill:null,stroke:PAL.ink,lineWidth:0.75});
+      const plateScaleM=scale*(Math.max(spanX,spanY)>1000?1000:METRES_PER_UNIT); // px per metre
+      boundary.forEach(([x1,y1],index)=>{
+        const [x2,y2]=boundary[(index+1)%boundary.length];
+        const lenM=linM(Math.hypot(x2-x1,y2-y1));
+        drawDimOutside(c,`${lenM.toFixed(1)} m`,t([x1,y1]),t([x2,y2]),outwardNormal(t([x1,y1]),t([x2,y2]),boundary.map(t),2),0.1*plateScaleM);
       });
     }
 
+    const polyCentre=(poly)=>{
+      const xs=poly.map(([x])=>x),ys=poly.map(([,y])=>y);
+      return [(Math.min(...xs)+Math.max(...xs))/2,(Math.min(...ys)+Math.max(...ys))/2];
+    };
     if(showCommonAreas){
       (floorPlate.corridors||[]).forEach((corridor)=>{
-        drawPoly(corridor.polygon,{fill:'rgba(250,204,21,0.28)',stroke:'rgba(202,138,4,0.95)',lineWidth:2});
-        if(showElementIds){
-          const [cx,cy]=t(centroid(corridor.polygon));
-          c.fillStyle='#92400e';
-          c.font='9px monospace';
-          c.textAlign='center';
-          c.fillText(`Corridor ${corridor.id||''}`.trim(),cx,cy-3);
-        }
+        drawPoly(corridor.polygon,{fill:FILL_HATCH(c),stroke:PAL.ink,lineWidth:0.75});
       });
     }
 
     if(showCores){
       (floorPlate.cores||[]).forEach((core)=>{
         if(core.service_polygon&&core.lobby_polygon){
-          // Core block = stair + lift zone (dark, no doors) and lobby (light, doors open off it).
-          drawPoly(core.service_polygon,{fill:'rgba(51,65,85,0.62)',stroke:'#334155',lineWidth:1});
-          drawPoly(core.lobby_polygon,{fill:'rgba(253,224,71,0.34)',stroke:'#334155',lineWidth:1});
-          drawPoly(core.polygon,{fill:null,stroke:'#1e293b',lineWidth:2.5});
-          const [sx,sy]=t(centroid(core.service_polygon));
-          const [lx,ly]=t(centroid(core.lobby_polygon));
-          c.font='9px monospace';
-          c.textAlign='center';
-          c.fillStyle='#f8fafc';
-          c.fillText('stair+lift',sx,sy+3);
-          c.fillStyle='#713f12';
-          c.fillText('lobby',lx,ly+3);
+          // Core block = stair + lift zone (solid ink, no doors) and lobby (hatch, doors open off it).
+          drawPoly(core.lobby_polygon,{fill:FILL_HATCH(c),stroke:PAL.ink,lineWidth:0.75});
+          drawPoly(core.service_polygon,{fill:PAL.ink,stroke:PAL.ink,lineWidth:0.75});
+          const [sx,sy]=t(polyCentre(core.service_polygon));
+          const [lx,ly]=t(polyCentre(core.lobby_polygon));
+          drawLabel(c,'CORE',sx,sy+4/curZoom,{fill:PAL.ground,halo:false});
+          drawLabel(c,'LOBBY',lx,ly+4/curZoom);
           return;
         }
-        drawPoly(core.polygon,{fill:'rgba(148,163,184,0.36)',stroke:'#475569',lineWidth:2});
-        const [cx,cy]=t(centroid(core.polygon));
-        if(showElementIds){
-          c.fillStyle='#334155';
-          c.font='9px monospace';
-          c.textAlign='center';
-          c.fillText(`Core ${core.id||''}`.trim(),cx,cy+3);
-        }
+        drawPoly(core.polygon,{fill:PAL.inkA(0.16),stroke:PAL.ink,lineWidth:1.25});
+        const [cx,cy]=t(polyCentre(core.polygon));
+        drawLabel(c,'CORE',cx,cy+4/curZoom);
+      });
+      // Corridor labels sit above the hatch, after the cores so a core never covers one.
+      if(showCommonAreas)(floorPlate.corridors||[]).forEach((corridor)=>{
+        const [cx,cy]=t(polyCentre(corridor.polygon));
+        drawLabel(c,'CORRIDOR',cx,cy+4/curZoom);
+      });
+    }else if(showCommonAreas){
+      (floorPlate.corridors||[]).forEach((corridor)=>{
+        const [cx,cy]=t(polyCentre(corridor.polygon));
+        drawLabel(c,'CORRIDOR',cx,cy+4/curZoom);
       });
     }
 
-    const EDGE_COLORS={
-      external:'#2563eb',
-      shared_wall:'#64748b',
-      facing_corridor:'#eab308',
-    };
     if(showUnitBoundaries){
       (floorPlate.units||[]).forEach((unit,unitIdx)=>{
         const poly=unit.polygon;
-        drawPoly(poly,{fill:'rgba(16,185,129,0.12)',stroke:'rgba(5,150,105,0.9)',lineWidth:1.5});
 
-        // Plate composition: the unit's generated rooms (floorPlate.composed[unitIdx], mm),
-        // filled by room type, with labels. The outline is drawn again over the room strokes.
+        // Plate composition: the unit's generated rooms (floorPlate.composed[unitIdx], mm), toned by
+        // room group under the walls, with abbreviations over them. The walls give the edges.
         const composedUnit=floorPlate.composed?.[unitIdx];
         const composedRooms=composedUnit?.rooms||[];
-        if(composedRooms.length){
-          composedRooms.forEach((room)=>{
-            const rpoly=room.polygon;
-            if(!Array.isArray(rpoly)||rpoly.length<3)return;
-            c.beginPath();
-            rpoly.forEach((pt,i)=>{const[rx,ry]=t(pt);i===0?c.moveTo(rx,ry):c.lineTo(rx,ry);});
-            c.closePath();
-            c.fillStyle=(RCOLS[room.source_type]??'#ccc')+'cc';
-            c.fill();
-            if(!composedUnit.walls){
-              c.strokeStyle='#00000040';
-              c.lineWidth=0.75;
-              c.setLineDash([]);
-              c.stroke();
-            }
+        const [ux,uy]=t(centroid(poly));
+        if(!composedRooms.length){
+          // No generated layout yet: the unit outline in ink, with its name and area.
+          drawPoly(poly,{fill:null,stroke:PAL.ink,lineWidth:1.25});
+        }else{
+          const roomsPx=composedRooms.filter((room)=>Array.isArray(room.polygon)&&room.polygon.length>=3)
+            .map((room)=>({room,kind:roomKind(room),px:room.polygon.map(t)}));
+          roomsPx.forEach(({kind,px})=>{
+            const fillS=roomFillStyle(c,kind);
+            if(fillS){polyPath(c,px);c.fillStyle=fillS;c.fill();}
           });
-          // Walls and doors of the generated plan (adapter + plan-drawing-renderer), under the labels.
-          if(composedUnit.walls)drawWallGeometry(c,composedUnit.walls,t);
-          composedRooms.forEach((room)=>{
-            const rpoly=room.polygon;
-            const txt=String(room.label||'');
-            if(!txt||!Array.isArray(rpoly)||rpoly.length<3)return;
-            const pts=rpoly.map(t);
-            const px=pts.map((q)=>q[0]),py=pts.map((q)=>q[1]);
-            const bw=Math.max(...px)-Math.min(...px),bh=Math.max(...py)-Math.min(...py);
-            if(bw<26||bh<11)return;
-            c.fillStyle='#1f2937';
-            c.font='8px monospace';
-            c.textAlign='center';
-            c.fillText(txt.slice(0,Math.max(3,Math.floor(bw/5))),(Math.min(...px)+Math.max(...px))/2,(Math.min(...py)+Math.max(...py))/2+3);
+          if(composedUnit.walls){
+            drawWallGeometry(c,composedUnit.walls,t,PAL.ink,null,PAL.ink,0.75);
+            drawDoorSymbols(c,composedUnit.walls,t,roomsPx.map(({kind,px})=>({px,kind})));
+          }else{
+            roomsPx.forEach(({px})=>{polyPath(c,px);c.strokeStyle=PAL.ink;c.lineWidth=1;c.setLineDash([]);c.stroke();});
+          }
+          // The unit tag takes the living room's label slot (the largest living room).
+          const living=roomsPx.filter((r)=>r.kind==='living')
+            .sort((a,b)=>polygonArea(b.room.polygon)-polygonArea(a.room.polygon))[0];
+          roomsPx.forEach((entry)=>{
+            if(entry===living)return;
+            const lp=labelPoint(entry.px);
+            if(lp.r*curZoom<12)return;
+            drawLabel(c,KIND_ABBR[entry.kind]||String(entry.room.label||'').slice(0,4).toUpperCase(),lp.p[0],lp.p[1]+4/curZoom);
           });
-          drawPoly(poly,{stroke:'rgba(5,150,105,0.9)',lineWidth:1.5});
+          const tag=composedUnit.badge;
+          if(tag){
+            const anchor=living?labelPoint(living.px).p:[ux,uy];
+            const name=tag.tag||String(tag.text||'').toUpperCase();
+            drawLabel(c,name,anchor[0],anchor[1]-4/curZoom,{size:11});
+            if(tag.score)drawLabel(c,tag.score,anchor[0],anchor[1]+10/curZoom,{weight:400,fill:PAL.inkA(0.6)});
+          }
         }
 
-        if(Array.isArray(unit.typed_edges)){
+        if(showEdgeIndices&&Array.isArray(unit.typed_edges)){
           unit.typed_edges.forEach((typedEdge)=>{
             const edgeIndex=typedEdge.edge_index;
             if(!Array.isArray(poly)||!poly.length||typeof edgeIndex!=='number')return;
@@ -866,36 +1142,16 @@ export function createCanvasRenderer({
             if(!from||!to)return;
             const [x1,y1]=t(from);
             const [x2,y2]=t(to);
-            c.beginPath();
-            c.moveTo(x1,y1);
-            c.lineTo(x2,y2);
-            c.strokeStyle=EDGE_COLORS[typedEdge.type]||'#0f172a';
-            c.lineWidth=3;
-            c.setLineDash([]);
-            c.stroke();
-
-            if(showEdgeIndices){
-              const mx=(x1+x2)/2;
-              const my=(y1+y2)/2;
-              c.fillStyle='rgba(15,23,42,0.88)';
-              c.font='9px monospace';
-              c.textAlign='center';
-              c.fillText(`e${edgeIndex}`,mx,my-4);
-            }
+            drawLabel(c,`e${edgeIndex}`,(x1+x2)/2,(y1+y2)/2-4/curZoom,{weight:400,size:9.5,fill:PAL.inkA(0.6)});
           });
         }
 
-        const [ux,uy]=t(centroid(poly));
-        c.fillStyle='#065f46';
-        c.font='10px monospace';
-        c.textAlign='center';
         const labelType=unit.type||'unit';
-        const unitLabel=showElementIds?`${unit.id||'unit'} (${labelType})`:labelType;
+        const unitLabel=showElementIds?`${String(unit.id||'unit').toUpperCase()} ${labelType}`:labelType;
         if(!composedRooms.length){
-          c.fillText(unitLabel,ux,uy-2);
+          drawLabel(c,unitLabel,ux,uy-2/curZoom,{size:11});
           const area=resolveUnitAreaM2(unit,poly);
-          c.fillStyle='#0f766e';
-          c.fillText(`${area.toFixed(2)} m2`,ux,uy+10);
+          drawLabel(c,`${area.toFixed(1)} m²`,ux,uy+12/curZoom,{weight:400,fill:PAL.inkA(0.6)});
         }
 
         // Retrieved plan id, when a layout has been retrieved for this unit.
@@ -905,10 +1161,7 @@ export function createCanvasRenderer({
         // be traced back to its RPlan entry.
         const retrievedPlanName=floorPlate.unitPlans?.[unitIdx]?.name;
         if(retrievedPlanName){
-          c.fillStyle='#7c3aed';
-          c.font='9px monospace';
-          c.fillText(`plan ${retrievedPlanName}`,ux,uy+21);
-          c.font='10px monospace';
+          drawLabel(c,`plan ${retrievedPlanName}`,ux,uy+24/curZoom,{weight:400,size:9.5,fill:PAL.inkA(0.6)});
         }
 
         // Edge dimension labels
@@ -917,7 +1170,7 @@ export function createCanvasRenderer({
           const to=poly[(i+1)%poly.length];
           const lenM=linM(Math.hypot(to[0]-from[0],to[1]-from[1]));
           if(lenM<0.05||composedRooms.length)continue;
-          const label=`${lenM.toFixed(2)}m`;
+          const label=`${lenM.toFixed(2)} m`;
           const [x1,y1]=t(from);
           const [x2,y2]=t(to);
           const mx=(x1+x2)/2;
@@ -928,25 +1181,15 @@ export function createCanvasRenderer({
           const testX=mx+Math.cos(perpAngle)*8;
           const testY=my+Math.sin(perpAngle)*8;
           const sign=((testX-ux)**2+(testY-uy)**2)<((mx-ux)**2+(my-uy)**2)?1:-1;
-          const INSET=10;
-          c.save();
-          c.translate(mx+Math.cos(perpAngle)*INSET*sign, my+Math.sin(perpAngle)*INSET*sign);
+          const INSET=10/curZoom;
           let a=edgeAngle;
           if(a>Math.PI/2||a<=-Math.PI/2)a+=Math.PI;
-          c.rotate(a);
-          c.font='8px monospace';
-          c.textAlign='center';
-          c.textBaseline='middle';
-          const tw=c.measureText(label).width+4;
-          c.fillStyle='rgba(255,255,255,0.75)';
-          c.fillRect(-tw/2,-6,tw,9);
-          c.fillStyle='rgba(5,150,105,0.95)';
-          c.fillText(label,0,0);
-          c.restore();
+          drawLabel(c,label,mx+Math.cos(perpAngle)*INSET*sign,my+Math.sin(perpAngle)*INSET*sign+3/curZoom,{weight:400,size:10,fill:PAL.inkA(0.6),rotate:a});
         }
 
-        // Entrance door symbol: amber dot on the corridor-facing edge + door-leaf line into unit.
-        if(Array.isArray(unit.entrance_point)){
+        // Entrance door symbol, before a layout exists (a composed unit draws its door from the walls):
+        // a hollow square on the corridor-facing edge and the leaf and swing into the unit, in ink.
+        if(!composedRooms.length&&Array.isArray(unit.entrance_point)){
           const [ex,ey]=t(unit.entrance_point);
           const facingEdge=(unit.typed_edges||[]).find(e=>e.type==='facing_corridor');
           let edgeAngle=0;
@@ -960,35 +1203,17 @@ export function createCanvasRenderer({
           }
           // Perpendicular direction pointing into the unit (away from corridor)
           const inward=edgeAngle+Math.PI/2;
-          // Push inward a tiny bit to make sure it's inside
           const testX=ex+Math.cos(inward)*6; const testY=ey+Math.sin(inward)*6;
           const inwardSign=((testX-ux)**2+(testY-uy)**2)<((ex-ux)**2+(ey-uy)**2)?1:-1;
           const perpIn=inward+(inwardSign<0?Math.PI:0);
           const DOOR_PX=Math.max(5, 900*scale);
           c.save();
           c.translate(ex,ey);
-          // Door leaf: line from entrance point into unit
-          c.beginPath();
-          c.moveTo(0,0);
-          c.lineTo(Math.cos(perpIn)*DOOR_PX, Math.sin(perpIn)*DOOR_PX);
-          c.strokeStyle='rgba(234,179,8,0.9)';
-          c.lineWidth=1.5;
-          c.setLineDash([]);
-          c.stroke();
-          // Door swing arc (quarter circle)
-          c.beginPath();
-          c.arc(0,0,DOOR_PX,perpIn-Math.PI/2,perpIn,false);
-          c.strokeStyle='rgba(234,179,8,0.45)';
-          c.lineWidth=1;
-          c.stroke();
-          // Entrance dot
-          c.beginPath();
-          c.arc(0,0,3,0,Math.PI*2);
-          c.fillStyle='rgba(234,179,8,1)';
-          c.fill();
-          c.strokeStyle='rgba(255,255,255,0.8)';
-          c.lineWidth=1;
-          c.stroke();
+          c.strokeStyle=PAL.ink;c.setLineDash([]);
+          c.lineWidth=1.25;
+          c.beginPath();c.moveTo(0,0);c.lineTo(Math.cos(perpIn)*DOOR_PX, Math.sin(perpIn)*DOOR_PX);c.stroke();
+          c.lineWidth=0.5;
+          c.beginPath();c.arc(0,0,DOOR_PX,perpIn-Math.PI/2,perpIn,false);c.stroke();
           c.restore();
         }
 
@@ -1003,17 +1228,10 @@ export function createCanvasRenderer({
           (unitPlan.rooms||[]).forEach((room)=>{
             const rpoly=room.polygon;
             if(!Array.isArray(rpoly)||rpoly.length<3)return;
-            const st=room.source_type??room.type;
-            const col=RCOLS[st]??'#ccc';
-            c.beginPath();
-            rpoly.forEach((pt,i)=>{
-              const[rx,ry]=t(pt);
-              i===0?c.moveTo(rx,ry):c.lineTo(rx,ry);
-            });
-            c.closePath();
-            c.fillStyle=col+'99';
-            c.fill();
-            c.strokeStyle='#00000030';
+            const fillS=roomFillStyle(c,roomKind(room));
+            polyPath(c,rpoly.map(t));
+            if(fillS){c.fillStyle=fillS;c.fill();}
+            c.strokeStyle=PAL.inkA(0.3);
             c.lineWidth=0.75;
             c.setLineDash([]);
             c.stroke();
@@ -1030,23 +1248,6 @@ export function createCanvasRenderer({
               c.setLineDash([]);
             }
           });
-        }
-
-        // Plate composition badge, e.g. "u1 2B1b 5/7". Red when a hard sensor fails or generation failed.
-        if(composedUnit?.badge){
-          const pts=(poly||[]).map(t);
-          const bx=Math.min(...pts.map((q)=>q[0]))+3,by=Math.min(...pts.map((q)=>q[1]))+3;
-          c.save();
-          c.font='bold 9px monospace';
-          c.textAlign='left';
-          c.textBaseline='top';
-          const label=composedUnit.badge.text;
-          const bwid=c.measureText(label).width+8;
-          c.fillStyle=composedUnit.badge.fail?'#dc2626':'#047857';
-          c.fillRect(bx,by,bwid,14);
-          c.fillStyle='#ffffff';
-          c.fillText(label,bx+4,by+3);
-          c.restore();
         }
       });
     }
@@ -1134,7 +1335,7 @@ export function createCanvasRenderer({
   function drawScaleGrid(c,W,H){
     const gridM=3;
     const step=gridM/METRES_PER_UNIT;
-    c.save();c.strokeStyle='rgba(0,0,0,0.07)';c.lineWidth=0.5;c.setLineDash([]);
+    c.save();c.strokeStyle=PAL.inkA(0.06);c.lineWidth=0.5;c.setLineDash([]);
     // Draw extra range so grid covers canvas when panned or zoomed out
     for(let x=-5;x<=6;x+=step){
       const [px]=n2c(x,0);
@@ -1160,22 +1361,25 @@ export function createCanvasRenderer({
     let barM=mag;
     for(const m of[1,2,2.5,5,10]){if(m*mag<=barMetresExact*1.8)barM=m*mag;}
     const barPx=barM*(sc*zoom)/METRES_PER_UNIT;
-    const ox=16,oy=H-20;
-    const tickH=5;
+    const ox=24,oy=H-24;
+    const tickH=4;
+    const label=barM>=1000?`${barM/1000} km`:`${barM} m`;
     c.save();
-    c.strokeStyle='rgba(0,0,0,0.55)';c.lineWidth=1.5;c.setLineDash([]);
+    c.fillStyle=PAL.ground;c.fillRect(ox-6,oy-12,barPx+44,36);
+    c.strokeStyle=PAL.ink;c.lineWidth=1.5;c.setLineDash([]);
     c.beginPath();c.moveTo(ox,oy);c.lineTo(ox+barPx,oy);c.stroke();
+    c.lineWidth=1;
     c.beginPath();c.moveTo(ox,oy-tickH);c.lineTo(ox,oy+tickH);c.stroke();
     c.beginPath();c.moveTo(ox+barPx,oy-tickH);c.lineTo(ox+barPx,oy+tickH);c.stroke();
-    c.fillStyle='rgba(0,0,0,0.6)';c.font='10px monospace';
+    c.fillStyle=PAL.ink;c.font=`600 10.5px ${PAL.mono}`;c.textBaseline='alphabetic';
     c.textAlign='center';
-    const label=barM>=1000?`${barM/1000} km`:`${barM} m`;
-    c.fillText(label,ox+barPx/2,oy-tickH-3);
+    c.fillText('0',ox,oy+16);
+    c.fillText(label,ox+barPx,oy+16);
     // Zoom level indicator when not at 1:1
     if(Math.abs(zoom-1)>0.01){
       c.textAlign='left';
-      c.fillStyle='rgba(0,0,0,0.35)';
-      c.fillText(`${zoom.toFixed(2)}×`,ox,oy+tickH+12);
+      c.font=`400 10.5px ${PAL.mono}`;c.fillStyle=PAL.inkA(0.6);
+      c.fillText(`${zoom.toFixed(2)}×`,ox+barPx+34,oy+16);
     }
     c.restore();
   }
@@ -1191,7 +1395,7 @@ export function createCanvasRenderer({
       });
       ctx.closePath();
       // In Fit tab: show a light fill so the target shape reads clearly.
-      ctx.fillStyle=prominent?'rgba(59,130,246,0.08)':'rgba(0,0,0,0)';
+      ctx.fillStyle=prominent?PAL.inkA(0.05):'rgba(0,0,0,0)';
       ctx.fill();
     }
     if(boundary.length>=2){
@@ -1201,16 +1405,16 @@ export function createCanvasRenderer({
         i===0?ctx.moveTo(cx,cy):ctx.lineTo(cx,cy);
       });
       if(closed)ctx.closePath();
-      ctx.strokeStyle='#3b82f6';
-      ctx.lineWidth=prominent?3:2;
+      ctx.strokeStyle=PAL.ink;
+      ctx.lineWidth=prominent?2:1.25;
       ctx.setLineDash(prominent?[]:[6,4]);
       ctx.stroke();ctx.setLineDash([]);
     }
     boundary.forEach(({x,y},i)=>{
       const [cx,cy]=n2c(x,y);
-      ctx.beginPath();ctx.arc(cx,cy,prominent?5:4,0,Math.PI*2);
-      ctx.fillStyle=i===0?'rgba(239,68,68,0.8)':'rgba(59,130,246,0.8)';
-      ctx.fill();
+      ctx.beginPath();ctx.rect(cx-3,cy-3,6,6);
+      ctx.fillStyle=i===0?PAL.ink:PAL.ground;ctx.fill();
+      ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);ctx.stroke();
     });
   }
 

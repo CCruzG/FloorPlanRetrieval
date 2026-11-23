@@ -482,10 +482,11 @@ export function createFloorPlateLibrary({
       if(!slot||!SLOT_DONE.includes(slot.status))return;
       const s=slot.sensors?.summary||{};
       if(slot.status==='failed'||!slot.plan){
-        view[idx]={rooms:[],badge:{text:`${u.id} ${u.type} failed`,fail:true}};
+        view[idx]={rooms:[],badge:{text:`${u.id} ${u.type} failed`,tag:`${String(u.id).toUpperCase()} ${u.type}`,score:'failed',fail:true}};
         return;
       }
       const rooms=(slot.plan.rooms||[]).map((r)=>({
+        id:r.id,type:typeof r.type==='string'?r.type:'',
         polygon:(r.polygon||[]).map(([x,y])=>[x*k,y*k]),
         source_type:r.source_type??r.type,
         label:r.label||(typeof r.type==='string'?r.type:'')||'',
@@ -497,6 +498,8 @@ export function createFloorPlateLibrary({
       }
       view[idx]={rooms,walls,badge:{
         text:`${u.id} ${u.type}${score}${slot.status==='edited'?' edited':''}`,
+        tag:`${String(u.id).toUpperCase()} ${u.type}`,
+        score:score.trim()?score.trim()+(slot.status==='edited'?' edited':''):'',
         fail:s.gates_pass===false,
       }};
     });
