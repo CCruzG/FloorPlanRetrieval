@@ -130,7 +130,7 @@ body[data-tab="fp"] .tb-unit-only, body[data-tab="2d"] .tb-fp-only { display:non
 #render-result img { width:100%; height:auto; object-fit:contain; display:block; }
 #render-result-meta { border-top:1px solid var(--border); background:var(--ds-ground); color:var(--muted); font-size:10px; padding:6px; line-height:1.4; }
 
-#sidebar { width:196px; min-width:150px; max-width:560px; flex-shrink:0; border-right:1px solid var(--border); display:flex; flex-direction:column; overflow-y:auto; }
+#sidebar { width:264px; min-width:150px; max-width:560px; flex-shrink:0; border-right:1px solid var(--border); display:flex; flex-direction:column; overflow-y:auto; }
 #sidebar-resizer { width:5px; flex-shrink:0; cursor:col-resize; background:transparent; }
 #sidebar-resizer:hover, #sidebar-resizer.dragging { background:var(--border); }
 .ss { padding:10px 12px; border-bottom:1px solid var(--border); }
@@ -177,9 +177,12 @@ input[type=range] { width:100%; accent-color:var(--ds-ink); cursor:pointer; bord
 
 #right-panel { width:216px; flex-shrink:0; border-left:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
 #right-header { padding:10px 12px; border-bottom:1px solid var(--border); font-family:var(--mono); font-size:10.5px; letter-spacing:var(--ds-tracking-caps); text-transform:uppercase; color:var(--muted); flex-shrink:0; display:flex; justify-content:space-between; align-items:center; }
-#results-list { flex:1; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:8px; }
-#results-empty { font-size:11px; color:var(--muted); text-align:center; padding:24px 8px; }
-
+#plate-alt-list { flex:1; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:8px; }
+#plate-alt-empty { font-size:11px; color:var(--muted); text-align:center; padding:24px 8px; }
+/* the right panel shows plate alternatives (Floor plate tab) and, in dev mode, the legacy ARAP debug */
+body:not(.dev) #right-panel { display:none; }
+body:not(.dev)[data-tab="fp"] #right-panel { display:flex; }
+body:not([data-tab="fp"]) #plate-alt-list, body:not([data-tab="fp"]) #right-header { display:none; }
 .result-card { background:var(--surface); border:1px solid var(--border); overflow:hidden; cursor:pointer; flex-shrink:0; }
 .result-card:hover { border-color:var(--ds-ink); }
 .result-card.selected { border:1px solid var(--ds-ink); box-shadow:none; outline:2px solid var(--ds-cyan); outline-offset:-2px; }
@@ -188,6 +191,25 @@ input[type=range] { width:100%; accent-color:var(--ds-ink); cursor:pointer; bord
 .card-title { font-family:var(--mono); font-size:11px; font-weight:var(--ds-weight-regular); color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .card-dist { font-family:var(--mono); font-size:10px; color:var(--muted); margin-top:2px; }
 .card-rooms { font-size:10px; color:var(--muted); margin-top:2px; line-height:1.5; }
+/* retrieved plans of a unit (left panel) */
+.retr-head { white-space:nowrap; display:flex; justify-content:space-between; align-items:baseline; }
+.retr-head-r { display:flex; gap:10px; align-items:baseline; }
+.retr-toggle { background:none; border:0; padding:0; font:inherit; letter-spacing:inherit; text-transform:inherit; color:var(--muted); cursor:pointer; }
+.retr-toggle:hover { color:var(--ds-ink); }
+#results-list { display:flex; flex-direction:column; }
+#results-empty { font-size:11px; color:var(--muted); padding:6px 0; }
+.retr { display:grid; grid-template-columns:52px 1fr; gap:10px; padding:6px 0; border-top:1px solid var(--ds-rule, var(--border)); cursor:pointer; }
+.retr:first-of-type { border-top:0; }
+.retr:hover { background:color-mix(in srgb, var(--ds-ink) 3%, transparent); }
+.retr.sel { box-shadow:inset 2px 0 0 var(--ds-cyan); padding-left:8px; }
+.retr canvas { width:52px; height:52px; display:block; }
+.retr .t1 { font-family:var(--mono); font-size:12px; display:flex; justify-content:space-between; }
+.retr .t2 > span, .retr .t3 > span { white-space:nowrap; }
+.retr .t2, .retr .t3 { font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.retr .t4 { font-family:var(--mono); font-size:10px; color:var(--muted); display:none; }
+body.dev .retr .t4 { display:block; }
+.retr .bad { color:var(--ds-ink); border-bottom:2px solid var(--ds-magenta); }
+.retr .used { font:10px var(--mono); letter-spacing:var(--ds-tracking-caps); text-transform:uppercase; color:var(--muted); }
 
 .legend-row { display:flex; align-items:center; gap:6px; padding:2px 0; font-size:11px; color:var(--text); }
 .legend-swatch { width:12px; height:12px; border:1px solid var(--ds-ink); flex-shrink:0; }
@@ -434,6 +456,13 @@ details.ss[open] > summary { margin-bottom:8px; }
       <button class="run-btn" id="run-btn" disabled>retrieve</button>
       <button class="clear-btn dev-only" id="btn-feasibility-check" style="width:100%;margin-top:4px">&#9683; check fit (pre-analysis)</button>
       <div id="feasibility-result" class="dev-only" style="font-size:10px;margin-top:4px;line-height:1.55"></div>
+    </div>
+
+    <div class="ss unit-only" id="retrieved-section">
+      <div class="sl retr-head"><span>retrieved</span><span class="retr-head-r"><button type="button" id="retr-view-toggle" class="retr-toggle" title="switch the thumbnails between plan and graph view"></button><span id="result-count"></span></span></div>
+      <div id="results-list">
+        <div id="results-empty">run retrieval to see results</div>
+      </div>
     </div>
 
     <div class="ss dev-only">
@@ -898,14 +927,14 @@ details.ss[open] > summary { margin-bottom:8px; }
 
   <div id="right-panel">
 
-    <!-- alternatives panel — shown in Unit and Floor plate tabs -->
+    <!-- alternatives panel: floor plate subdivision alternatives (Floor plate tab); the retrieved plans of a unit are in the left panel -->
     <div id="alt-panel" style="display:flex;flex-direction:column;flex:1;overflow:hidden;">
       <div id="right-header">
         <span>alternatives</span>
-        <span id="result-count" style="color:var(--muted);font-size:9px"></span>
+        <span id="plate-alt-count" style="color:var(--muted);font-size:9px"></span>
       </div>
-      <div id="results-list">
-        <div id="results-empty">run retrieval to see results</div>
+      <div id="plate-alt-list">
+        <div id="plate-alt-empty">no subdivision alternatives yet</div>
       </div>
       <details class="dev-only" style="margin:0 8px 8px;flex-shrink:0;border-top:1px solid var(--border);padding-top:8px">
         <summary style="font-size:10px;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);cursor:pointer;user-select:none">ARAP debug (legacy)</summary>

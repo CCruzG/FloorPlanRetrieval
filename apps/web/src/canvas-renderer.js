@@ -555,8 +555,8 @@ export function createCanvasRenderer({
           ctx.translate(-containScale.pivot[0],-containScale.pivot[1]);
         }
         drawFP(ctx,fp,cW,cH,false,results[selected].adapted,selRot,selOff,selMirror,
-          {showBdry:showPlanBdry,showCommon:showCommonArea,hiliteRoom:selectedRoom,hoverEdge:true});
-        drawDoorsWindows(ctx,fp,cW,cH,selRot,selOff,selMirror,{showWin:showWindows,showIntDoors:showDoors});
+          {showBdry:showPlanBdry,showCommon:showCommonArea,hiliteRoom:selectedRoom,hoverEdge:true,showTypeLabel:false,lineUnit:1/(vpZoom*(containScale?containScale.s:1))});
+        drawDoorsWindows(ctx,fp,cW,cH,selRot,selOff,selMirror,{showWin:showWindows,showIntDoors:showDoors,lineUnit:1/(vpZoom*(containScale?containScale.s:1))});
         if(containScale)ctx.restore();
         if(isFitTab)ctx.globalAlpha=1.0;
       }
@@ -575,6 +575,8 @@ export function createCanvasRenderer({
         else
           drawGraph(ctx,fp,cW,cH,selRot,selOff,selMirror);
       }
+      // Room labels after the graph, so they sit under the nodes when a graph layer is on.
+      if(planVisible&&showPlanGeom)drawFPLabels(ctx,fp,cW,cH,selRot,selOff,selMirror,{nodes:lastGraphNodes?lastGraphNodes.nodes:null,containScale,showCommon:showCommonArea,dev:document.body.classList.contains('dev')});
       if(!arapActive&&!isFitTab&&fitMode&&fittedCache[selected]?.fp)drawFitHighlights(ctx,fp,cW,cH,selRot,selOff,selMirror);
       if(!arapActive&&displacementArrows.length)drawDisplacementArrows(ctx,displacementArrows,fp.boundary||[],selRot,selOff,selMirror);
       if(!isFitTab||(fitState?.showBoundary!==false))drawBoundaryOverlay(isFitTab);
@@ -1609,61 +1611,115 @@ export function createCanvasRenderer({
     });
   }
 
-  function drawFP(c,fp,W,H,dark,showClipped,rot=0,offset=[0,0],mirror=false,opts={}){
-    const { hoveredRoom, dragState }=getState();
-    const rooms=fp.rooms||[];
-    const bdry=fp.boundary||[];
-    if(!bdry.length)return;
+  // Retrieved plan -> ctx px (same fit box and rot/mirror/offset convention for fills, openings and labels).
+  function fpTransform(fp,W,H,rot,offset,mirror,fit=false){
     const pad=0.07;
     const sc=Math.min(W,H)*(1-2*pad);
     const ox=(W-sc)/2,oy=(H-sc)/2;
+    const bdry=fp.boundary||[];
     const cen=(rot||mirror)?bdryCenter(bdry):null;
-    const showBdry=opts.showBdry??true;
-    const showCommon=opts.showCommon??true;
-    const hiliteRoom=opts.hiliteRoom??null;
-    const t=([x,y])=>{
+    const place=([x,y])=>{
       // y-flip, not x-flip — matches geo_ent_num_retrieval.retrieve()'s
       // actual mirror convention (conj() = angle negation). See 2026-08-11.
       if(mirror)y=2*cen[1]-y;
       if(rot)[x,y]=rotatePtAround([x,y],rot,cen);
-      return [(x+offset[0])*sc+ox,(y+offset[1])*sc+oy];
+      return [x,y];
     };
+    if(fit&&bdry.length){
+      // Thumbnails: the plan boundary fills the tile.
+      const q=bdry.map(place);
+      const x0=Math.min(...q.map((p)=>p[0])),x1=Math.max(...q.map((p)=>p[0]));
+      const y0=Math.min(...q.map((p)=>p[1])),y1=Math.max(...q.map((p)=>p[1]));
+      const k=Math.min(W,H)*0.88/Math.max(x1-x0,y1-y0,1e-9);
+      return (p)=>{const [x,y]=place(p);return [(x-x0)*k+(W-(x1-x0)*k)/2,(y-y0)*k+(H-(y1-y0)*k)/2];};
+    }
+    return (p)=>{const [x,y]=place(p);return [(x+offset[0])*sc+ox,(y+offset[1])*sc+oy];};
+  }
+  // Room kind of a retrieved-plan room (source type id first, then the label).
+  function fpRoomKind(room){
+    const st=room.source_type??room.type;
+    return KIND_BY_ID[st]||roomKind(room);
+  }
+  // Line unit: ctx px for one screen px. Thumbnails are drawn at W px and shown at 52 px.
+  function fpUnit(opts,W){
+    if(opts.thumb)return W/52;
+    return (opts.lineUnit)||1/curZoom;
+  }
+  // An opening in the wall: a ground-filled gap over the bbox, then ink lines.
+  // Window: two thin lines along the long sides. Door: a jamb tick across each end.
+  function drawOpening(c,rect,kind,u){
+    const [x,y,w,h]=rect;
+    if(!(w>0||h>0))return;
+    c.save();c.setLineDash([]);
+    c.fillStyle=PAL.ground;c.fillRect(x,y,w,h);
+    c.strokeStyle=PAL.ink;c.lineWidth=0.75*u;c.lineCap='butt';
+    const horiz=w>=h;
+    c.beginPath();
+    if(kind==='window'){
+      if(horiz){c.moveTo(x,y);c.lineTo(x+w,y);c.moveTo(x,y+h);c.lineTo(x+w,y+h);}
+      else{c.moveTo(x,y);c.lineTo(x,y+h);c.moveTo(x+w,y);c.lineTo(x+w,y+h);}
+    }else{
+      if(horiz){c.moveTo(x,y);c.lineTo(x,y+h);c.moveTo(x+w,y);c.lineTo(x+w,y+h);}
+      else{c.moveTo(x,y);c.lineTo(x+w,y);c.moveTo(x,y+h);c.lineTo(x+w,y+h);}
+    }
+    c.stroke();
+    c.restore();
+  }
+
+  // Room labels of a retrieved plan: KIND_ABBR in Plex Mono, no index suffix unless dev. With a graph layer on
+  // (opts.nodes: room id -> node px) the label sits 21 px under its node; otherwise at the point farthest from the walls.
+  function drawFPLabels(c,fp,W,H,rot=0,offset=[0,0],mirror=false,opts={}){
+    if(!PAL)PAL=readPalette();
+    const t=fpTransform(fp,W,H,rot,offset,mirror);
+    const cs=opts.containScale||null;
+    const sp=(p)=>cs?[cs.pivot[0]+cs.s*(p[0]-cs.pivot[0]),cs.pivot[1]+cs.s*(p[1]-cs.pivot[1])]:p;
+    const showCommon=opts.showCommon??true;
+    const z=curZoom;
+    (fp.rooms||[]).forEach((room)=>{
+      const st=room.source_type??room.type;
+      if(!showCommon&&COMMON_AREA_TYPES.has(st))return;
+      if(!room.polygon||room.polygon.length<3)return;
+      const kind=fpRoomKind(room);
+      const px=room.polygon.map((p)=>sp(t(p)));
+      const lp=labelPoint(px);
+      if(lp.r*z<14)return;
+      const node=opts.nodes?opts.nodes[String(room.id)]:null;
+      const [lx,ly]=node?[node[0],node[1]+21/z]:[lp.p[0],lp.p[1]+4/z];
+      const abbr=KIND_ABBR[kind]||String(room.label??st??'').slice(0,4).toUpperCase();
+      drawLabel(c,opts.dev?`${abbr}(${st})`:abbr,lx,ly);
+    });
+  }
+
+  function drawFP(c,fp,W,H,dark,showClipped,rot=0,offset=[0,0],mirror=false,opts={}){
+    const { hoveredRoom, dragState }=getState();
+    if(!PAL||opts.thumb)PAL=readPalette();   // thumbnails can repaint before the main render refreshes the palette (theme switch)
+    const rooms=fp.rooms||[];
+    const bdry=fp.boundary||[];
+    if(!bdry.length)return;
+    const showBdry=opts.showBdry??true;
+    const showCommon=opts.showCommon??true;
+    const hiliteRoom=opts.hiliteRoom??null;
+    const u=fpUnit(opts,W);
+    const t=fpTransform(fp,W,H,rot,offset,mirror,!!opts.thumb);
+    c.save();
+    c.lineJoin='miter';
     rooms.forEach((room,ri)=>{
       const st=room.source_type??room.type;
       if(!showCommon&&COMMON_AREA_TYPES.has(st))return;
       if(!room.polygon||room.polygon.length<3)return;
-      const col=RCOLS[st]??'#ddd';
       const pts=room.polygon.map(t);
       c.beginPath();
       pts.forEach(([cx,cy],i)=>{i===0?c.moveTo(cx,cy):c.lineTo(cx,cy);});
       c.closePath();
-      c.fillStyle=showClipped&&room.clipped?col+'88':col+(dark?'cc':'bb');
-      c.fill();
+      let fill=roomFillStyle(c,fpRoomKind(room));
+      if(fill&&opts.thumb&&typeof fill!=='string')fill=PAL.inkA(0.16);   // a hatch is too fine at 52 px
+      if(fill){c.fillStyle=fill;c.fill();}
       if(ri===hiliteRoom){
-        c.strokeStyle=PAL.cyan;c.lineWidth=2.5;c.setLineDash([]);c.stroke();
+        c.strokeStyle=PAL.cyan;c.lineWidth=2.5*u;c.setLineDash([]);c.stroke();
       }else if(showClipped&&room.clipped){
-        c.strokeStyle=PAL.ink;c.lineWidth=1.5;c.setLineDash([3,2]);c.stroke();c.setLineDash([]);
+        c.strokeStyle=PAL.ink;c.lineWidth=1.25*u;c.setLineDash([3*u,2*u]);c.stroke();c.setLineDash([]);
       }else{
-        c.strokeStyle='#00000020';c.lineWidth=0.5;c.stroke();
-      }
-      if(opts.showTypeLabel??true){
-        // DEBUG (2026-08-12): label each room with its raw type code + abbr,
-        // drawn at the transformed-polygon centroid, so type/colour identity
-        // can be read directly off the canvas instead of inferred visually —
-        // for the test_boundary_004 room-labelling-after-align question.
-        const cx=pts.reduce((s,[x])=>s+x,0)/pts.length;
-        const cy=pts.reduce((s,[,y])=>s+y,0)/pts.length;
-        c.save();
-        c.font='11px sans-serif';
-        c.textAlign='center';
-        c.textBaseline='middle';
-        const label=`${ROOM_ABBR[st]??'?'} (${st})`;
-        c.lineWidth=3;
-        c.strokeStyle=dark?'#000000cc':'#ffffffcc';
-        c.strokeText(label,cx,cy);
-        c.fillStyle=dark?'#fff':'#111';
-        c.fillText(label,cx,cy);
-        c.restore();
+        c.strokeStyle=PAL.ink;c.lineWidth=(opts.thumb?0.5:0.75)*u;c.setLineDash([]);c.stroke();
       }
     });
     if(opts.hoverEdge&&hoveredRoom&&!dragState){
@@ -1671,7 +1727,7 @@ export function createCanvasRenderer({
       if(hr&&hr.polygon){
         const poly=hr.polygon,n=poly.length;
         const axis=hoveredRoom.edgeAxis,cv=hoveredRoom.coordValue;
-        c.strokeStyle=PAL.ink;c.lineWidth=2.5;c.setLineDash([]);
+        c.strokeStyle=PAL.ink;c.lineWidth=2.5*u;c.setLineDash([]);
         for(let i=0;i<n;i++){
           const [px1,py1]=poly[i],[px2,py2]=poly[(i+1)%n];
           const match=axis==='h'?Math.abs((py1+py2)/2-cv)<1e-4:Math.abs((px1+px2)/2-cv)<1e-4;
@@ -1686,32 +1742,25 @@ export function createCanvasRenderer({
       c.beginPath();
       bdry.forEach((v,i)=>{const [cx,cy]=t([v[0],v[1]]);i===0?c.moveTo(cx,cy):c.lineTo(cx,cy);});
       c.closePath();
-      c.strokeStyle='#111';c.lineWidth=dark?1.5:2;c.setLineDash([]);c.stroke();
+      c.strokeStyle=PAL.ink;c.lineWidth=1.25*u;c.setLineDash([]);c.stroke();
     }
 
     const ent=fp.entrance;
     if(ent&&ent.length===4){
       const [ex1,ey1]=t([ent[0],ent[1]]);
       const [ex2,ey2]=t([ent[2],ent[3]]);
-      c.beginPath();c.rect(ex1,ey1,ex2-ex1,ey2-ey1);
-      c.fillStyle='#88888866';c.fill();
-      c.strokeStyle='#555';c.lineWidth=dark?1.5:2;c.setLineDash([]);c.stroke();
+      drawOpening(c,[Math.min(ex1,ex2),Math.min(ey1,ey2),Math.abs(ex2-ex1),Math.abs(ey2-ey1)],'door',u);
     }
+    c.restore();
+    if(opts.showTypeLabel??true)drawFPLabels(c,fp,W,H,rot,offset,mirror,{showCommon,dev:!!opts.dev});
   }
 
   function drawDoorsWindows(c,fp,W,H,rot=0,offset=[0,0],mirror=false,opts={}){
+    if(!PAL||opts.thumb)PAL=readPalette();
     const showWin=opts.showWin??true;
     const showIntDoors=opts.showIntDoors??true;
-    const pad=0.07;
-    const sc=Math.min(W,H)*(1-2*pad),ox=(W-sc)/2,oy=(H-sc)/2;
-    const cen=(rot||mirror)?bdryCenter(fp.boundary||[]):null;
-    const t=([x,y])=>{
-      // y-flip, not x-flip — matches geo_ent_num_retrieval.retrieve()'s
-      // actual mirror convention (conj() = angle negation). See 2026-08-11.
-      if(mirror)y=2*cen[1]-y;
-      if(rot)[x,y]=rotatePtAround([x,y],rot,cen);
-      return [(x+offset[0])*sc+ox,(y+offset[1])*sc+oy];
-    };
+    const u=fpUnit(opts,W);
+    const t=fpTransform(fp,W,H,rot,offset,mirror,!!opts.thumb);
     const tb=([x1,y1,x2,y2])=>{
       const corners=[[x1,y1],[x2,y1],[x2,y2],[x1,y2]].map(t);
       const xs=corners.map((p)=>p[0]),ys=corners.map((p)=>p[1]);
@@ -1719,17 +1768,11 @@ export function createCanvasRenderer({
     };
     if(showWin)(fp.windows||[]).forEach((win)=>{
       if(!win.bbox||win.bbox.length!==4)return;
-      const [rx,ry,rw,rh]=tb(win.bbox);
-      c.beginPath();c.rect(rx,ry,rw,rh);
-      c.fillStyle='rgba(103,232,249,0.85)';c.fill();
-      c.strokeStyle='rgba(6,182,212,0.9)';c.lineWidth=1;c.setLineDash([]);c.stroke();
+      drawOpening(c,tb(win.bbox),'window',u);
     });
     if(showIntDoors)(fp.doors||[]).forEach((door)=>{
       if(!door.bbox||door.bbox.length!==4)return;
-      const [rx,ry,rw,rh]=tb(door.bbox);
-      c.beginPath();c.rect(rx,ry,rw,rh);
-      c.fillStyle='rgba(251,146,60,0.90)';c.fill();
-      c.strokeStyle='rgba(194,65,12,0.9)';c.lineWidth=1;c.setLineDash([]);c.stroke();
+      drawOpening(c,tb(door.bbox),'door',u);
     });
   }
 

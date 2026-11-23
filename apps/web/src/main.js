@@ -37,6 +37,7 @@ import {
   postJsonWithTimeout,
   renderAdaptedResultsView,
   renderResultsListView,
+  setUsedRank,
   runRetrievalFlow,
   selectResultState,
   setStatusUI,
@@ -1066,13 +1067,13 @@ async function generateSubdivisionAlternatives(boundaryMm,unitMixApi,baseConstra
 }
 
 function renderFloorPlateAlternativesPanel(alternatives,activeIndex=0){
-  const listEl=document.getElementById('results-list');
-  const countEl=document.getElementById('result-count');
+  const listEl=document.getElementById('plate-alt-list');
+  const countEl=document.getElementById('plate-alt-count');
   if(!listEl)return;
 
   listEl.innerHTML='';
   if(!Array.isArray(alternatives)||!alternatives.length){
-    listEl.innerHTML='<div id="results-empty">no subdivision alternatives yet</div>';
+    listEl.innerHTML='<div id="plate-alt-empty">no subdivision alternatives yet</div>';
     if(countEl)countEl.textContent='0 results';
     return;
   }
@@ -3014,6 +3015,7 @@ function prepareUnitTab(){
   renderRoomAreas(null,null);
   const rc=document.getElementById('result-count');
   if(rc)rc.textContent='';
+  setUsedRank(null);
   const ro=document.getElementById('generate-readout');
   if(ro)ro.textContent='';
 }
@@ -3040,7 +3042,7 @@ function enterUnitSlot(slot){
   if(!plans.length)return;
   renderAdaptedResults(plans);
   const rc=document.getElementById('result-count');
-  if(rc)rc.textContent=plans.length+' results';
+  if(rc)rc.textContent=String(plans.length);
   const idx=Math.min(plans.length-1,Math.max(0,((slot.chosen&&slot.chosen.rank)||1)-1));
   selectResult(idx);
   if(slot.plan&&slot.plan.rooms){
@@ -3518,7 +3520,7 @@ async function runSwapNodes(){
     results[selected].retrieval={...results[selected].retrieval,room_edges:tc.room_edges,flags:{summary:tc.summary,checks:tc.checks},node_graph:undefined};
     graphSelection=[];
     render();
-    renderList();  // card badge (flagsBadgeHtml) is baked HTML — needs a rebuild to reflect the new flags
+    renderList();  // card badge (row HTML) is baked — needs a rebuild to reflect the new flags
 
     const {gained=[],dropped=[]}=resp.adjacency_delta||{};
     const adjMsg=(gained.length||dropped.length)?`adjacency: dropped ${dropped.length}, gained ${gained.length}`:'adjacency preserved';
@@ -3587,6 +3589,7 @@ async function runGenerate(useSwap){
 // Show a generate result (a /generate response, or a slot's plan with its sensors) as the
 // generated overlay: rooms, nodes, grid, edges, room edges, readout and sensor panels.
 function applyGenerated(resp,useSwap,el){
+    if(selected!==null)setUsedRank(selected+1);
     // Draw the generated geometry as a target-space overlay (the solver already
     // placed it in the drawn boundary) — do NOT mutate results[selected].fp, so
     // the retrieved plan stays the stable generate-source and reset is trivial.
@@ -4301,7 +4304,7 @@ function selectResult(i){
     fitMode,
     fittedCache,
     fetchFitted,
-    highlightCards:(activeIndex)=>document.querySelectorAll('.result-card').forEach((c,j)=>c.classList.toggle('selected',j===activeIndex)),
+    highlightCards:(activeIndex)=>document.querySelectorAll('#results-list .retr').forEach((c,j)=>c.classList.toggle('sel',j===activeIndex)),
     updateCursor,
     render,
     sync3DSceneIfNeeded,

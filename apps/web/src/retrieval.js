@@ -1,4 +1,4 @@
-import { ABBR, ROOM_GROUPS } from './constants.js';
+import { ABBR, ROOM_GROUPS, ROOM_TYPES } from './constants.js';
 import { createAdaptedResults, createFitModeState, createResultSelectionState } from './queryState.js';
 import { bdryCenter } from './geometry.js';
 
@@ -275,52 +275,66 @@ export function roomSummary(fp){
   return ROOM_GROUPS.filter((g)=>cnt[g.name]>0).map((g)=>`${ABBR[g.name]}:${cnt[g.name]}`).join('  ')||'—';
 }
 
-// Topology sensor badge (passed/total), shared by both card renderers below.
-// Backend attaches flags to every retrieved plan; absent/malformed → no badge.
-function flagsBadgeHtml(flags){
-  const s=flags&&flags.summary;
-  if(!s||typeof s.passed!=='number'||typeof s.total!=='number')return'';
-  const ok=s.passed===s.total;
-  const col=ok?'#16a34a':(s.passed>0?'#d97706':'#dc2626');
-  return `<div class="card-dist" style="color:${col};font-weight:600">${ok?'✓':'✗'} ${s.passed}/${s.total} checks</div>`;
+// Count line of a retrieved plan: "Bed 2 · Bath 1 · Kit 1 · Liv 1" (master bedrooms count as bedrooms).
+const COUNT_ABBR=[['bedroom','Bed'],['bathroom','Bath'],['kitchen','Kit'],['living','Liv'],['dining','Din'],['study','Stu'],['balcony','Bal'],['storage','Sto']];
+const COUNT_KIND_BY_NAME={LivingRoom:'living',MasterRoom:'bedroom',Kitchen:'kitchen',Bathroom:'bathroom',DiningRoom:'dining',ChildRoom:'bedroom',
+  SecondRoom:'bedroom',GuestRoom:'bedroom',StudyRoom:'study',Balcony:'balcony',Storage:'storage',WalkIn:'storage'};
+const COUNT_KIND_BY_ID=Object.fromEntries((ROOM_TYPES.types||[]).map((t)=>[t.id,COUNT_KIND_BY_NAME[t.name]||'']));
+export function roomCountLine(fp){
+  const cnt={};
+  (fp?.rooms||[]).forEach((r)=>{
+    const k=COUNT_KIND_BY_ID[r.source_type??r.type];
+    if(k)cnt[k]=(cnt[k]||0)+1;
+  });
+  return COUNT_ABBR.filter(([k])=>cnt[k]).map(([k,a])=>`${a} ${cnt[k]}`).join(' · ')||'—';
+}
+
+// Rank of the plan the current unit was generated from; its row carries a muted USED tag.
+let usedRank=null;
+export function setUsedRank(rank,doc=document){
+  usedRank=Number.isFinite(rank)?rank:null;
+  doc.querySelectorAll('#results-list .retr').forEach((row,i)=>{
+    const tag=row.querySelector('.used');
+    if(tag)tag.textContent=(i+1)===usedRank?'used':'';
+  });
 }
 
 // Card-thumbnail view mode, shared across both result-list renderers below so
 // a user's Graph/Plan choice survives a full re-render (new retrieval, boundary
-// edit, etc). Defaults to Graph so topology is what's shown first.
-let cardView='graph';
+// edit, etc). Defaults to Plan, as in the style mockup; the toggle in the section header switches to the topology graph.
+let cardView='plan';
 
-// Paints one result card's thumbnail canvas in the current cardView mode.
-// 'graph' = new topology view (drawTopologyGraph); 'plan' = existing geometry
-// render (drawFP + drawDoorsWindows + drawGraph, unchanged from before this
-// toggle existed).
-function drawCardThumb(tctx,r,{drawFP,drawDoorsWindows,drawGraph,drawTopologyGraph},showClipped=true){
-  tctx.fillStyle='#f1f5f9';
+// Paints one result row's 52 px thumbnail (drawn at 200 px, shown at 52 px) in the current cardView mode.
+// 'graph' = topology view (drawTopologyGraph); 'plan' = the retrieved plan drawing, labels off.
+function drawCardThumb(tctx,r,{drawFP,drawDoorsWindows,drawTopologyGraph},showClipped=true){
+  const css=getComputedStyle(document.documentElement);
+  tctx.setLineDash([]);
+  tctx.fillStyle=css.getPropertyValue('--ds-ground').trim()||'#f4f4f2';
   tctx.fillRect(0,0,200,200);
-  if(!r.fp){
-    tctx.fillStyle='#94a3b8';
-    tctx.font='10px monospace';
-    tctx.textAlign='center';
-    tctx.fillText('no plan data',100,100);
-    return;
-  }
+  if(!r.fp)return;
   if(cardView==='graph'&&drawTopologyGraph){
     drawTopologyGraph(tctx,r.fp,r.retrieval,200,200,r.rot||0,[0,0],r.mirror||false);
   }else{
-    drawFP(tctx,r.fp,200,200,false,showClipped,r.rot||0,[0,0],r.mirror||false);
-    drawDoorsWindows(tctx,r.fp,200,200,r.rot||0,[0,0],r.mirror||false);
-    drawGraph(tctx,r.fp,200,200,r.rot||0,[0,0],r.mirror||false);
+    const o={thumb:true,showTypeLabel:false};
+    drawFP(tctx,r.fp,200,200,false,showClipped,r.rot||0,[0,0],r.mirror||false,o);
+    drawDoorsWindows(tctx,r.fp,200,200,r.rot||0,[0,0],r.mirror||false,o);
   }
 }
 
-// Toggle button shared by both card-list renderers: flips cardView and
+// The Graph/Plan text toggle in the section header: flips cardView and
 // repaints every thumbnail canvas already on the page in place — it does NOT
-// rebuild cards, so selection state / fit cache in the caller is untouched.
-function appendCardViewToggle(listEl,cardEntries,drawFns){
-  const btn=document.createElement('button');
-  btn.className='clear-btn';
-  btn.style.cssText='margin-bottom:6px;font-size:10px;padding:3px 8px;flex-shrink:0';
-  const label=()=>btn.textContent=cardView==='graph'?'◈ Graph view (show Plan)':'▦ Plan view (show Graph)';
+// rebuild rows, so selection state / fit cache in the caller is untouched.
+let liveThumbs=null;   // {cardEntries,drawFns} of the list on the page, repainted when the theme changes
+if(typeof MutationObserver!=='undefined'){
+  new MutationObserver(()=>{
+    if(liveThumbs)liveThumbs.cardEntries.forEach(({r,tctx,showClipped})=>drawCardThumb(tctx,r,liveThumbs.drawFns,showClipped));
+  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+}
+function bindCardViewToggle(cardEntries,drawFns){
+  liveThumbs={cardEntries,drawFns};
+  const btn=document.getElementById('retr-view-toggle');
+  if(!btn)return;
+  const label=()=>{btn.textContent=cardView==='graph'?'Graph view':'Plan view';};
   label();
   btn.onclick=(e)=>{
     e.stopPropagation();
@@ -328,7 +342,47 @@ function appendCardViewToggle(listEl,cardEntries,drawFns){
     label();
     cardEntries.forEach(({r,tctx,showClipped})=>drawCardThumb(tctx,r,drawFns,showClipped));
   };
-  listEl.appendChild(btn);
+}
+
+// One retrieved-plan row: thumbnail, "#1  plan id" (+ USED), "dist · checks", room counts; dev adds the metrics line.
+function buildResultRow(r,i,{selected,selectResult,drawFns,cardEntries,showClipped}){
+  const row=document.createElement('div');
+  row.className='retr'+(i===selected?' sel':'');
+  row.onclick=()=>selectResult(i);
+
+  const tc=document.createElement('canvas');
+  tc.width=200;tc.height=200;
+  const tctx=tc.getContext('2d');
+  cardEntries.push({r,tctx,showClipped});
+  drawCardThumb(tctx,r,drawFns,showClipped);
+  row.appendChild(tc);
+
+  const ret=r.retrieval||{};
+  const fmt=(v)=>v==null?'—':v.toFixed(3);
+  const name=String(ret.source_id??r.name??'').replace(/\.[a-z]+$/i,'');
+  const sum=ret.flags&&ret.flags.summary;
+  let checks='';
+  let tip='';
+  if(sum&&typeof sum.passed==='number'&&typeof sum.total==='number'){
+    const ok=sum.passed===sum.total;
+    checks=ok?`checks ${sum.passed}/${sum.total}`:`checks <span class="bad">${sum.passed}/${sum.total}</span>`;
+    if(!ok){
+      const failing=(Array.isArray(ret.flags.checks)?ret.flags.checks:[]).filter((c)=>c&&c.ok===false).map((c)=>c.sensor||c.name||c.id||c.check||c.label||c.kind).filter(Boolean);
+      if(failing.length)tip='failing pre-checks: '+failing.join(', ');
+    }
+  }
+  const dist=(r.dist??ret.dist);
+  const t2=[dist!=null?`<span>dist ${dist.toFixed(4)}</span>`:'',checks?`<span>${checks}</span>`:''].filter(Boolean).join(' · ');
+  const topo=ret.topo;
+  const dayfit=topo&&topo.components?topo.components.daylight_fit:null;
+  const rot=((ret.rot??0)*180/Math.PI).toFixed(0);
+  const t4=`topo ${fmt(topo&&topo.score)} · dayfit ${fmt(dayfit)} · rot ${rot}°${ret.mirror?' ↔':''} · shp ${fmt(ret.shape_dist)} · ent ${fmt(ret.ent_dist)} · rm ${fmt(ret.room_dist)}`;
+  const meta=document.createElement('div');
+  meta.innerHTML=`<div class="t1"><span>#${i+1}  ${name}</span><span class="used">${(i+1)===usedRank?'used':''}</span></div>`+
+    `<div class="t2">${t2}</div><div class="t3">${r.fp?roomCountLine(r.fp).split(' · ').map((x)=>`<span>${x}</span>`).join(' · '):'—'}</div><div class="t4">${t4}</div>`;
+  if(tip)meta.querySelector('.t2').title=tip;
+  row.appendChild(meta);
+  return row;
 }
 
 export function renderAdaptedResultsView({plans,listEl,selectResult,drawFP,drawDoorsWindows,drawGraph,drawTopologyGraph,sync3DSceneIfNeeded}){
@@ -345,60 +399,8 @@ export function renderAdaptedResultsView({plans,listEl,selectResult,drawFP,drawD
   }
 
   const cardEntries=[];
-  appendCardViewToggle(listEl,cardEntries,drawFns);
-
-  results.forEach((r,i)=>{
-    const card=document.createElement('div');
-    card.className='result-card';
-    card.onclick=()=>selectResult(i);
-
-    const tc=document.createElement('canvas');
-    tc.className='card-thumb';
-    tc.width=200;
-    tc.height=200;
-    const tctx=tc.getContext('2d');
-    cardEntries.push({r,tctx,showClipped:true});
-    drawCardThumb(tctx,r,drawFns,true);
-    card.appendChild(tc);
-
-    const ret=r.retrieval||{};
-    const dist=(r.dist??0).toFixed(4);
-    // ret.rot is radians (geo_ent_num_retrieval.retrieve()'s best_angles) —
-    // the old dead `ret.orientation` field this replaced was never real, so
-    // this unit mismatch had no visible symptom until now.
-    const rot=((ret.rot??0)*180/Math.PI).toFixed(0);
-    const mirror=ret.mirror?' ↔':'';
-    // The paper's three weighted component distances (dist = their sum) —
-    // shape (Option B rotation-aware Fourier), entrance (door position +
-    // wall normal + radial), room-count. null on the legacy flat-.bin
-    // fallback, which doesn't decompose distance into components.
-    const fmt=(v)=>v==null?'—':v.toFixed(3);
-    const meta=document.createElement('div');
-    meta.className='card-meta';
-    const srcId=ret.source_id??r.name;
-    // Topology re-rank (Step 1): the list order IS this score. Show topo +
-    // daylight-fit inline; per-room daylight detail on hover so the card stays
-    // compact. Bold-green when the boundary is fully satisfied.
-    const topo=ret.topo;
-    let topoHtml='';
-    if(topo){
-      const dayfit=topo.components?.daylight_fit;
-      const per=topo.daylight_detail?.per_room||{};
-      const perTip=Object.entries(per).map(([k,v])=>`${k}: ${v}`).join('\n')
-        +(topo.mirror?'\n(mirror)':'');
-      const good=(dayfit??0)>=0.999;
-      topoHtml=`<div class="card-dist" title="${perTip}" style="color:${good?'#16a34a':'#0f172a'};font-weight:600">`
-        +`topo: ${fmt(topo.score)}&nbsp;&nbsp;dayfit: ${fmt(dayfit)}${topo.mirror?' ↔':''}</div>`;
-    }
-    meta.innerHTML=`<div class="card-title">#${i+1} ${srcId}</div>`+
-      flagsBadgeHtml(ret.flags)+
-      topoHtml+
-      `<div class="card-dist">dist: ${dist}&nbsp;&nbsp;rot: ${rot}°${mirror}</div>`+
-      `<div class="card-dist">shp: ${fmt(ret.shape_dist)}&nbsp;&nbsp;ent: ${fmt(ret.ent_dist)}&nbsp;&nbsp;rm: ${fmt(ret.room_dist)}</div>`+
-      `<div class="card-rooms">${r.fp?roomSummary(r.fp):'—'}</div>`;
-    card.appendChild(meta);
-    listEl.appendChild(card);
-  });
+  bindCardViewToggle(cardEntries,drawFns);
+  results.forEach((r,i)=>listEl.appendChild(buildResultRow(r,i,{selected,selectResult,drawFns,cardEntries,showClipped:true})));
 
   sync3DSceneIfNeeded(true);
   return {results,fittedCache,selected,displacementArrows};
@@ -413,30 +415,8 @@ export function renderResultsListView({results,selected,listEl,selectResult,draw
   }
 
   const cardEntries=[];
-  appendCardViewToggle(listEl,cardEntries,drawFns);
-
-  results.forEach((r,i)=>{
-    const card=document.createElement('div');
-    card.className='result-card'+(i===selected?' selected':'');
-    card.onclick=()=>selectResult(i);
-
-    const tc=document.createElement('canvas');
-    tc.className='card-thumb';
-    tc.width=200;
-    tc.height=200;
-    const tctx=tc.getContext('2d');
-    cardEntries.push({r,tctx,showClipped:false});
-    drawCardThumb(tctx,r,drawFns,false);
-    card.appendChild(tc);
-
-    const meta=document.createElement('div');
-    meta.className='card-meta';
-    meta.innerHTML=`<div class="card-title">#${i+1} ${r.name}</div>`+
-      flagsBadgeHtml(r.retrieval&&r.retrieval.flags)+
-      `<div class="card-dist">dist: ${r.dist.toFixed(4)}</div><div class="card-rooms">${r.fp?roomSummary(r.fp):'—'}</div>`;
-    card.appendChild(meta);
-    listEl.appendChild(card);
-  });
+  bindCardViewToggle(cardEntries,drawFns);
+  results.forEach((r,i)=>listEl.appendChild(buildResultRow(r,i,{selected,selectResult,drawFns,cardEntries,showClipped:false})));
 }
 
 export function selectResultState({currentSelected,nextIndex,fitMode,fittedCache,fetchFitted,highlightCards,updateCursor,render,sync3DSceneIfNeeded}){
