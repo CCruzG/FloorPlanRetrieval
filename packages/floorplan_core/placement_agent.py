@@ -47,7 +47,7 @@ Sensors (all judge the realised plan):
 - access_typed: each subject room (for example a bedroom or bathroom) has a door to a transit room (hallway or living).
 - entrance_valid: the entry room is a transit room.
 - daylight: every habitable room, or a room in its open-plan group, has a light intake: an external wall contact of at least 0.8 m, or a lit balcony wall opened by a door or open edge.
-- room_depth: habitable room depth to the nearest light intake is at most 6.75 m (9 m for an open group with a kitchen and a living or dining room).
+- room_depth: at least 60% of each habitable room lies within 6.75 m of its nearest light intake (9 m for an open group with a kitchen and a living or dining room).
 - min_room_size: each room fits a square of its min edge and has usable area of at least its min area. Minimums in m2 and m: living 15, 3.0; master bedroom 12, 3.0; bedroom 9, 3.0; kitchen 6, 2.4; dining 8, 2.4; bathroom 3.5, 1.5; hallway 2, 0.9; storage 1.5, 0.9; balcony 4, 1.2. A kitchen open to the living room is judged jointly with it: the open component needs the living minimum plus 5 m2, and the kitchen alone needs 3.5 m2. Its width minimum is 1.2 m only when the open wall lies along a long side of the kitchen, covers at least 60% of that side and is at least 1.8 m long; otherwise it stays 2.4 m. An open wall under 1.2 m does not count as open for this rule. An open-plan group is judged on the label's full minimum.
 - node_in_room (soft): each node lies inside its own room.
 The observation lists min side as the shorter side of the room bounding box. The sensor uses the fitted square, so a bounding box margin is a guide, not the verdict. Read the failing checks first.

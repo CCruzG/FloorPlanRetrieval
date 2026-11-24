@@ -60,6 +60,7 @@ HABITABLE = BEDROOMS | COMMON
 CEILING_MM = 2700               # assumed ceiling height (BADS depth is ×ceiling)
 DEPTH_SINGLE_MM = 2.5 * CEILING_MM      # D25 single-aspect habitable room: 6750 mm
 DEPTH_OPENPLAN_LDK_MM = 9000            # D25 open-plan living+dining+kitchen: 9 m
+DEPTH_MIN_COVERAGE = 0.60      # D25 pass: share of the judged area within the depth limit of an intake (Camilo 2026-11-24; adjustable)
 USABLE_WIDTH_MM = 900           # D24 usable floor: narrower parts are not usable area (door / corridor floor; working value, no BADS source checked)
 
 # ── access rule table (data, not hardcoded) ───────────────────────────────────
@@ -612,7 +613,7 @@ def _depth_units(ctx):
 
 
 def _unit_depth(ctx, u):
-    """(limit m, uncovered area m2, max distance m) for a judged unit. Every point of
+    """(limit m, uncovered area m2, max distance m, total area m2) for a judged unit. Every point of
     the unit polygon must lie within the limit of its nearest intake segment
     (distance to the segment). max distance: vertices plus a 0.1 m grid."""
     k = ctx["mm"] / 1000.0
@@ -636,23 +637,25 @@ def _unit_depth(ctx, u):
     P = np.vstack(pts)
     sp = shapely.points(P)
     d = np.min([shapely.distance(g, sp) for g in tg], axis=0) if len(P) else np.array([0.0])
-    return limit, unc, float(d.max())
+    return limit, unc, float(d.max()), poly.area
 
 
 def check_room_depth(ctx):
     """D25: habitable room depth <= 2.5 x ceiling height (6.75 m at 2.7 m); 9 m
     only for an open-plan component that holds a kitchen and a living or dining
-    room. Rule (decided 2026-11-16): every point of the judged polygon lies within
-    the limit of its NEAREST light intake, measured to the intake segment (not its
-    midpoint); uncovered area up to 0.01 m2 is tolerated. Intakes: external
+    room. Coverage = the share of the judged polygon within the limit of its NEAREST
+    light intake, measured to the intake segment (not its midpoint). Pass (decided
+    2026-11-24): coverage >= DEPTH_MIN_COVERAGE (0.60), so a marginal unlit corner does not
+    fail the room; was (2026-11-16): uncovered area <= 0.01 m2. A single-aspect room lit
+    on its short side passes up to limit / 0.60 deep (11.25 m at 6.75 m). Intakes: external
     contacts >= 0.8 m on external-type edges, and the shared wall with a lit
     balcony (see check_daylight; internal windows count). A habitable room with its
     own intake is judged alone; one without is judged with its open-plan component
     (merged polygon, the component's intakes). Rooms with no intake are skipped
     (daylight owns them); non-habitable rooms are not judged. Replaces the
     wall-by-wall rule, which failed L-shaped and multi-aspect rooms and measured
-    from hallway arm walls. margin = limit - the largest distance from a point of
-    the judged polygon to its nearest intake (mm; vertices plus a 0.1 m grid).
+    from hallway arm walls. margin = (coverage - DEPTH_MIN_COVERAGE) x limit (mm), worst
+    unit; the detail gives the uncovered area, the coverage and the farthest point.
     2,000 RPlan source plans (curation c1, 2026-11-16): failing plans 1001 with the
     wall-by-wall rule, 32 with this rule."""
     boundary = ctx["target_boundary"]
@@ -661,14 +664,15 @@ def check_room_depth(ctx):
                 "detail": "no target_boundary supplied — skipped", "skipped": True}
     failing, details, worst = [], [], None
     for u in _depth_units(ctx):
-        limit, unc, maxd = _unit_depth(ctx, u)
-        m = (limit - maxd) * 1000.0
+        limit, unc, maxd, total = _unit_depth(ctx, u)
+        cov = 1.0 - unc / total if total > 0 else 1.0
+        m = (cov - DEPTH_MIN_COVERAGE) * limit * 1000.0
         worst = m if worst is None else min(worst, m)
-        if unc > 0.01:
+        if cov < DEPTH_MIN_COVERAGE:
             failing.extend(u["judged"])
             details.append(f"{_nms(ctx, u['judged'])} — {unc:.2f} m² lies beyond "
-                           f"{round(limit * 1000)}mm of its nearest intake "
-                           f"(farthest point {round(maxd * 1000)}mm)")
+                           f"{round(limit * 1000)}mm of its nearest intake: {cov:.0%} lit, "
+                           f"needs {DEPTH_MIN_COVERAGE:.0%} (farthest point {round(maxd * 1000)}mm)")
     ok = not failing
     detail = "all habitable rooms within the depth limit" if ok else "; ".join(details)
     return {"ok": ok, "failing_rooms": failing,

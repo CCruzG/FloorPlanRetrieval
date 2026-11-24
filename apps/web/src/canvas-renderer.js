@@ -266,6 +266,19 @@ function drawDoorSymbols(c,geo,map,rooms){
     // The generator's symbols (floorplan_core.doors.door_symbols), already in mm.
     for(const s of geo.doorSyms){
       const hinge=s.hinge,u=s.u,n=s.n,w=s.w;
+      if(s.kind==='sliding'){
+        // Sliding door (balcony, 2026-11-24): two panels in the opening, each 55% of the width,
+        // one fixed and one sliding, offset 30 mm either side of the wall line.
+        const pw=w*0.55,off=30;
+        c.lineWidth=1.25;
+        for(const [t0,side] of [[0,1],[w-pw,-1]]){
+          const p0=[hinge[0]+u[0]*t0+n[0]*off*side,hinge[1]+u[1]*t0+n[1]*off*side];
+          const p1=[p0[0]+u[0]*pw,p0[1]+u[1]*pw];
+          const [x0,y0]=map(p0),[x1,y1]=map(p1);
+          c.beginPath();c.moveTo(x0,y0);c.lineTo(x1,y1);c.stroke();
+        }
+        continue;
+      }
       const tip=[hinge[0]+n[0]*w,hinge[1]+n[1]*w],jamb=[hinge[0]+u[0]*w,hinge[1]+u[1]*w];
       const [hx,hy]=map(hinge),[tx,ty]=map(tip),[jx,jy]=map(jamb);
       const r=Math.hypot(jx-hx,jy-hy);
@@ -877,6 +890,9 @@ export function createCanvasRenderer({
         const base=id.split('/')[0];
         drawGraphNode(ctx,p,id.includes('/circ'),{flagged:!!generatedFailing&&generatedFailing.has(base),selected:selIds.has(id)||selIds.has(base)});
       });
+      // F2 (2026-11-24): the generated plan's nodes are the click targets for room selection
+      // (swap), in the same frame as the retrieved graph's (pad 0.07, same as n2c).
+      if(layerAny)lastGraphNodes={nodes:nodePx,nr:5/curZoom};
       // Labels: abbreviation and area (m2, muted). With a graph layer on, each label sits just below its node;
       // otherwise at the point farthest from the walls. Drawn after the graph, with a ground halo.
       genRoomsPx.forEach(({room,kind,px})=>{

@@ -9,6 +9,12 @@ Frame: plate metres, y down, z up. Layout of one storey: the floor slab fills th
 SLAB_M of the storey; rooms, halls and lobbies fill the rest. The roof slab sits on top of the
 last storey. total_height_m is the top of the roof slab. The core runs from z = 0 to
 total_height_m + CORE_OVERRUN_M.
+
+Balconies (2026-11-24): a balcony room is not a full-height prism. It gives a `balcony` prism
+from the floor top to BALUSTRADE_M above it (the deck volume up to the rail), with `rails`: the
+balcony's edges not shared with another room of the unit, where the viewer draws the
+balustrade. A sliding door (plan door of kind "sliding", the door between a room and a balcony)
+gives an opening with role "window" and kind "door", from the floor top to BALCONY_DOOR_HEAD_M.
 """
 from __future__ import annotations
 
@@ -25,6 +31,25 @@ CORE_OVERRUN_M = 1.2
 TRANSOM_M = 0.9
 GROUND_SLAB_OFFSET_M = 1.5
 GLAZED_ROOM_TYPES = ("living", "dining")
+BALUSTRADE_M = 1.0
+BALCONY_DOOR_HEAD_M = 2.4
+_SHARED_TOL_M = 0.05
+
+
+def _rails(poly, others) -> List[List[List[float]]]:
+    """Edges of a balcony polygon not shared with another room: an edge is shared when its
+    midpoint lies within _SHARED_TOL_M of another room's outline."""
+    pts = list(poly)
+    out = []
+    for i in range(len(pts)):
+        a, b = pts[i], pts[(i + 1) % len(pts)]
+        if math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6:
+            continue
+        mid = Point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        if any(o.exterior.distance(mid) < _SHARED_TOL_M for o in others):
+            continue
+        out.append(_pts([a, b]))
+    return out
 _R = 4
 
 
@@ -164,6 +189,12 @@ def building_from_composed(composed: ComposedPlate, storeys: int, floor_to_floor
                 continue
             for r in rooms:
                 st = r.get("source_type")
+                if str(r.get("type") or "").lower() == "balcony":
+                    others = [Polygon(o["polygon_m"]) for o in rooms if o is not r]
+                    add(f"{uid}/{r.get('id')}", i, "balcony", st if st is not None else r.get("type"),
+                        r["polygon_m"], floor_top, min(floor_top + BALUSTRADE_M, room_top))
+                    prisms[-1]["rails"] = _rails(r["polygon_m"], others)
+                    continue
                 add(f"{uid}/{r.get('id')}", i, "room", st if st is not None else r.get("type"),
                     r["polygon_m"], floor_top, room_top)
             room_types = {r.get("id"): str(r.get("type") or "").lower() for r in plan.get("rooms") or []}
@@ -189,6 +220,14 @@ def building_from_composed(composed: ComposedPlate, storeys: int, floor_to_floor
                         and z0 + window_transom_m < z1 - 0.05):
                     win["transom_m"] = round(float(window_transom_m), 4)
                 windows.append(win)
+            for k, d in enumerate(plan.get("doors_m") or []):
+                if d.get("kind") != "sliding" or not d.get("centre") or len(d.get("wall") or []) < 2:
+                    continue
+                windows.append({
+                    "id": f"{uid}/d{k}@{i}", "role": "window", "kind": "door", "storey": i, "unit_id": uid,
+                    "room": d.get("u"), "wall": _pts(d["wall"]), "centre": _pts([d["centre"]])[0],
+                    "width_m": round((d.get("width_mm") or 0) / 1000.0, 4),
+                    "z0": round(floor_top, 4), "z1": round(min(floor_top + BALCONY_DOOR_HEAD_M, room_top), 4)})
     add_slab("roof", n, "roof", outline, z, total)
     for c in asm.get("cores") or []:
         poly = c.get("service_polygon") or c.get("polygon")

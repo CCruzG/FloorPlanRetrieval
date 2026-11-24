@@ -89,7 +89,10 @@ export function planToDrawingFixture(plan, opts = {}) {
   });
   const openPairs = new Set();
   for (const e of plan.edges || []) {
-    if (e.connection === 2) openPairs.add([String(e.u), String(e.v)].sort().join('|'));
+    // An open edge to a balcony keeps its wall: the generator puts a sliding door in it (2026-11-24).
+    if (e.connection === 2 && !balconyIds.has(String(e.u)) && !balconyIds.has(String(e.v))) {
+      openPairs.add([String(e.u), String(e.v)].sort().join('|'));
+    }
   }
 
   const edges = {};
@@ -155,6 +158,7 @@ export function wallGeometryForPlan(plan, opts = {}) {
     const k = opts.mmPerUnit ?? plan.frame?.mm_per_unit ?? MM_PER_APP_UNIT;
     geo.doorSyms = plan.door_syms.map((s) => ({
       hinge: [s.hinge[0] * k, s.hinge[1] * k], u: s.u, n: s.n, w: s.w * k, doorIndex: s.door_index,
+      kind: s.kind || 'swing',
     }));
   }
   return geo;

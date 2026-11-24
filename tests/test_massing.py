@@ -249,3 +249,25 @@ def test_ground_slab_is_offset_outline_with_mitred_corners():
     assert gp.intersection(Polygon(assembler()["cores"][0]["service_polygon"])).area < 1e-6
     b2 = M.building_from_composed(composed(), 2, 3.1, ground_slab_offset_m=3.0)
     assert Polygon([p for p in b2["prisms"] if p["role"] == "slab" and p["storey"] == 0][0]["polygon"]).bounds == pytest.approx((-3, -3, 23, 13))
+
+
+def test_balcony_is_a_low_deck_with_rails_and_its_door_is_full_height_glass():
+    # 2026-11-24: u1 room b (x 4..8) loses its north 1.5 m to a balcony; a sliding door joins them.
+    c = composed()
+    p = c.slots["u1"].plan
+    p["rooms"][1]["polygon"] = app(rect(4, 0, 8, 8.5))
+    p["rooms"].append({"id": "bal", "type": "balcony", "source_type": 8, "polygon": app(rect(4, 8.5, 8, 10))})
+    p["doors"] = [{"u": "b", "v": "bal", "kind": "sliding", "centre": [6 / K, 8.5 / K],
+                   "wall": [[4 / K, 8.5 / K], [8 / K, 8.5 / K]], "width_mm": 2400, "segment_mm": 4000}]
+    b = M.building_from_composed(c, 2, 3.1)
+    bal = [q for q in b["prisms"] if q["role"] == "balcony" and q["storey"] == 1]
+    assert len(bal) == 1
+    floor_top = b["heights"][1]["z0"] + M.SLAB_M
+    assert bal[0]["z0"] == pytest.approx(floor_top) and bal[0]["z1"] == pytest.approx(floor_top + M.BALUSTRADE_M)
+    # rails on the two free sides (north, east); none against room b (y = 8.5) or room a (x = 4)
+    mids = sorted(tuple(round((e[0][i] + e[1][i]) / 2, 2) for i in (0, 1)) for e in bal[0]["rails"])
+    assert mids == [(6.0, 10.0), (8.0, 9.25)]
+    doors = [w for w in b["windows"] if w.get("kind") == "door" and w["storey"] == 1]
+    assert len(doors) == 1 and doors[0]["width_m"] == pytest.approx(2.4)
+    assert doors[0]["z0"] == pytest.approx(floor_top) and doors[0]["z1"] == pytest.approx(floor_top + 2.4)
+    assert not any(q["role"] == "room" and q["stem"].endswith("/bal") for q in b["prisms"])

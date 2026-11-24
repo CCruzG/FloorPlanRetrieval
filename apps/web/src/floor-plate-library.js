@@ -611,7 +611,7 @@ export function createFloorPlateLibrary({
   function unitLine(u){
     const st=u.start;
     const from=st&&st.edit&&st.edit!=='none'?(st.carried===false?' · your edit was not carried':` · from your ${st.edit==='swap'?'swap':'earlier fix'}`):'';
-    return `${u.unit_id} ${u.status} ${fmtS(u.sensors_before)} → ${fmtS(u.sensors_after)} · ${u.seconds} s`+from+(u.error?` · ${u.error}`:'');
+    return `${u.unit_id} ${u.status}${u.improved?' (improved, kept)':''} ${fmtS(u.sensors_before)} → ${fmtS(u.sensors_after)} · ${u.seconds} s`+from+(u.error?` · ${u.error}`:'');
   }
   // Post the record to /compose_plate/place. ids: unit ids to fix, or null for every unit. The returned
   // record replaces the composed one; `onTick(seconds)` runs twice a second while it waits.

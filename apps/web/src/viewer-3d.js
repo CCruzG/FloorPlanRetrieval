@@ -973,8 +973,17 @@ export function createViewer3D({
   // Generated plans: one opening box per derived window (plan.windows), from sill to head
   // (mm above the floor, read as metres like ROOM_HEIGHT), centred on the window and aligned to its wall.
   const GENERATED_TRANSOM_M=0.9; // same rule as massing.py: living/dining window, sill 0, no balcony (balconies are off)
-  function addGeneratedWindowGeometry(windows,state,rooms){
+  function addGeneratedWindowGeometry(windows,state,rooms,doors){
     const typeById=new Map((rooms||[]).map((r)=>[String(r.id),String(r.type||'').toLowerCase()]));
+    // Sliding doors to balconies (doors.py kind "sliding", 2026-11-24): glass from the floor to 2.4 m.
+    (doors||[]).forEach((d)=>{
+      if(d?.kind!=='sliding'||!Array.isArray(d.centre)||!Array.isArray(d.wall)||d.wall.length<2)return;
+      const [cx,cz]=planPtToSceneXY(d.centre,state);
+      const [ax,az]=planPtToSceneXY(d.wall[0],state);
+      const [bx,bz]=planPtToSceneXY(d.wall[1],state);
+      addWindowBoxes({group:viewer3D.planGroup,cx,cz,len:Math.max((d.width||0)*WORLD_SCALE,WINDOW_THICKNESS),
+        thickness:WINDOW_THICKNESS,y0:0,y1:2.4,rotY:-Math.atan2(bz-az,bx-ax),transom:0,userData:{generatedDoor:true}});
+    });
     (windows||[]).forEach((w)=>{
       if(!Array.isArray(w?.centre)||!Array.isArray(w?.wall)||w.wall.length<2)return;
       const [cx,cz]=planPtToSceneXY(w.centre,state);
@@ -1003,7 +1012,40 @@ export function createViewer3D({
   };
   const BUILDING_WINDOW_THICKNESS=0.2;
 
+  // Balcony (massing.py, 2026-11-24): a thin deck finish on the slab and a glass balustrade on
+  // each free edge (prism.rails), from the floor top to prism.z1. No full-height volume.
+  const BALCONY_DECK_M=0.03,BALCONY_RAIL_THICKNESS=0.05;
+  function addBuildingBalcony(prism,group){
+    const poly=prism.polygon||[];
+    if(poly.length<3)return null;
+    const shape=new THREE.Shape();
+    poly.forEach(([x,y],i)=>{if(i===0)shape.moveTo(x,-y);else shape.lineTo(x,-y);});
+    shape.closePath();
+    const geom=new THREE.ExtrudeGeometry(shape,{depth:BALCONY_DECK_M,bevelEnabled:false,steps:1});
+    geom.rotateX(-Math.PI/2);
+    const deck=new THREE.Mesh(geom,new THREE.MeshStandardMaterial({color:0x8f7a64,roughness:0.9,metalness:0.02,side:THREE.DoubleSide}));
+    deck.position.y=prism.z0;
+    deck.userData.captureRole='slabs';
+    deck.userData.prismRole='balcony';
+    deck.userData.prismId=prism.id;
+    group.add(deck);
+    const h=Math.max(0.05,prism.z1-prism.z0);
+    (prism.rails||[]).forEach(([a,b])=>{
+      const len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+      if(len<1e-6)return;
+      const rail=new THREE.Mesh(new THREE.BoxGeometry(len,h,BALCONY_RAIL_THICKNESS),
+        new THREE.MeshStandardMaterial({color:0x9fb4bf,roughness:0.2,metalness:0.1,transparent:true,opacity:0.45}));
+      rail.position.set((a[0]+b[0])/2,prism.z0+h/2,(a[1]+b[1])/2);
+      rail.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0]);
+      rail.userData.captureRole='parapets';
+      rail.userData.prismRole='balcony_rail';
+      group.add(rail);
+    });
+    return deck;
+  }
+
   function addBuildingPrism(prism,group){
+    if(prism.role==='balcony')return addBuildingBalcony(prism,group);
     const poly=prism.polygon||[];
     if(poly.length<3||!(prism.z1>prism.z0))return null;
     const shape=new THREE.Shape();
@@ -1034,7 +1076,7 @@ export function createViewer3D({
     const [ax,ay]=w.wall[0],[bx,by]=w.wall[1];
     addWindowBoxes({group,cx:w.centre[0],cz:w.centre[1],len:Math.max(w.width_m||0,BUILDING_WINDOW_THICKNESS),
       thickness:BUILDING_WINDOW_THICKNESS,y0:w.z0,y1:Math.max(w.z1,w.z0+0.05),rotY:-Math.atan2(by-ay,bx-ax),
-      transom:w.transom_m,userData:{prismRole:'window',windowId:w.id}});
+      transom:w.kind==='door'?0:w.transom_m,userData:{prismRole:w.kind==='door'?'balcony_door':'window',windowId:w.id}});
     return true;
   }
 
@@ -1119,7 +1161,7 @@ export function createViewer3D({
       viewer3D.planGroup.add(mesh);
     });
 
-    if(gen)addGeneratedWindowGeometry(gen.windows,st,gen.rooms);
+    if(gen)addGeneratedWindowGeometry(gen.windows,st,gen.rooms,gen.doors);
     else{addDoorGeometry(fp,st);addWindowGeometry(fp,st);}
 
     const boundaryShape=shapeFromPlanPolygon(boundaryPoly,st);

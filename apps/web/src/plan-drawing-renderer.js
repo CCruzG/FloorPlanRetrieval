@@ -184,7 +184,8 @@ export function computeWallGeometry(fixture, options = {}) {
       doorCuts.push(toPath(doorCutRect(a, b, d.centre, d.width, t * 0.35)));
       doors.push({
         centre: d.centre, edge: { start: a, end: b }, kind: d.kind, width: d.width,
-        leaf: doorLeafRect(a, b, d.centre, d.width, leafMm),
+        // a sliding door (balcony) has no leaf: the canvas draws its two panels from door_syms
+        leaf: d.kind === 'sliding' ? null : doorLeafRect(a, b, d.centre, d.width, leafMm),
       });
     }
   } else {

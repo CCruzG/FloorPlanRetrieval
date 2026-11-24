@@ -35,11 +35,20 @@ def test_l_shaped_room_lit_on_two_sides_passes():
 
 
 def test_deep_single_aspect_room_still_fails():
-    rect = _rect(0, 0, 3, 9)           # 3 m wide, 9 m deep, window on the south short side only
+    rect = _rect(0, 0, 3, 12)          # 3 m wide, 12 m deep, window on the south short side only: 56% lit
     ctx = _ctx({"r_0": ("bedroom", rect)}, [], rect, {0})
     r = check_room_depth(ctx)
     assert not r["ok"] and r["failing_rooms"] == ["r_0"]
     assert r["margin"] < 0
+
+
+def test_coverage_rule_passes_a_marginal_unlit_part():
+    # 2026-11-24: pass at 60% of the area within 6.75 m. 3 x 9 m, lit on the short side: 75% lit.
+    rect = _rect(0, 0, 3, 9)
+    ctx = _ctx({"r_0": ("bedroom", rect)}, [], rect, {0})
+    r = check_room_depth(ctx)
+    assert r["ok"]
+    assert r["margin"] == pytest.approx((6.75 / 9 - 0.60) * 6750, abs=5.0)
 
 
 def _balcony_plan(conn, internal_windows=None):
@@ -53,8 +62,8 @@ def test_living_lit_through_balcony_door():
     assert check_daylight(ctx)["ok"]
     d = check_room_depth(ctx)
     assert d["ok"]
-    # farthest point of the 4 x 4 room is 4 m from the shared wall (x = 4)
-    assert d["margin"] == pytest.approx(6750 - 4000, abs=1.0)
+    # the 4 x 4 room is fully lit: margin = (1 - 0.60) x 6750
+    assert d["margin"] == pytest.approx(0.40 * 6750, abs=1.0)
 
 
 def test_living_behind_balcony_wall_gets_no_light():
@@ -68,7 +77,7 @@ def test_internal_window_on_balcony_wall_passes():
     iw = [{"pair": ["r_0", "r_1"], "room": "r_0", "kind": "window", "internal": True}]
     ctx = _balcony_plan(0, iw)
     assert check_daylight(ctx)["ok"]
-    assert check_room_depth(ctx)["margin"] == pytest.approx(6750 - 4000, abs=1.0)
+    assert check_room_depth(ctx)["margin"] == pytest.approx(0.40 * 6750, abs=1.0)
 
 
 def test_balcony_without_external_contact_gives_no_light():
@@ -79,7 +88,7 @@ def test_balcony_without_external_contact_gives_no_light():
 
 
 def test_living_alone_keeps_6750_limit():
-    rect = _rect(0, 0, 3, 8)           # 8 m deep: over 6.75 m, under 9 m
+    rect = _rect(0, 0, 3, 12)          # 12 m deep: 56% within 6.75 m (it would be 75% within 9 m)
     ctx = _ctx({"r_0": ("living_room", rect)}, [], rect, {0})
     assert not check_room_depth(ctx)["ok"]
 

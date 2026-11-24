@@ -17,6 +17,10 @@ plan's edges and places them:
     door centred on the edge, width min(`entrance_door_mm`, edge - 2 x 50 mm).
     A shorter edge gets none (listed as unplaced, v = "entrance").
 
+  * Balcony doors (2026-11-24): an edge between a balcony and another room with connection
+    1 (door) or 2 (open) gets a sliding door (kind "sliding"), centred on the longest piece,
+    width min(`balcony_door_max_mm` (2400), piece - 2 x `balcony_door_jamb_mm` (200)), never
+    narrower than `door_width_mm`. A sliding door has no swing symbol.
 Parameters live in `options` (spec.build_options); same inputs give the same
 output. Coordinates are plan units (boundary units); one unit = `mm_per_unit` mm.
 """
@@ -31,7 +35,13 @@ DEFAULTS = {
     "door_min_wall_mm": 1000.0,
     "entrance_door_mm": 900.0,
     "entrance_min_edge_mm": 700.0,
+    "balcony_door_max_mm": 2400.0,
+    "balcony_door_jamb_mm": 200.0,
 }
+
+
+def _is_balcony(room):
+    return str((room or {}).get("type") or "").lower() == "balcony"
 
 # Lower = more public. Unlisted types rank 4 (between kitchen and the private rooms).
 _PRIVACY = {"hallway": 0, "living": 1, "living_room": 1, "dining": 2, "kitchen": 3,
@@ -101,8 +111,10 @@ def derive_doors(rooms, edges, boundary, entrance, mm_per_unit, options=None):
     doors, unplaced = [], []
     door_edges = []
     seen = set()
+    balcony_ids = {str(r.get("id")) for r in rooms or [] if _is_balcony(r)}
     for e in sorted(edges or [], key=lambda e: (str(e.get("u")), str(e.get("v")))):
-        if e.get("connection") != 1:
+        to_balcony = str(e.get("u")) in balcony_ids or str(e.get("v")) in balcony_ids
+        if e.get("connection") != 1 and not (to_balcony and e.get("connection") == 2):
             continue
         key = frozenset((str(e.get("u")), str(e.get("v"))))
         if len(key) < 2 or key in seen:
@@ -149,6 +161,14 @@ def derive_doors(rooms, edges, boundary, entrance, mm_per_unit, options=None):
                              "reason": f"shared wall shorter than {opt['door_min_wall_mm']:.0f} mm"})
             continue
         ru, rv = by_id[su], by_id[sv]
+        if _is_balcony(ru) or _is_balcony(rv):
+            w_mm = max(min(opt["balcony_door_max_mm"], seg_mm - 2.0 * opt["balcony_door_jamb_mm"]),
+                       min(opt["door_width_mm"], seg_mm - 100.0))
+            doors.append({"u": u, "v": v, "kind": "sliding",
+                          "centre": [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], "width": w_mm / mm,
+                          "width_mm": round(w_mm, 1), "segment": [list(a), list(b)],
+                          "segment_mm": round(seg_mm, 1), "wall": [list(a), list(b)]})
+            continue
         less = min((ru, rv), key=lambda r: (_privacy(r), str(r["id"])))
         c = polys[str(less["id"])].centroid
         centre = _door_on_piece(a, b, (c.x, c.y), width_u, jamb_u)
@@ -216,7 +236,9 @@ def door_symbols(rooms, doors, mm_per_unit):
 
     Output per door, in plan units (same as `doors`): `hinge` [x, y]; `u` unit vector from the
     hinge to the other jamb; `n` unit vector of the swing direction; `w` door width; `door_index`
-    index into `doors`. A door with no room on either side gets no symbol.
+    index into `doors`. A door with no room on either side gets no symbol. A sliding door
+    (balcony, 2026-11-24) gets `kind` "sliding": `hinge` is one jamb, `u` runs along the wall to
+    the other jamb, `n` is the wall normal; it has no swing.
     """
     if not mm_per_unit or mm_per_unit <= 0 or not doors:
         return []
@@ -227,6 +249,16 @@ def door_symbols(rooms, doors, mm_per_unit):
     eps = _SIDE_PROBE_MM / mm_per_unit
     out = []
     for i, d in enumerate(doors):
+        if d.get("kind") == "sliding":
+            a, b = d["wall"][0], d["wall"][1]
+            L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+            ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+            w = d["width_mm"] / mm_per_unit
+            cx, cy = d["centre"]
+            out.append({"kind": "sliding", "hinge": [float(cx - ux * w / 2), float(cy - uy * w / 2)],
+                        "u": [float(ux), float(uy)], "n": [float(-uy), float(ux)], "w": float(w),
+                        "door_index": i})
+            continue
         a, b = d["wall"][0], d["wall"][1]
         cx, cy = d["centre"]
         L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0

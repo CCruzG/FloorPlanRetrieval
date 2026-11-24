@@ -151,6 +151,9 @@ function failingRoomIds(sensors){
 // boundary clear, or "reset generate" (resetConnectionEdits, below).
 let connectionEdits=[];
 let moveCandidates=[];
+// F2 (2026-11-24): Unit tab room swaps as graph_tools steps [{tool:'swap_rooms',params:{a,b}}].
+// Every generate replays them through /graph_tools/run; cleared with the connection edits.
+let swapSteps=[];
 // Stage 1 (re-solve loop) — the arrange step's judgement report, rendered as an
 // overlay so infeasibility is visible on the canvas, not only in the console.
 // Null for every step except `arrange`.
@@ -2655,7 +2658,7 @@ const {
   getActiveTab:()=>activeTab,
   // the generated overlay (Unit tab) when it has rooms: the 3D view then shows it, with its derived windows
   getGeneratedPlan:()=>(generatedRooms&&generatedRooms.length&&lastGenResp?.frame
-    ?{rooms:generatedRooms,windows:lastGenResp.windows||[],boundary:lastGenResp.frame.boundary}:null),
+    ?{rooms:generatedRooms,windows:lastGenResp.windows||[],doors:lastGenResp.doors||[],boundary:lastGenResp.frame.boundary}:null),
   // the composed building (Floor plate tab, "build 3D") when the 3D tab was reached from the Floor plate tab
   // demo mode: the 3D tab always shows the building from step 4
   getBuilding:()=>(composedBuilding&&(tabBefore3d==='fp'||!devUi)?{building:composedBuilding,seq:buildingSeq}:null),
@@ -3611,87 +3614,53 @@ function updateSwapPanel(){
   const resetBtn=document.getElementById('btn-swap-reset');
   const el=document.getElementById('swap-readout');
   if(btn)btn.disabled=!(graphSelection.length===2&&selected!==null&&closed);
-  if(resetBtn)resetBtn.style.display=results[selected]?.__preswap?'':'none';
+  if(resetBtn)resetBtn.style.display=swapSteps.length?'':'none';
   if(el&&graphSelection.length===2)el.textContent=`ready: swap ${graphSelection[0]} ↔ ${graphSelection[1]}`;
 }
 
-// Act counterpart to the Observe topology-checks panel: swap the two selected
-// graph nodes' geometry via the backend (spatial validity — /swap_nodes),
-// then re-run the topology sensors on the swapped plan (/topo_check) so the
-// user sees whether a flag clears. Reversible — resetSwap() below restores
-// the stashed pre-swap state.
+// F2 (2026-11-24): swap two rooms of the generated plan with the graph tool swap_rooms
+// (graph_tools._swap_rooms: labels change, walls and node positions stay). The step is added to
+// swapSteps and the whole list runs through /graph_tools/run, so later regenerates keep it.
+// A rejected step leaves the plan and the list unchanged. Replaces the /swap_nodes call, which
+// edited only the retrieved plan and refused generated node ids (400).
 async function runSwapNodes(){
   const el=document.getElementById('swap-readout');
   if(graphSelection.length!==2||selected===null||!closed)return;
-  const [ra,rb]=graphSelection;
-  const rawPlan=results[selected].fp;
+  if(!generatedRooms){if(el)el.textContent='Generate the plan first, then select two rooms.';return;}
+  const [a,b]=graphSelection;
+  const body=generateBody(null);
+  if(body.realiser==='grid'){if(el)el.textContent='Swap needs the relative realiser.';return;}
+  const before=lastGenResp?.sensors?.summary||null;
+  const names=[roomLabelFor(a),roomLabelFor(b)];
+  const steps=[...swapSteps,{tool:'swap_rooms',params:{a,b}}];
   if(el)el.textContent='swapping…';
   try{
-    const {data:resp}=await postJsonWithTimeout('/swap_nodes',{
-      fp:rawPlan,
-      boundary:boundary.map(({x,y})=>[x,y]),
-      room_a:ra,
-      room_b:rb,
-      entrance_mid:entrance?[entrance.x,entrance.y]:null,
-    },{timeoutMs:15000});
-    if(resp.status==='rejected'){
-      if(el)el.textContent=`Swap rejected: ${resp.reason}`;
+    const {data:resp}=await postJsonWithTimeout('/graph_tools/run',{...body,steps},{timeoutMs:60000});
+    if(resp.error)throw new Error(resp.error);
+    if(resp.stopped_at!==null&&resp.stopped_at!==undefined){
+      const l=(resp.log||[])[resp.stopped_at]||{};
+      if(el)el.textContent=`Swap rejected: ${l.rejected||'no reason given'}`;
       return;
     }
-
-    const swappedPlan=JSON.parse(JSON.stringify(rawPlan));
-    const roomA=(swappedPlan.rooms||[]).find((r)=>String(r.id)===String(ra));
-    const roomB=(swappedPlan.rooms||[]).find((r)=>String(r.id)===String(rb));
-    if(!roomA||!roomB)throw new Error('swapped room not found in plan');
-    [roomA.polygon,roomB.polygon]=[roomB.polygon,roomA.polygon];
-
-    // Apply the backend's reconciled room↔room edges (walls re-derived from the
-    // swapped geometry, surviving connections carried by identity, stranded ones
-    // dropped) so the drawn graph and the sensors below both see the swapped
-    // layout's real adjacencies — not the stale pre-swap edges that would draw a
-    // phantom link to a room the moved room no longer touches.
-    if(Array.isArray(resp.edges))swappedPlan.edges=resp.edges;
-
-    const {data:tc}=await postJsonWithTimeout('/topo_check',{
-      fp:swappedPlan,
-      boundary:boundary.map(({x,y})=>[x,y]),
-      entrance_point:entrance?[entrance.x,entrance.y]:null,
-      typed_edges:boundaryTypedEdgesPayload(),
-      requirements:req||null,
-    },{timeoutMs:15000});
-    if(tc.error)throw new Error(tc.error);
-
-    if(!results[selected].__preswap){
-      results[selected].__preswap={fp:results[selected].fp,retrieval:results[selected].retrieval};
-    }
-    results[selected].fp=swappedPlan;
-    // node_graph describes the unswapped geometry: drop it so the graph falls back to the swapped plan's rooms (undo restores it from __preswap).
-    results[selected].retrieval={...results[selected].retrieval,room_edges:tc.room_edges,flags:{summary:tc.summary,checks:tc.checks},node_graph:undefined};
-    graphSelection=[];
-    render();
-    renderList();  // card badge (row HTML) is baked — needs a rebuild to reflect the new flags
-
-    const {gained=[],dropped=[]}=resp.adjacency_delta||{};
-    const adjMsg=(gained.length||dropped.length)?`adjacency: dropped ${dropped.length}, gained ${gained.length}`:'adjacency preserved';
-    const broken=resp.edge_reconciliation?.dropped_connections||[];
-    const brokenMsg=broken.length?` · ⚠ ${broken.length} connection${broken.length>1?'s':''} broken`:'';
-    if(el)el.textContent=`Swapped ${ra} ↔ ${rb} · ${adjMsg} · checks ${tc.summary?.passed??'?'}/${tc.summary?.total??'?'}${brokenMsg}`;
+    swapSteps=steps;
+    applyGenerated(resp,true,document.getElementById('generate-readout'));
+    const after=resp.sensors?.summary||{};
+    const last=(resp.log||[])[steps.length-1]||{};
+    const warn=(last.warnings||[]).length?` · ${last.warnings.join(' ')}`:'';
+    if(el)el.textContent=`Swapped ${names[0]} ↔ ${names[1]} · checks ${before?before.passed+' → ':''}${after.passed??'?'}/${after.total??'?'}${warn}`;
   }catch(err){
     if(el)el.textContent=`Swap failed: ${err.message}`;
   }
 }
 
-// Restores the pre-swap fp/retrieval stashed by runSwapNodes, so the user can
-// swap, inspect, revert, and try another pair.
-function resetSwap(){
-  const pre=results[selected]?.__preswap;
-  if(!pre)return;
-  results[selected].fp=pre.fp;
-  results[selected].retrieval=pre.retrieval;
-  delete results[selected].__preswap;
+// Undo the last swap: drop it from swapSteps and regenerate with the rest.
+async function resetSwap(){
+  if(!swapSteps.length)return;
+  swapSteps=swapSteps.slice(0,-1);
   graphSelection=[];
-  render();
-  renderList();
+  await runGenerate(false);
+  const el=document.getElementById('swap-readout');
+  if(el)el.textContent=swapSteps.length?`Last swap undone · ${swapSteps.length} left`:'Swaps cleared';
 }
 
 // ── Stage 0 (agent harness) — generate geometry from the graph ───────────────
@@ -3705,26 +3674,14 @@ function resetSwap(){
 async function runGenerate(useSwap){
   const el=document.getElementById('generate-readout');
   if(selected===null||!closed){if(el)el.textContent='retrieve a plan and close a boundary first';return;}
-  const src=results[selected].fp;
   const swapPair=(useSwap&&graphSelection.length===2)?[graphSelection[0],graphSelection[1]]:null;
   if(el)el.textContent=swapPair?`generating (swap ${swapPair[0]} ↔ ${swapPair[1]})…`:'generating…';
   try{
-    const {data:resp}=await postJsonWithTimeout('/generate',{
-      fp:src,
-      boundary:boundary.map(({x,y})=>[x,y]),
-      entrance_point:entrance?[entrance.x,entrance.y]:null,
-      typed_edges:boundaryTypedEdgesPayload(),
-      requirements:req||null,
-      swap:swapPair,
-      area_lift:document.getElementById('chk-area-lift')?.checked!==false,
-      core_block:document.getElementById('chk-core-block')?.checked!==false,
-      core_placement:(()=>{const v=document.getElementById('sel-core-placement')?.value||'off';return v==='off'?false:v;})(),
-      expand_nodes:document.getElementById('chk-node-generate')?.checked!==false,
-      source_grid:document.getElementById('chk-source-grid')?.checked===true,
-      realiser:document.getElementById('sel-realiser')?.value||'relative',
-      connections:connectionPayload(),
-      precedence:precedencePayload(),
-    },{timeoutMs:15000});
+    const body=generateBody(swapPair);
+    const viaTools=swapSteps.length>0;
+    if(viaTools&&body.realiser==='grid')throw new Error('room swaps need the relative realiser');
+    const {data:resp}=await postJsonWithTimeout(viaTools?'/graph_tools/run':'/generate',
+      viaTools?{...body,steps:swapSteps}:body,{timeoutMs:viaTools?60000:15000});
     if(resp.error)throw new Error(resp.error);
     applyGenerated(resp,useSwap,el);
   }catch(err){
@@ -3733,6 +3690,28 @@ async function runGenerate(useSwap){
     renderStage1Sensors(null);
     renderRoomAreas(null,null);
   }
+}
+
+// The /generate body for the selected plan and the current controls. /graph_tools/run takes the
+// same body plus `steps`.
+function generateBody(swapPair){
+  const src=results[selected].fp;
+  return {
+    fp:src,
+    boundary:boundary.map(({x,y})=>[x,y]),
+    entrance_point:entrance?[entrance.x,entrance.y]:null,
+    typed_edges:boundaryTypedEdgesPayload(),
+    requirements:req||null,
+    swap:swapPair,
+    area_lift:document.getElementById('chk-area-lift')?.checked!==false,
+    core_block:document.getElementById('chk-core-block')?.checked!==false,
+    core_placement:(()=>{const v=document.getElementById('sel-core-placement')?.value||'off';return v==='off'?false:v;})(),
+    expand_nodes:document.getElementById('chk-node-generate')?.checked!==false,
+    source_grid:document.getElementById('chk-source-grid')?.checked===true,
+    realiser:document.getElementById('sel-realiser')?.value||'relative',
+    connections:connectionPayload(),
+    precedence:precedencePayload(),
+  };
 }
 
 // Show a generate result (a /generate response, or a slot's plan with its sensors) as the
@@ -3965,6 +3944,7 @@ function clearConnectionEdits(){
 // list resets on a new plan, a cleared boundary, or "reset generate").
 function resetConnectionEdits(){
   connectionEdits=[];
+  swapSteps=[];
   moveCandidates=[];
   renderAppliedEdits();
   renderMoveCandidates();
@@ -3974,9 +3954,10 @@ function renderAppliedEdits(){
   const wrap=document.getElementById('moves-applied-wrap');
   const el=document.getElementById('moves-applied');
   if(!wrap||!el)return;
-  if(!connectionEdits.length){wrap.style.display='none';el.innerHTML='';return;}
+  if(!connectionEdits.length&&!swapSteps.length){wrap.style.display='none';el.innerHTML='';return;}
   wrap.style.display='';
-  el.innerHTML=connectionEdits.map((c)=>`<div>${editLabel(c)}</div>`).join('');
+  el.innerHTML=swapSteps.map(({params:{a,b}})=>`<div>swap ${a} ↔ ${b}</div>`).join('')
+    +connectionEdits.map((c)=>`<div>${editLabel(c)}</div>`).join('');
 }
 
 // Visible once a generated plan is shown (same gate as the generate-reset button).

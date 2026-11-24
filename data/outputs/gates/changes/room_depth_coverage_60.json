@@ -1,0 +1,13 @@
+{
+  "name": "room_depth (D25) passes when at least 60% of the judged area lies within the depth limit of an intake (DEPTH_MIN_COVERAGE, adjustable); was: uncovered area <= 0.01 m2 (Camilo 2026-11-24)",
+  "written_before_code": true,
+  "may_move": {
+    "room_depth": {"direction": "better", "max": null},
+    "sensors_passed": {"direction": "better", "max": null},
+    "passed": {"direction": "better", "max": null},
+    "gen_passed_mean": {"direction": "better", "max": null},
+    "src_passed_mean": {"direction": "better", "max": null},
+    "plans_regressed": {"direction": "worse", "max": null}
+  },
+  "must_improve": {}
+}

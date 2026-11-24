@@ -3,12 +3,14 @@
 Brain, pure: no Flask, no model call. `place_units(composed, runner)` builds the agent base
 inputs of each generated slot, runs `runner(job)` per unit (serial or in a process pool),
 and writes each result into its slot. The default runner, `run_unit`, is the rule and the
-search of the placement agent (`placement_agent.run_no_model`); a slot whose search does not
-pass keeps its plan and records `needs_model`.
+search of the placement agent (`placement_agent.run_no_model`). A slot whose search does not
+pass records `needs_model`. It keeps its plan, unless the run improved it (2026-11-24): more
+checks pass and no check that passed before fails. Then the improved plan is written as a
+placed plan would be (slot status placed, `pre_plan` kept), and `placement.improved` is true.
 
 Slot after a run (slot.placement): {status: placed | needs_model | error, agent_status, reason,
-steps, n_rule_steps, sensors_before, sensors_after, search, error}; a placed slot also keeps
-`pre_plan` and `pre_sensors` (the plan and sensors before the fix). Timing is not stored in the
+steps, n_rule_steps, sensors_before, sensors_after, search, error, improved}; a placed or
+improved slot also keeps `pre_plan` and `pre_sensors` (the plan and sensors before the fix). Timing is not stored in the
 record, so serial and parallel runs give the same record; it is in the report.
 
 A run starts from the slot's current state (`start_for_slot`): the chosen candidate with the slot's
@@ -121,7 +123,7 @@ def start_for_slot(unit: Dict[str, Any], slot: C.Slot):
     if _reproduces(base, [], target):
         return base, [], start
     pl = slot.placement or {}
-    if pl.get("status") == PLACED and pl.get("steps"):
+    if _wrote_plan(pl) and pl.get("steps"):
         prev_swap = ((pl.get("start") or {}).get("swap")) or None
         b = {**base, "swap": list(prev_swap)} if prev_swap else base
         steps = [dict(x) for x in pl["steps"]]
@@ -178,6 +180,21 @@ def warm_worker() -> None:
 
 # -- writing a result into a slot -------------------------------------------------------
 
+def _wrote_plan(pl: Optional[Dict[str, Any]]) -> bool:
+    """True when a placement record wrote its plan into the slot (placed, or improved)."""
+    pl = pl or {}
+    return pl.get("status") == PLACED or bool(pl.get("improved"))
+
+
+def improved(before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> bool:
+    """A run that does not pass still counts when more checks pass and no check that passed
+    before fails (sensor summaries with `passed` and `failing` [{sensor}])."""
+    if not before or not after:
+        return False
+    names = lambda s: {f.get("sensor") for f in s.get("failing") or []}  # noqa: E731
+    return (after.get("passed") or 0) > (before.get("passed") or 0) and names(after) <= names(before)
+
+
 def apply_result(slot: C.Slot, result: Dict[str, Any]) -> C.Slot:
     """Write one runner result into the slot (see module doc)."""
     if result.get("error"):
@@ -185,15 +202,16 @@ def apply_result(slot: C.Slot, result: Dict[str, Any]) -> C.Slot:
         return slot
     rec = {k: result.get(k) for k in ("agent_status", "reason", "steps", "n_rule_steps",
                                       "sensors_before", "sensors_after", "search", "start")}
-    if result["status"] == PLACED:
-        prev = slot.placement if (slot.placement or {}).get("status") == PLACED else None
+    better = result["status"] != PLACED and improved(result.get("sensors_before"), result.get("sensors_after"))
+    if result["status"] == PLACED or better:
+        prev = slot.placement if _wrote_plan(slot.placement) else None
         rank = int((slot.chosen or {}).get("rank") or 1)
         source = next((c.get("plan") for c in slot.candidates if c.get("rank") == rank), None) or {}
         # pre_plan is kept across re-runs while the plan is the earlier fix; after an edit made
         # since, it is the edited plan (the state this fix started from).
         if prev is not None and slot.status != C.PLACED and (result.get("start") or {}).get("edit") != "placement":
             prev = None
-        rec.update(status=PLACED,
+        rec.update(status=PLACED if not better else NEEDS_MODEL, improved=better,
                    pre_plan=prev["pre_plan"] if prev else slot.plan,
                    pre_sensors=prev["pre_sensors"] if prev else slot.sensors)
         C._move(slot, C.PLACED)
@@ -298,7 +316,7 @@ def place_units(composed: C.ComposedPlate, runner: Callable = run_unit,
             slot.placement = {"status": ERROR, "error": f"{type(exc).__name__}: {exc}"}
         pl = slot.placement or {}
         report_units.append({
-            "unit_id": uid, "status": pl.get("status"),
+            "unit_id": uid, "status": pl.get("status"), "improved": bool(pl.get("improved")),
             "sensors_before": pl.get("sensors_before"), "sensors_after": pl.get("sensors_after"),
             "steps": pl.get("steps") or [], "n_steps": len(pl.get("steps") or []),
             "seconds": secs, "error": pl.get("error"), "reason": pl.get("reason"),

@@ -144,6 +144,39 @@ def plate():
 
 
 @needs_data
+def improved_runner(job):
+    """u2 does not pass but improves: 5 -> 6 of 7, the failing checks a subset of before."""
+    r = fake_runner(job)
+    if job["unit_id"] == "u2":
+        r["steps"] = [{"tool": "set_t", "params": {"wall": "w0", "t": 0.3}}]
+        r["sensors_before"] = {"passed": 5, "total": 7, "gates_pass": False,
+                               "failing": [{"sensor": "min_room_size"}, {"sensor": "room_depth"}]}
+        r["sensors_after"] = {"passed": 6, "total": 7, "gates_pass": False,
+                              "failing": [{"sensor": "room_depth"}]}
+        r["sensors"] = sensors(6)
+    return r
+
+
+def test_improved_needs_model_keeps_the_better_plan():
+    comp = make_composed()
+    before = copy.deepcopy(comp.slots["u2"].plan)
+    comp, rep = PU.place_units(comp, improved_runner, workers=1)
+    rows = {r["unit_id"]: r for r in rep["units"]}
+    assert rows["u2"]["status"] == "needs_model" and rows["u2"]["improved"] is True
+    s = comp.slots["u2"]
+    assert s.status == C.PLACED and s.plan != before and s.sensors["summary"]["passed"] == 6
+    assert s.placement["improved"] is True and s.placement["pre_plan"] == before
+    assert rows["u1"]["improved"] is False
+
+
+def test_improved_needs_a_gain_and_no_new_failure():
+    b = {"passed": 5, "failing": [{"sensor": "a"}, {"sensor": "b"}]}
+    assert PU.improved(b, {"passed": 6, "failing": [{"sensor": "a"}]})
+    assert not PU.improved(b, {"passed": 5, "failing": [{"sensor": "a"}, {"sensor": "b"}]})
+    assert not PU.improved(b, {"passed": 6, "failing": [{"sensor": "c"}]})  # c passed before
+    assert not PU.improved(None, b)
+
+
 def test_plate_002_u2_placed(plate):
     S, rec = plate
     ctx = multiprocessing.get_context("fork")
@@ -159,9 +192,9 @@ def test_plate_002_u2_placed(plate):
     assert slot.placement["pre_plan"] and slot.plan["rooms"] and slot.plan["frame"]
     # the fixed plan differs from the generated one
     assert slot.plan != slot.placement["pre_plan"]
-    # needs_model units keep their generated plan
+    # needs_model units keep their generated plan, unless the run improved it (2026-11-24)
     for uid, r in rows.items():
-        if r["status"] == "needs_model":
+        if r["status"] == "needs_model" and not r["improved"]:
             assert comp2.slots[uid].status == C.GENERATED
             assert comp2.slots[uid].plan == C.from_record(rec).slots[uid].plan
     # the record goes through export (plate metres)
