@@ -1,9 +1,9 @@
 {
  "name": "main",
- "git_hash": "163f239",
- "dirty": true,
- "date": "2026-11-16",
- "reason": "room_depth: radius from light intake per room; daylight: balcony intake (2026-11-16, commit 163f239)",
+ "git_hash": "77dcaff",
+ "dirty": false,
+ "date": "2026-11-24",
+ "reason": "F3 (77dcaff, 2026-11-24): touching circulation spaces get an open connection in reconcile_edges. Judged after code, not via a change file (gate_rules requires written_before_code true). Default-rule run vs 163f239: only round_trip_dev nodes/*/off moved, all better (gen_passed_mean +0.02 x2; plans_regressed 143->136, 151->145; 9 plans, 13 runs, +1 sensor each, none worse). Accepted by Camilo.",
  "solver": {
   "workers": 1,
   "det_time": 1.0,
@@ -1375,15 +1375,15 @@
     "round_trip_dev/nodes/describe/off/plans_losing_door": 137,
     "round_trip_dev/nodes/describe/off/lost_door_open": 187,
     "round_trip_dev/nodes/describe/off/entrance_missed": 21,
-    "round_trip_dev/nodes/describe/off/gen_passed_mean": 5.28,
-    "round_trip_dev/nodes/describe/off/plans_regressed": 143,
+    "round_trip_dev/nodes/describe/off/gen_passed_mean": 5.3,
+    "round_trip_dev/nodes/describe/off/plans_regressed": 136,
     "round_trip_dev/nodes/identity/off/feasible": 278,
     "round_trip_dev/nodes/identity/off/iou_median": 0.624,
     "round_trip_dev/nodes/identity/off/plans_losing_door": 138,
     "round_trip_dev/nodes/identity/off/lost_door_open": 183,
     "round_trip_dev/nodes/identity/off/entrance_missed": 17,
-    "round_trip_dev/nodes/identity/off/gen_passed_mean": 5.22,
-    "round_trip_dev/nodes/identity/off/plans_regressed": 151,
+    "round_trip_dev/nodes/identity/off/gen_passed_mean": 5.24,
+    "round_trip_dev/nodes/identity/off/plans_regressed": 145,
     "round_trip_dev/rooms/describe/cpsat/feasible": 23,
     "round_trip_dev/rooms/describe/cpsat/iou_median": 0.381,
     "round_trip_dev/rooms/describe/cpsat/plans_losing_door": 5,
@@ -3844,7 +3844,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/44478": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/4039": {
@@ -4072,7 +4072,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/45387": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/50794": {
@@ -4548,7 +4548,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/24103": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": false
     },
     "round_trip_dev/nodes/describe/off/56751": {
@@ -4824,11 +4824,11 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/9423": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/57503": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/44634": {
@@ -4864,7 +4864,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/17099": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/49293": {
@@ -4900,7 +4900,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/46572": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/23933": {
@@ -5044,7 +5044,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/44478": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/4039": {
@@ -5200,7 +5200,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/14242": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/29593": {
@@ -5404,7 +5404,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/24172": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/37041": {
@@ -5748,7 +5748,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/24103": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/56751": {
@@ -6064,7 +6064,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/17099": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/49293": {
@@ -6100,7 +6100,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/46572": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/23933": {
