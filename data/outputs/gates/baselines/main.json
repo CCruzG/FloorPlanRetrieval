@@ -1,9 +1,9 @@
 {
  "name": "main",
- "git_hash": "77dcaff",
+ "git_hash": "acdd24b",
  "dirty": false,
  "date": "2026-11-24",
- "reason": "F3 (77dcaff, 2026-11-24): touching circulation spaces get an open connection in reconcile_edges. Judged after code, not via a change file (gate_rules requires written_before_code true). Default-rule run vs 163f239: only round_trip_dev nodes/*/off moved, all better (gen_passed_mean +0.02 x2; plans_regressed 143->136, 151->145; 9 plans, 13 runs, +1 sensor each, none worse). Accepted by Camilo.",
+ "reason": "depth rule (2026-11-24): room_depth (D25) passes at 60% of the judged area lit (DEPTH_MIN_COVERAGE). Judged with change file room_depth_coverage_60.json vs 77dcaff: PASS, every moved metric better (placement +5 to +8 sensors per mode). Accepted by Camilo.",
  "solver": {
   "workers": 1,
   "det_time": 1.0,
@@ -12,42 +12,42 @@
  "stages": {
   "placement": {
    "metrics": {
-    "placement/off/sensors_passed": 74,
+    "placement/off/sensors_passed": 81,
     "placement/off/entrance_fail": 2,
     "placement/off/reachability_fail": 14,
     "placement/off/d24_failing": 12,
     "placement/off/lost_source_door_open_edges": 15,
     "placement/off/infeasible": 0,
     "placement/off/order_violated": 0,
-    "placement/cpsat/sensors_passed": 104,
+    "placement/cpsat/sensors_passed": 110,
     "placement/cpsat/entrance_fail": 1,
     "placement/cpsat/reachability_fail": 0,
     "placement/cpsat/d24_failing": 10,
     "placement/cpsat/lost_source_door_open_edges": 5,
     "placement/cpsat/infeasible": 0,
     "placement/cpsat/order_violated": 26,
-    "placement/cpsat_dim/sensors_passed": 91,
+    "placement/cpsat_dim/sensors_passed": 99,
     "placement/cpsat_dim/entrance_fail": 1,
     "placement/cpsat_dim/reachability_fail": 6,
     "placement/cpsat_dim/d24_failing": 11,
     "placement/cpsat_dim/lost_source_door_open_edges": 10,
     "placement/cpsat_dim/infeasible": 0,
     "placement/cpsat_dim/order_violated": 11,
-    "placement/nodes+off/sensors_passed": 91,
+    "placement/nodes+off/sensors_passed": 96,
     "placement/nodes+off/entrance_fail": 1,
     "placement/nodes+off/reachability_fail": 6,
     "placement/nodes+off/d24_failing": 11,
     "placement/nodes+off/lost_source_door_open_edges": 5,
     "placement/nodes+off/infeasible": 2,
     "placement/nodes+off/order_violated": 0,
-    "placement/nodes+cpsat/sensors_passed": 109,
+    "placement/nodes+cpsat/sensors_passed": 114,
     "placement/nodes+cpsat/entrance_fail": 0,
     "placement/nodes+cpsat/reachability_fail": 0,
     "placement/nodes+cpsat/d24_failing": 6,
     "placement/nodes+cpsat/lost_source_door_open_edges": 2,
     "placement/nodes+cpsat/infeasible": 3,
     "placement/nodes+cpsat/order_violated": 18,
-    "placement/nodes+cpsat_dim/sensors_passed": 105,
+    "placement/nodes+cpsat_dim/sensors_passed": 111,
     "placement/nodes+cpsat_dim/entrance_fail": 0,
     "placement/nodes+cpsat_dim/reachability_fail": 1,
     "placement/nodes+cpsat_dim/d24_failing": 7,
@@ -62,11 +62,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 4
+     "passed": 5
     },
     "placement/cpsat/test_boundary_001#1": {
      "sensors_ok": {
@@ -86,11 +86,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 4
+     "passed": 5
     },
     "placement/nodes+off/test_boundary_001#1": {
      "sensors_ok": {
@@ -170,11 +170,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 4
+     "passed": 5
     },
     "placement/nodes+cpsat/test_boundary_001#2": {
      "sensors_ok": {
@@ -194,11 +194,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 4
+     "passed": 5
     },
     "placement/off/test_boundary_001#3": {
      "sensors_ok": {
@@ -278,11 +278,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/cpsat/test_boundary_002#1": {
      "sensors_ok": {
@@ -290,11 +290,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/cpsat_dim/test_boundary_002#1": {
      "sensors_ok": {
@@ -302,11 +302,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+off/test_boundary_002#1": {
      "sensors_ok": {
@@ -314,11 +314,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat/test_boundary_002#1": {
      "sensors_ok": {
@@ -326,11 +326,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 6
+     "passed": 7
     },
     "placement/nodes+cpsat_dim/test_boundary_002#1": {
      "sensors_ok": {
@@ -338,11 +338,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 6
+     "passed": 7
     },
     "placement/off/test_boundary_002#2": {
      "sensors_ok": {
@@ -350,11 +350,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/cpsat/test_boundary_002#2": {
      "sensors_ok": {
@@ -362,11 +362,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/cpsat_dim/test_boundary_002#2": {
      "sensors_ok": {
@@ -374,11 +374,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+off/test_boundary_002#2": {
      "sensors_ok": {
@@ -422,11 +422,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/cpsat/test_boundary_002#3": {
      "sensors_ok": {
@@ -434,11 +434,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/cpsat_dim/test_boundary_002#3": {
      "sensors_ok": {
@@ -446,11 +446,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+off/test_boundary_002#3": {
      "sensors_ok": {
@@ -458,11 +458,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat/test_boundary_002#3": {
      "sensors_ok": {
@@ -482,11 +482,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 6
+     "passed": 7
     },
     "placement/off/test_boundary_003#1": {
      "sensors_ok": {
@@ -506,11 +506,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/cpsat_dim/test_boundary_003#1": {
      "sensors_ok": {
@@ -518,11 +518,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+off/test_boundary_003#1": {
      "sensors_ok": {
@@ -542,11 +542,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat_dim/test_boundary_003#1": {
      "sensors_ok": {
@@ -554,11 +554,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/off/test_boundary_003#2": {
      "sensors_ok": {
@@ -578,11 +578,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/cpsat_dim/test_boundary_003#2": {
      "sensors_ok": {
@@ -590,11 +590,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 6
+     "passed": 7
     },
     "placement/nodes+off/test_boundary_003#2": {
      "sensors_ok": {
@@ -818,11 +818,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat/test_boundary_004#2": {
      "sensors_ok": {
@@ -926,11 +926,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/cpsat/test_boundary_001b#1": {
      "sensors_ok": {
@@ -950,11 +950,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/nodes+off/test_boundary_001b#1": {
      "sensors_ok": {
@@ -974,11 +974,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat_dim/test_boundary_001b#1": {
      "sensors_ok": {
@@ -1034,11 +1034,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/nodes+cpsat/test_boundary_001b#2": {
      "sensors_ok": {
@@ -1046,11 +1046,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat_dim/test_boundary_001b#2": {
      "sensors_ok": {
@@ -1058,11 +1058,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": true,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/off/test_boundary_001b#3": {
      "sensors_ok": {
@@ -1070,11 +1070,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/cpsat/test_boundary_001b#3": {
      "sensors_ok": {
@@ -1082,11 +1082,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/cpsat_dim/test_boundary_001b#3": {
      "sensors_ok": {
@@ -1094,11 +1094,11 @@
       "access_typed": false,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 3
+     "passed": 4
     },
     "placement/nodes+off/test_boundary_001b#3": {
      "sensors_ok": {
@@ -1118,11 +1118,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/nodes+cpsat_dim/test_boundary_001b#3": {
      "sensors_ok": {
@@ -1130,11 +1130,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": true,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 5
+     "passed": 6
     },
     "placement/off/test_boundary_005b#1": {
      "sensors_ok": {
@@ -1286,11 +1286,11 @@
       "access_typed": true,
       "entrance_valid": true,
       "daylight": false,
-      "room_depth": false,
+      "room_depth": true,
       "min_room_size": false,
       "node_in_room": true
      },
-     "passed": 4
+     "passed": 5
     },
     "placement/cpsat/test_boundary_005b#3": {
      "sensors_ok": {
@@ -1361,29 +1361,29 @@
     "round_trip_dev/rooms/describe/off/plans_losing_door": 184,
     "round_trip_dev/rooms/describe/off/lost_door_open": 255,
     "round_trip_dev/rooms/describe/off/entrance_missed": 46,
-    "round_trip_dev/rooms/describe/off/gen_passed_mean": 4.84,
-    "round_trip_dev/rooms/describe/off/plans_regressed": 203,
+    "round_trip_dev/rooms/describe/off/gen_passed_mean": 4.86,
+    "round_trip_dev/rooms/describe/off/plans_regressed": 198,
     "round_trip_dev/rooms/identity/off/feasible": 267,
     "round_trip_dev/rooms/identity/off/iou_median": 0.622,
     "round_trip_dev/rooms/identity/off/plans_losing_door": 160,
     "round_trip_dev/rooms/identity/off/lost_door_open": 209,
     "round_trip_dev/rooms/identity/off/entrance_missed": 35,
-    "round_trip_dev/rooms/identity/off/gen_passed_mean": 4.94,
-    "round_trip_dev/rooms/identity/off/plans_regressed": 183,
+    "round_trip_dev/rooms/identity/off/gen_passed_mean": 4.96,
+    "round_trip_dev/rooms/identity/off/plans_regressed": 182,
     "round_trip_dev/nodes/describe/off/feasible": 293,
     "round_trip_dev/nodes/describe/off/iou_median": 0.655,
     "round_trip_dev/nodes/describe/off/plans_losing_door": 137,
     "round_trip_dev/nodes/describe/off/lost_door_open": 187,
     "round_trip_dev/nodes/describe/off/entrance_missed": 21,
-    "round_trip_dev/nodes/describe/off/gen_passed_mean": 5.3,
-    "round_trip_dev/nodes/describe/off/plans_regressed": 136,
+    "round_trip_dev/nodes/describe/off/gen_passed_mean": 5.32,
+    "round_trip_dev/nodes/describe/off/plans_regressed": 135,
     "round_trip_dev/nodes/identity/off/feasible": 278,
     "round_trip_dev/nodes/identity/off/iou_median": 0.624,
     "round_trip_dev/nodes/identity/off/plans_losing_door": 138,
     "round_trip_dev/nodes/identity/off/lost_door_open": 183,
     "round_trip_dev/nodes/identity/off/entrance_missed": 17,
-    "round_trip_dev/nodes/identity/off/gen_passed_mean": 5.24,
-    "round_trip_dev/nodes/identity/off/plans_regressed": 145,
+    "round_trip_dev/nodes/identity/off/gen_passed_mean": 5.26,
+    "round_trip_dev/nodes/identity/off/plans_regressed": 140,
     "round_trip_dev/rooms/describe/cpsat/feasible": 23,
     "round_trip_dev/rooms/describe/cpsat/iou_median": 0.381,
     "round_trip_dev/rooms/describe/cpsat/plans_losing_door": 5,
@@ -1632,7 +1632,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/49501": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/6606": {
@@ -1848,7 +1848,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/23284": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/26162": {
@@ -2168,7 +2168,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/19239": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/11997": {
@@ -2260,7 +2260,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/47122": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/46112": {
@@ -2304,7 +2304,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/40859": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/35467": {
@@ -2312,7 +2312,7 @@
      "feasible": false
     },
     "round_trip_dev/rooms/describe/off/77981": {
-     "gen_passed": 4,
+     "gen_passed": 5,
      "feasible": true
     },
     "round_trip_dev/rooms/describe/off/23195": {
@@ -2840,7 +2840,7 @@
      "feasible": false
     },
     "round_trip_dev/rooms/identity/off/63644": {
-     "gen_passed": 4,
+     "gen_passed": 5,
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/38659": {
@@ -2860,7 +2860,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/24332": {
-     "gen_passed": 4,
+     "gen_passed": 5,
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/23141": {
@@ -2892,7 +2892,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/5276": {
-     "gen_passed": 4,
+     "gen_passed": 5,
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/31160": {
@@ -3040,7 +3040,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/80227": {
-     "gen_passed": 3,
+     "gen_passed": 4,
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/62245": {
@@ -3048,7 +3048,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/23284": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/26162": {
@@ -3076,7 +3076,7 @@
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/52594": {
-     "gen_passed": 3,
+     "gen_passed": 4,
      "feasible": true
     },
     "round_trip_dev/rooms/identity/off/45252": {
@@ -4060,7 +4060,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/24332": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/23141": {
@@ -4248,7 +4248,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/23284": {
-     "gen_passed": 3,
+     "gen_passed": 4,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/26162": {
@@ -4704,7 +4704,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/40859": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/35467": {
@@ -4712,7 +4712,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/77981": {
-     "gen_passed": 4,
+     "gen_passed": 5,
      "feasible": true
     },
     "round_trip_dev/nodes/describe/off/23195": {
@@ -5184,7 +5184,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/49446": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/23181": {
@@ -5260,7 +5260,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/24332": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/23141": {
@@ -5292,7 +5292,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/5276": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/31160": {
@@ -5448,7 +5448,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/23284": {
-     "gen_passed": 4,
+     "gen_passed": 5,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/26162": {
@@ -5844,7 +5844,7 @@
      "feasible": false
     },
     "round_trip_dev/nodes/identity/off/61948": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": false
     },
     "round_trip_dev/nodes/identity/off/6619": {
@@ -5904,7 +5904,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/40859": {
-     "gen_passed": 5,
+     "gen_passed": 6,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/35467": {
@@ -5924,7 +5924,7 @@
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/72606": {
-     "gen_passed": 6,
+     "gen_passed": 7,
      "feasible": true
     },
     "round_trip_dev/nodes/identity/off/42455": {
