@@ -727,6 +727,9 @@ def observe(spec, plan, sensors):
             fails.setdefault(str(rid), []).append(
                 {"sensor": c["sensor"], "margin": c.get("margin"),
                  "text": _room_text(c.get("detail"), rid)})
+    # open kitchens are judged on their own minimum (2026-11-25): the width the sensor used, 3.5 m2
+    open_kitchen = {str(k): v["min_edge_mm"] / 1e3 for c in checks if c["sensor"] == "min_room_size"
+                    for k, v in (c.get("kitchen_rules") or {}).items() if v.get("rule") == "open"}
     groups = {}
     for nid in polys:
         if "/" in nid:
@@ -753,6 +756,9 @@ def observe(spec, plan, sensors):
             # the sensor judges the open-plan group on the label's full minimum, not the node's share
             min_area_m2 = NORMS[label]["area"] / 1e6
             min_edge_m = NORMS[label]["min_edge"] / 1e3
+        if nid in open_kitchen:
+            from packages.floorplan_core.room_norms import OPEN_KITCHEN_AREA_MM2
+            min_edge_m, min_area_m2 = open_kitchen[nid], OPEN_KITCHEN_AREA_MM2 / 1e6
         rooms[nid] = {
             "label": label,
             "kind": n.get("kind"),

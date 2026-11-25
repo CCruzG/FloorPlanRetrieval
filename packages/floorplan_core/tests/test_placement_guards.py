@@ -78,3 +78,22 @@ def test_best_partial_size():
     res = {"start": {"sensors": s0}, "candidates": [bad, good]}
     assert best_partial(res)["steps"] == [2]
     assert best_partial({**res, "candidates": [bad]}) is None
+
+
+@pytest.mark.parametrize("rules,edge,area", [
+    ({"rule": "open", "min_edge_mm": 1200}, 1.2, 3.5),
+    ({"rule": "open", "min_edge_mm": 2400}, 2.4, 3.5),
+    ({"rule": "closed"}, 2.4, 6.0)])
+def test_observe_open_kitchen_minimum(rules, edge, area):
+    """The margin checks read the minimum the sensor used: an open kitchen may be 1.2 m wide."""
+    from packages.floorplan_core.graph_tools import observe
+    from packages.floorplan_core.placement_agent import _tight_rooms
+    spec = {"boundary": [[0, 0], [8, 0], [8, 4], [0, 4]], "mm_per_unit": 1000.0, "adjacencies": [],
+            "nodes": [{"id": "r_1", "label": "kitchen", "kind": "whole", "pos": [6, 0.7]}],
+            "demands": {"r_1": {"min_edge": 2400, "min_area": 6_000_000}}}
+    plan = {"rooms": [_room("r_1", "kitchen", _sq(4, 4, 1.5))], "edges": []}
+    sensors = {"summary": {}, "checks": [{"sensor": "min_room_size", "ok": True, "failing_rooms": [],
+                                          "kitchen_rules": {"r_1": rules}}]}
+    o = observe(spec, plan, sensors)
+    assert (o["rooms"]["r_1"]["min_edge_m"], o["rooms"]["r_1"]["min_area_m2"]) == (edge, area)
+    assert ("r_1" in _tight_rooms(o, plan=plan, spec=spec)) == (edge > 1.4)
