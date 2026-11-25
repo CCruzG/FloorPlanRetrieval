@@ -1,0 +1,8 @@
+# Test modules left out of `gate_all.py --quick` (2026-11-25). One pytest node-id prefix per line.
+# Chosen from measured durations (pytest --durations=0, 1446e55, -n 6, load about 7). Each module builds a
+# 001b / compose-plate fixture with CP-SAT and the placement search once per module.
+# Seconds: the module run alone (pytest time), or the sum of setup and call in the -n 6 run (marked *).
+# test_placement_agent, _rule and _digest (36 tests, 21-27 s each alone) stay in: they run side by side in separate workers. The full `unit` stage still runs all of them.
+packages/floorplan_core/tests/test_placement_search.py     # 6 tests, 67 s
+packages/floorplan_core/tests/test_circulation_open.py     # 5 tests, 37 s *
+packages/floorplan_core/tests/test_placement_render.py     # 3 tests, 36 s *

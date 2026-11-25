@@ -24,6 +24,9 @@ cd FloorPlanRetrieval
 python3 -m venv .venv
 source .venv/bin/activate
 pip install flask numpy matplotlib shapely
+
+# 3. Dev dependency of the gates (tools/gate_all.py runs pytest in parallel)
+pip install pytest pytest-xdist
 ```
 
 ## Repository Architecture

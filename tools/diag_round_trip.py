@@ -13,12 +13,16 @@ Compared with the source plan:
 
 Usage: tools/diag_round_trip.py [--n 300] [--n-cpsat 30] [--seed 4] [--tag name]
          [--plan-set dev|holdout] [--workers N] [--det-time T] [--out PATH]
-         [--source-grid off|on|flex]
+         [--source-grid off|on|flex] [--jobs N]
 --source-grid (2026-11-10): generate with options["source_grid"], the plan's own rooms
 as source_rooms (same frame in a round trip). Default off, as the gate runs it.
 --plan-set draws the ids from data/outputs/gates/plan_sets.json (in file order, no
 GATE_IDS prefix); cpsat uses the first --n-cpsat ids of the set. --workers and
 --det-time set the CP-SAT workers and deterministic time (gate runs: 1 and 1.0).
+--jobs N (2026-11-25, default 1): N worker processes, one plan per task. The tasks are listed in the
+serial order and the results are put back in that order, so the output does not depend on which
+process finishes first. 1 runs in this process, as before. The processes need PYTHONHASHSEED to be
+set before they start (the gate sets it to 0); they inherit it.
 Output: data/outputs/diagnostics/round_trip_<date>[_tag].json, per-mode totals on stdout.
 """
 import argparse
@@ -27,6 +31,7 @@ import json
 import random
 import statistics
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -122,6 +127,35 @@ def summarise(rows):
     }
 
 
+def run_plan(task):
+    """One plan under one placement mode. -> (rows [(key, row)], errors, invalid counts). Top level: picklable."""
+    placement, pid, solver_kw, sg = task
+    options = build_options(core_placement=placement, **solver_kw)
+    rows, errors, invalid = [], [], {}
+    try:
+        plan = json.loads((DATA / f"{pid}.json").read_text())
+        variants = (("rooms", plan), ("nodes", expand_plan(plan, build_node_graph(plan))))
+        for vname, p in variants:
+            for kind, spec in specs_for(p):
+                key = f"{vname}/{kind}/{'cpsat' if placement else 'off'}"
+                probs = spec_problems(spec)
+                if probs:
+                    invalid[key] = invalid.get(key, 0) + 1
+                    continue
+                opts = options
+                if sg:
+                    opts = dict(options, source_grid=sg, source_rooms={
+                        str(rm["id"]): rm["polygon"] for rm in p["rooms"]
+                        if len(rm.get("polygon") or []) >= 3})
+                r = compare(p, spec, opts)
+                r["id"] = pid
+                rows.append((key, r))
+    except Exception as exc:  # report and go on: a crash is a finding, not a stop
+        # rows done before the crash are kept, as in the serial loop
+        errors.append({"id": pid, "placement": str(placement), "error": repr(exc)[:200]})
+    return rows, errors, invalid
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=300)
@@ -132,6 +166,7 @@ def main():
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--det-time", type=float, default=None)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--jobs", type=int, default=1, help="worker processes (default 1: this process)")
     ap.add_argument("--source-grid", choices=("off", "on", "flex"), default="off")
     a = ap.parse_args()
     sg = {"off": False, "on": True, "flex": "flex"}[a.source_grid]
@@ -146,30 +181,24 @@ def main():
         solver_kw["cpsat_workers"] = a.workers
     if a.det_time is not None:
         solver_kw["cpsat_det_time"] = a.det_time
+    sg_arg = sg
+    tasks = [(placement, pid, solver_kw, sg_arg) for placement, n in ((False, a.n), ("cpsat", a.n_cpsat))
+             for pid in ids[:n]]
+    if a.jobs > 1 and len(tasks) > 1:
+        # cpsat plans are the slow ones: submit them first; results are read back in task order
+        by_cost = sorted(range(len(tasks)), key=lambda i: (tasks[i][0] is False, i))
+        with ProcessPoolExecutor(min(a.jobs, len(tasks))) as ex:
+            futs = {i: ex.submit(run_plan, tasks[i]) for i in by_cost}
+            results = [futs[i].result() for i in range(len(tasks))]
+    else:
+        results = [run_plan(t) for t in tasks]
     out, errors, invalid = {}, [], {}
-    for placement, n in ((False, a.n), ("cpsat", a.n_cpsat)):
-        options = build_options(core_placement=placement, **solver_kw)
-        for pid in ids[:n]:
-            plan = json.loads((DATA / f"{pid}.json").read_text())
-            try:
-                variants = (("rooms", plan), ("nodes", expand_plan(plan, build_node_graph(plan))))
-                for vname, p in variants:
-                    for kind, spec in specs_for(p):
-                        key = f"{vname}/{kind}/{'cpsat' if placement else 'off'}"
-                        probs = spec_problems(spec)
-                        if probs:
-                            invalid[key] = invalid.get(key, 0) + 1
-                            continue
-                        opts = options
-                        if sg:
-                            opts = dict(options, source_grid=sg, source_rooms={
-                                str(rm["id"]): rm["polygon"] for rm in p["rooms"]
-                                if len(rm.get("polygon") or []) >= 3})
-                        r = compare(p, spec, opts)
-                        r["id"] = pid
-                        out.setdefault(key, []).append(r)
-            except Exception as exc:  # report and go on: a crash is a finding, not a stop
-                errors.append({"id": pid, "placement": str(placement), "error": repr(exc)[:200]})
+    for rows, err, inv in results:   # task order = serial order
+        for key, r in rows:
+            out.setdefault(key, []).append(r)
+        errors += err
+        for key, c in inv.items():
+            invalid[key] = invalid.get(key, 0) + c
     totals = {k: summarise(v) for k, v in out.items()}
     stamp = datetime.date.today().isoformat()
     path = Path(a.out) if a.out else (
