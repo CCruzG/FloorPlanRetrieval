@@ -116,15 +116,52 @@ def _pytest(ctx, name, paths, env, extra=()):
             "failures": [] if rc == 0 else [l for l in out.splitlines() if l.startswith(("FAILED", "ERROR"))][:12] or [tail]}
 
 
+# Test files that need an idle machine: they carry a wall-clock budget (search time_budget_s). Measured
+# 2026-11-25: test_placement_search.py::test_001b_passes fails when other stages share the cores (10 s budget
+# for a search that needs about 5 s alone). With more than one process they run on their own, after every
+# other stage has finished (or at the end of the stage when it runs alone), in a plain pytest, one process.
+EXCLUSIVE = {"unit": ["packages/floorplan_core/tests/test_placement_search.py"]}
+
+
+def _merge(a, b):
+    """Result b (the exclusive tests) into result a (the parallel run of the same stage)."""
+    counts = dict(a.get("counts", {}))
+    for k, v in b.get("counts", {}).items():
+        counts[k] = counts.get(k, 0) + v
+    a["counts"] = counts
+    a["detail"] = f"{a['detail']}; exclusive: {b['detail']}"
+    a["failures"] = a.get("failures", []) + b.get("failures", [])
+    if b["status"] != "PASS":
+        a["status"] = "FAIL"
+    return a
+
+
+def run_exclusive(ctx, name, res):
+    """Run the stage's exclusive tests alone and merge the result into the stage result."""
+    env = ENV if name == "unit" else {k: v for k, v in os.environ.items() if k != "REALISER"}
+    b = _pytest(dict(ctx, serial=True), name, EXCLUSIVE[name], env)
+    return _merge(res, b)
+
+
 def stage_unit(ctx):
-    extra = []
+    extra, split = [], False
     if ctx["quick"]:
         extra = ["-x"]
         for line in QUICK_SKIP.read_text().splitlines():
             line = line.split("#", 1)[0].strip()
             if line:
                 extra += ["--deselect", line]
-    return _pytest(ctx, "unit", ["packages/floorplan_core/tests"], ENV, extra)
+    elif njobs(ctx, "unit") > 1:
+        split = True
+        for f in EXCLUSIVE["unit"]:
+            extra += ["--deselect", f]
+    res = _pytest(ctx, "unit", ["packages/floorplan_core/tests"], ENV, extra)
+    if split:
+        if ctx["defer_exclusive"]:
+            res["exclusive_pending"] = True   # main() runs it when the other stages are done
+        else:
+            res = run_exclusive(ctx, "unit", res)
+    return res
 
 
 def stage_tests(ctx):
@@ -427,7 +464,7 @@ def main():
     run_dir.mkdir(parents=True, exist_ok=True)
     ctx = {"hash": h, "dirty": dirty, "date": date, "baseline": a.baseline, "change": change,
            "update_baseline": a.update_baseline, "run_dir": run_dir, "failed": False,
-           "serial": a.serial, "quick": a.quick, "cpus": max(1, a.cpus)}
+           "serial": a.serial, "quick": a.quick, "cpus": max(1, a.cpus), "defer_exclusive": False}
     if a.quick:
         order = ["unit"]
     elif a.stage:
@@ -446,7 +483,8 @@ def main():
         secs[name] = time.time() - t0
         results[name] = r
         with plock:
-            print(f"{r['status']:8s} {name:20s} {secs[name]:6.0f}s  {r.get('detail', '')}", flush=True)
+            shown = name + (" (parallel part)" if r.get("exclusive_pending") else "")
+            print(f"{r['status']:8s} {shown:20s} {secs[name]:6.0f}s  {r.get('detail', '')}", flush=True)
             for f in r.get("failures", [])[:6]:
                 print(f"           - {f}", flush=True)
             if r.get("undeclared"):
@@ -462,6 +500,7 @@ def main():
             run_stage(name)
     else:
         # independent stages at the same time, within the process cap, longest first; e2e last and alone
+        ctx["defer_exclusive"] = True
         par = sorted((n for n in order if n != "e2e"), key=lambda n: PRIORITY.index(n) if n in PRIORITY else 99)
         free, cv, threads = ctx["cpus"], threading.Condition(), []
 
@@ -484,6 +523,16 @@ def main():
             threads.append(t)
         for t in threads:
             t.join()
+        for name in order:   # tests that need an idle machine, one at a time, before e2e
+            r = results.get(name)
+            if r and r.pop("exclusive_pending", False):
+                t0 = time.time()
+                results[name] = run_exclusive(ctx, name, r)
+                secs[name] += time.time() - t0
+                with plock:
+                    print(f"{results[name]['status']:8s} {name:20s} {secs[name]:6.0f}s  {results[name]['detail']}", flush=True)
+                    for f in results[name].get("failures", [])[:6]:
+                        print(f"           - {f}", flush=True)
         if "e2e" in order:
             run_stage("e2e")
     ctx["wall"] = time.time() - wall0
