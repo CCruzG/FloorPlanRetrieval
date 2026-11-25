@@ -79,11 +79,14 @@ def _parse_args():
     ap.add_argument("--det-time", type=float, default=None,
                     help="CP-SAT deterministic-time limit; replaces the wall limit")
     ap.add_argument("--out", default=None, help="output path (overrides the dated name)")
+    ap.add_argument("--jobs", type=int, default=1,
+                    help="worker processes, one retrieved plan per task (default 1: this process); "
+                         "the output does not depend on completion order")
     return ap.parse_args()
 
 
 ARGS = _parse_args() if __name__ == "__main__" else argparse.Namespace(
-    suffix="", workers=None, det_time=None, out=None)
+    suffix="", workers=None, det_time=None, out=None, jobs=1)
 OUT_PATH = Path(ARGS.out) if ARGS.out else OUT_DIR / (
     f"placement_cpsat_dim_{RUN_DATE}" + (f"_{ARGS.suffix}" if ARGS.suffix else "") + ".json")
 
@@ -229,7 +232,25 @@ def collapse_rooms(rooms):
     return out
 
 
-def main():
+def _zero_totals():
+    return {mode_label(m, ex): {"d24_failing": 0, "lost_source_edges": 0,
+                                "lost_source_wall_edges": 0,
+                                "lost_source_door_open_edges": 0,
+                                "door_open_under_0.9m": 0, "infeasible": 0,
+                                "unsolved": 0,
+                                "reachability_fail": 0, "entrance_fail": 0,
+                                "order_violated": 0, "sensors_passed": 0,
+                                "sensors_total": 0, "plans": 0}
+            for m, ex in RUNS}
+
+
+_CLIENT = None
+_PLANS = {}
+
+
+def _init_worker(workers, det_time):
+    """Load the index and patch the solver in this process (once per process)."""
+    global _CLIENT
     from apps.api import server as server_mod
     from packages.floorplan_core.index_store import build_index_store_from_npz
 
@@ -241,135 +262,160 @@ def main():
         logger=server_mod.logger,
     )
     from tools.gate_common import patch_solver
-    patch_solver(ARGS.workers, ARGS.det_time)
-    client = server_mod.app.test_client()
-    targets = load_targets()
+    patch_solver(workers, det_time)
+    _CLIENT = server_mod.app.test_client()
 
-    out = {"generated_at": RUN_DATE, "mm_per_unit_used": MM_PER_UNIT,
-          "solver": {"workers": ARGS.workers, "det_time": ARGS.det_time},
-          "modes": [mode_label(m, ex) for m, ex in RUNS], "boundaries": []}
-    totals = {mode_label(m, ex): {"d24_failing": 0, "lost_source_edges": 0,
-                              "lost_source_wall_edges": 0,
-                              "lost_source_door_open_edges": 0,
-                              "door_open_under_0.9m": 0, "infeasible": 0,
-                              "unsolved": 0,
-                              "reachability_fail": 0, "entrance_fail": 0,
-                              "order_violated": 0, "sensors_passed": 0,
-                              "sensors_total": 0, "plans": 0}
-             for m, ex in RUNS}
 
-    for entry in targets:
-        name = entry["name"]
-        boundary, entrance_point, typed_edges, requirements = entry_to_request_parts(entry)
-        orthogonal = _orthogonal(boundary)
-        b_out = {"name": name, "orthogonal": orthogonal, "ranks": []}
-        if not orthogonal:
-            print(f"skipping {name}: non-orthogonal boundary (cpsat unsupported)", file=sys.stderr)
-            out["boundaries"].append(b_out)
-            continue
-
-        plans = client.post("/retrieve", json={
+def run_rank(task):
+    """One retrieved plan of one boundary under every mode. task = (boundary index, rank).
+    -> (rank_out or None when the retrieval has no such rank, totals of this plan). Top level: picklable."""
+    bi, rank = task
+    client = _CLIENT
+    entry = load_targets()[bi]
+    boundary, entrance_point, typed_edges, requirements = entry_to_request_parts(entry)
+    if bi not in _PLANS:
+        _PLANS[bi] = client.post("/retrieve", json={
             "boundary": boundary, "entrance_point": entrance_point,
             "requirements": requirements, "topn": TOPN, "typed_edges": typed_edges,
         }).get_json()["plans"][:TOPN]
+    plans = _PLANS[bi]
+    part = _zero_totals()
+    if rank > len(plans):
+        return None, part
+    fp = plans[rank - 1]
+    src_edges = fp.get("edges", [])
+    specs = order_specs_for(fp, boundary, entrance_point)
+    rank_out = {"rank": rank, "src_edge_count": len(src_edges),
+                "order_constraints": len(specs)}
+    for mode, expand in RUNS:
+        label = mode_label(mode, expand)
+        g = client.post("/generate", json={
+            "fp": fp, "boundary": boundary, "entrance_point": entrance_point,
+            "typed_edges": typed_edges, "requirements": requirements,
+            "mm_per_unit": MM_PER_UNIT, "core_placement": mode,
+            "expand_nodes": expand,
+        }).get_json()
+        checks = (g.get("sensors") or {}).get("checks") or []
+        summary = (g.get("sensors") or {}).get("summary") or {}
+        by_name = {c["sensor"]: c for c in checks}
+        d24 = by_name.get("min_room_size", {})
+        reach = by_name.get("reachability", {})
+        ent = by_name.get("entrance_valid", {})
+        gen_rooms = collapse_rooms(g.get("rooms") or []) if expand else (g.get("rooms") or [])
+        ra = realised_pairs(gen_rooms)
+        gen_centers = _centers(gen_rooms)
 
-        for rank, fp in enumerate(plans, 1):
-            src_edges = fp.get("edges", [])
-            specs = order_specs_for(fp, boundary, entrance_point)
-            rank_out = {"rank": rank, "src_edge_count": len(src_edges),
-                       "order_constraints": len(specs)}
-            for mode, expand in RUNS:
-                label = mode_label(mode, expand)
-                g = client.post("/generate", json={
-                    "fp": fp, "boundary": boundary, "entrance_point": entrance_point,
-                    "typed_edges": typed_edges, "requirements": requirements,
-                    "mm_per_unit": MM_PER_UNIT, "core_placement": mode,
-                    "expand_nodes": expand,
-                }).get_json()
-                checks = (g.get("sensors") or {}).get("checks") or []
-                summary = (g.get("sensors") or {}).get("summary") or {}
-                by_name = {c["sensor"]: c for c in checks}
-                d24 = by_name.get("min_room_size", {})
-                reach = by_name.get("reachability", {})
-                ent = by_name.get("entrance_valid", {})
-                gen_rooms = collapse_rooms(g.get("rooms") or []) if expand else (g.get("rooms") or [])
-                ra = realised_pairs(gen_rooms)
-                gen_centers = _centers(gen_rooms)
+        lost, lost_door, lost_wall = [], [], []
+        degraded_door = []
+        for e in src_edges:
+            u, v = str(e.get("u")), str(e.get("v"))
+            key = frozenset((u, v))
+            door = _is_door_or_open(e)
+            if key not in ra:
+                lost.append([u, v])
+                if door:
+                    lost_door.append([u, v])
+                else:
+                    lost_wall.append([u, v])
+            elif door and ra[key] < DOOR_MIN_M:
+                degraded_door.append([u, v, ra[key]])
 
-                lost, lost_door, lost_wall = [], [], []
-                degraded_door = []
-                for e in src_edges:
-                    u, v = str(e.get("u")), str(e.get("v"))
-                    key = frozenset((u, v))
-                    door = _is_door_or_open(e)
-                    if key not in ra:
-                        lost.append([u, v])
-                        if door:
-                            lost_door.append([u, v])
-                        else:
-                            lost_wall.append([u, v])
-                    elif door and ra[key] < DOOR_MIN_M:
-                        degraded_door.append([u, v, ra[key]])
+        ov = order_violations(specs, gen_centers)
 
-                ov = order_violations(specs, gen_centers)
+        entry_out = {
+            "feasible": g.get("feasible"),
+            "sensors_ok": {s: by_name.get(s, {}).get("ok") for s in SENSOR_NAMES},
+            "passed": summary.get("passed"),
+            "total": summary.get("total"),
+            "entrance_valid_ok": ent.get("ok"),
+            "entrance_valid_detail": ent.get("detail"),
+            "d24_failing": len(d24.get("failing_rooms") or []),
+            "reachability_ok": reach.get("ok"),
+            "lost_source_edges": len(lost),
+            "lost_source_edges_door_open": lost_door,
+            "lost_source_wall_edges": len(lost_wall),
+            "lost_source_door_open_edges": len(lost_door),
+            "door_open_under_0.9m": degraded_door,
+            "order_violated": ov,
+        }
+        placement = ((g.get("report") or {}).get("placement") or {})
+        if mode == "greedy":
+            relaxed = []
+            for rid, rv in (placement.get("rooms") or {}).items():
+                for rel in rv.get("relaxed") or []:
+                    relaxed.append({"room": rid, **rel})
+            entry_out["relaxed_pairs"] = relaxed
+        unsolved = False
+        if mode in ("cpsat", "cpsat_dim"):
+            unsolved = bool(placement.get("unsolved"))
+            entry_out["cpsat"] = {
+                "status": placement.get("status"),
+                "unsolved": unsolved,
+                "relaxation": placement.get("relaxation"),
+                "relaxations": placement.get("relaxations"),
+                "solve_time_s": placement.get("solve_time_s"),
+                "objective": placement.get("objective"),
+                "arrangement_source": placement.get("arrangement_source"),
+            }
+        rank_out[label] = entry_out
 
-                entry_out = {
-                    "feasible": g.get("feasible"),
-                    "sensors_ok": {s: by_name.get(s, {}).get("ok") for s in SENSOR_NAMES},
-                    "passed": summary.get("passed"),
-                    "total": summary.get("total"),
-                    "entrance_valid_ok": ent.get("ok"),
-                    "entrance_valid_detail": ent.get("detail"),
-                    "d24_failing": len(d24.get("failing_rooms") or []),
-                    "reachability_ok": reach.get("ok"),
-                    "lost_source_edges": len(lost),
-                    "lost_source_edges_door_open": lost_door,
-                    "lost_source_wall_edges": len(lost_wall),
-                    "lost_source_door_open_edges": len(lost_door),
-                    "door_open_under_0.9m": degraded_door,
-                    "order_violated": ov,
-                }
-                placement = ((g.get("report") or {}).get("placement") or {})
-                if mode == "greedy":
-                    relaxed = []
-                    for rid, rv in (placement.get("rooms") or {}).items():
-                        for rel in rv.get("relaxed") or []:
-                            relaxed.append({"room": rid, **rel})
-                    entry_out["relaxed_pairs"] = relaxed
-                unsolved = False
-                if mode in ("cpsat", "cpsat_dim"):
-                    unsolved = bool(placement.get("unsolved"))
-                    entry_out["cpsat"] = {
-                        "status": placement.get("status"),
-                        "unsolved": unsolved,
-                        "relaxation": placement.get("relaxation"),
-                        "relaxations": placement.get("relaxations"),
-                        "solve_time_s": placement.get("solve_time_s"),
-                        "objective": placement.get("objective"),
-                        "arrangement_source": placement.get("arrangement_source"),
-                    }
-                rank_out[label] = entry_out
+        t = part[label]
+        t["plans"] += 1
+        t["d24_failing"] += entry_out["d24_failing"]
+        t["lost_source_edges"] += entry_out["lost_source_edges"]
+        t["lost_source_wall_edges"] += entry_out["lost_source_wall_edges"]
+        t["lost_source_door_open_edges"] += entry_out["lost_source_door_open_edges"]
+        t["door_open_under_0.9m"] += len(degraded_door)
+        t["order_violated"] += ov
+        t["sensors_passed"] += (summary.get("passed") or 0)
+        t["sensors_total"] += (summary.get("total") or 0)
+        if not entry_out["feasible"]:
+            t["infeasible"] += 1
+        if unsolved:
+            t["unsolved"] += 1
+        if entry_out["reachability_ok"] is False:
+            t["reachability_fail"] += 1
+        if ent.get("ok") is False:
+            t["entrance_fail"] += 1
 
-                t = totals[label]
-                t["plans"] += 1
-                t["d24_failing"] += entry_out["d24_failing"]
-                t["lost_source_edges"] += entry_out["lost_source_edges"]
-                t["lost_source_wall_edges"] += entry_out["lost_source_wall_edges"]
-                t["lost_source_door_open_edges"] += entry_out["lost_source_door_open_edges"]
-                t["door_open_under_0.9m"] += len(degraded_door)
-                t["order_violated"] += ov
-                t["sensors_passed"] += (summary.get("passed") or 0)
-                t["sensors_total"] += (summary.get("total") or 0)
-                if not entry_out["feasible"]:
-                    t["infeasible"] += 1
-                if unsolved:
-                    t["unsolved"] += 1
-                if entry_out["reachability_ok"] is False:
-                    t["reachability_fail"] += 1
-                if ent.get("ok") is False:
-                    t["entrance_fail"] += 1
-            b_out["ranks"].append(rank_out)
-        out["boundaries"].append(b_out)
+    return rank_out, part
+
+
+def main():
+    targets = load_targets()
+    out = {"generated_at": RUN_DATE, "mm_per_unit_used": MM_PER_UNIT,
+          "solver": {"workers": ARGS.workers, "det_time": ARGS.det_time},
+          "modes": [mode_label(m, ex) for m, ex in RUNS], "boundaries": []}
+    totals = _zero_totals()
+
+    tasks, b_outs = [], []
+    for bi, entry in enumerate(targets):
+        name = entry["name"]
+        boundary = entry_to_request_parts(entry)[0]
+        orthogonal = _orthogonal(boundary)
+        b_out = {"name": name, "orthogonal": orthogonal, "ranks": []}
+        b_outs.append(b_out)
+        if not orthogonal:
+            print(f"skipping {name}: non-orthogonal boundary (cpsat unsupported)", file=sys.stderr)
+            continue
+        tasks += [(bi, rank) for rank in range(1, TOPN + 1)]
+
+    jobs = max(1, min(ARGS.jobs, len(tasks)))
+    if jobs > 1:
+        # tasks are read back in task order, so the output does not depend on which process ends first
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(jobs, initializer=_init_worker, initargs=(ARGS.workers, ARGS.det_time)) as ex:
+            results = list(ex.map(run_rank, tasks))
+    else:
+        _init_worker(ARGS.workers, ARGS.det_time)
+        results = [run_rank(t) for t in tasks]
+    for (bi, rank), (rank_out, part) in zip(tasks, results):
+        if rank_out is not None:
+            b_outs[bi]["ranks"].append(rank_out)
+        for label, t in part.items():
+            for k, v in t.items():
+                totals[label][k] += v
+    out["boundaries"] = b_outs
 
     out["totals"] = totals
 
