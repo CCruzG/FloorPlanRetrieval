@@ -2,13 +2,19 @@
 
     .venv/bin/python tools/gate_all.py                       # all stages, default rules
     .venv/bin/python tools/gate_all.py --fast                # skip placement, round_trip_dev, e2e
+    .venv/bin/python tools/gate_all.py --quick               # unit tests without the slow ones, stop at the first failure
+    .venv/bin/python tools/gate_all.py --serial              # one stage at a time, one process each (the old run)
     .venv/bin/python tools/gate_all.py --stage placement     # one stage
     .venv/bin/python tools/gate_all.py --change data/outputs/gates/changes/<name>.json
     .venv/bin/python tools/gate_all.py --update-baseline --reason "why"
     .venv/bin/python tools/gate_all.py --stage round_trip_holdout   # totals only, logged
 
-Stages, in order: unit, selftest, moves, determinism, placement, round_trip_dev, e2e.
+Stages, in order: unit, tests, selftest, moves, determinism, placement, round_trip_dev, e2e.
 (round_trip_holdout runs only when named; it never passes or fails.)
+Default run (2026-11-25): the independent stages run at the same time, split over at most --cpus (12)
+processes (weights in WEIGHT); e2e runs last and alone. The stage results do not depend on the order
+they finish in. --serial runs the stages one after the other, each in one process.
+`tests` runs the tests/ folder with no REALISER variable (as it ran before it joined the gate).
 Rules for placement and round_trip_dev: tools/gate_rules.py.
 Every subprocess runs with PYTHONHASHSEED=0 (the Generator output depends on string
 hashing across processes; see ARCHITECTURE.md "Gates") and CP-SAT at 1 worker, fixed seed,
@@ -24,7 +30,9 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -37,9 +45,31 @@ BASELINES = GATES / "baselines"
 PY = sys.executable
 WORKERS, DET_TIME = 1, 1.0
 E2E_API_PORT, E2E_WEB_PORT = 5012, 5183
-ORDER = ["unit", "selftest", "moves", "determinism", "placement", "round_trip_dev", "e2e"]
+ORDER = ["unit", "tests", "selftest", "moves", "determinism", "placement", "round_trip_dev", "e2e"]
 SLOW = {"placement", "round_trip_dev", "e2e"}
+CPUS = 12   # performance cores; the cap on processes of the stages that run at the same time
+# Processes a stage uses in the parallel run, and the order they start in (longest first).
+WEIGHT = {"round_trip_dev": 4, "placement": 4, "unit": 3, "tests": 2, "determinism": 2, "moves": 2, "selftest": 1,
+          "round_trip_holdout": 4}
+PRIORITY = ["round_trip_dev", "placement", "unit", "tests", "determinism", "moves", "selftest"]
+QUICK_JOBS = 6      # --quick runs alone: workers for its unit stage
+QUICK_SKIP = REPO / "tools/gate_quick_skip.txt"   # test ids left out of --quick, with the measured seconds
 ENV = {**os.environ, "PYTHONHASHSEED": "0", "REALISER": "grid"}   # gates pin the grid realiser (2026-11-18)
+
+
+def njobs(ctx, name):
+    """Processes a stage may use: 1 in the serial run."""
+    if ctx["serial"]:
+        return 1
+    return max(1, min(QUICK_JOBS if ctx["quick"] else WEIGHT.get(name, 1), ctx["cpus"]))
+
+
+def _map(ctx, name, cmds):
+    """Run the commands; at the same time when the stage may use more than one process. Results in the order of cmds."""
+    if njobs(ctx, name) < len(cmds):
+        return [sh(c) for c in cmds]
+    with ThreadPoolExecutor(len(cmds)) as ex:
+        return list(ex.map(sh, cmds))
 
 
 def sh(args, cwd=REPO, env=None, timeout=3600):
@@ -72,11 +102,34 @@ def last_json(text):
 
 # ── stages ───────────────────────────────────────────────────────────────────
 
-def stage_unit(ctx):
-    rc, out, err = sh([PY, "-m", "pytest", "packages/floorplan_core/tests", "-q", "-p", "no:cacheprovider"])
+def _pytest(ctx, name, paths, env, extra=()):
+    """pytest over paths; with more than one process: xdist, one module per worker (module-scoped fixtures
+    load a large index, so a module must not be split)."""
+    cmd = [PY, "-m", "pytest", *paths, "-q", "-p", "no:cacheprovider", *extra]
+    n = njobs(ctx, name)
+    if n > 1:
+        cmd += ["-n", str(n), "--dist", "loadfile"]
+    rc, out, err = sh(cmd, env=env)
     tail = (out.strip().splitlines() or [""])[-1]
-    return {"status": "PASS" if rc == 0 else "FAIL", "detail": tail,
+    counts = {k: int(v) for v, k in re.findall(r"(\d+) (passed|failed|skipped|error|errors|xfailed|xpassed|deselected)", tail)}
+    return {"status": "PASS" if rc == 0 else "FAIL", "detail": tail, "counts": counts,
             "failures": [] if rc == 0 else [l for l in out.splitlines() if l.startswith(("FAILED", "ERROR"))][:12] or [tail]}
+
+
+def stage_unit(ctx):
+    extra = []
+    if ctx["quick"]:
+        extra = ["-x"]
+        for line in QUICK_SKIP.read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                extra += ["--deselect", line]
+    return _pytest(ctx, "unit", ["packages/floorplan_core/tests"], ENV, extra)
+
+
+def stage_tests(ctx):
+    env = {k: v for k, v in os.environ.items() if k != "REALISER"}   # as tests/ ran before: no REALISER
+    return _pytest(ctx, "tests", ["tests"], env)
 
 
 def stage_selftest(ctx):
@@ -87,7 +140,8 @@ def stage_selftest(ctx):
 
 def stage_moves(ctx):
     fails, parts = [], []
-    rc, out, err = sh([PY, "tools/gate_set_connection.py", "gate"])
+    (rc, out, err), (rc2, out2, err2) = _map(ctx, "moves", [[PY, "tools/gate_set_connection.py", "gate"],
+                                                           [PY, "tools/gate_set_precedence.py"]])
     j = last_json(out + err)
     if rc != 0 or j is None:
         fails.append(f"gate_set_connection: exit {rc}, no result")
@@ -95,7 +149,7 @@ def stage_moves(ctx):
         parts.append(f"SetConnection {j['predicted_eq_actual']}/{j['candidates_proposed']} predicted=actual, mismatches {j['mismatches']}")
         if j["mismatches"] != 0:
             fails.append(f"SetConnection mismatches {j['mismatches']}")
-    rc, out, err = sh([PY, "tools/gate_set_precedence.py"])
+    rc, out, err = rc2, out2, err2
     j = last_json(out + err)
     if rc != 0 or j is None:
         fails.append(f"gate_set_precedence: exit {rc}, no result")
@@ -108,8 +162,8 @@ def stage_moves(ctx):
 
 def stage_determinism(ctx):
     hs = []
-    for _ in range(2):
-        rc, out, err = sh([PY, "tools/check_determinism.py", "--det-time", str(DET_TIME)])
+    runs = _map(ctx, "determinism", [[PY, "tools/check_determinism.py", "--det-time", str(DET_TIME)]] * 2)
+    for rc, out, err in runs:
         j = last_json(out)
         if j is None:
             return {"status": "FAIL", "detail": f"exit {rc}, no result", "failures": (out + err).strip().splitlines()[-6:]}
@@ -156,7 +210,7 @@ def _judge(ctx, stage, metrics, per_plan, extra=None):
 def stage_placement(ctx):
     out = ctx["run_dir"] / "placement.json"
     rc, so, se = sh([PY, "tools/diag_placement_topology.py", "--workers", str(WORKERS), "--det-time", str(DET_TIME),
-                     "--out", str(out)])
+                     "--jobs", str(njobs(ctx, "placement")), "--out", str(out)])
     if rc != 0 or not out.exists():
         return {"status": "FAIL", "detail": f"exit {rc}", "failures": (so + se).strip().splitlines()[-8:]}
     doc = json.loads(out.read_text())
@@ -171,7 +225,8 @@ def stage_placement(ctx):
 def _round_trip(ctx, plan_set, stage, tag):
     out = ctx["run_dir"] / f"{tag}.json"
     rc, so, se = sh([PY, "tools/diag_round_trip.py", "--plan-set", plan_set, "--n", "300", "--n-cpsat", "30",
-                     "--workers", str(WORKERS), "--det-time", str(DET_TIME), "--out", str(out)])
+                     "--workers", str(WORKERS), "--det-time", str(DET_TIME),
+                     "--jobs", str(njobs(ctx, stage)), "--out", str(out)])
     if rc != 0 or not out.exists():
         return None, {"status": "FAIL", "detail": f"exit {rc}", "failures": (so + se).strip().splitlines()[-8:]}
     return json.loads(out.read_text()), None
@@ -274,7 +329,7 @@ def stage_e2e(ctx):
                     pass
 
 
-STAGES = {"unit": stage_unit, "selftest": stage_selftest, "moves": stage_moves, "determinism": stage_determinism,
+STAGES = {"unit": stage_unit, "tests": stage_tests, "selftest": stage_selftest, "moves": stage_moves, "determinism": stage_determinism,
           "placement": stage_placement, "round_trip_dev": stage_round_trip_dev, "e2e": stage_e2e,
           "round_trip_holdout": stage_round_trip_holdout}
 
@@ -309,6 +364,8 @@ def render_md(ctx, order, results, secs):
          f"- Baseline: `{ctx['baseline']}`" + (f" ({results.get('_baseline_hash', '?')})" if results.get("_baseline_hash") else ""),
          f"- Solver: {WORKERS} worker, seed from spec default, deterministic time {DET_TIME}",
          f"- Rules: {'change file ' + ctx['change']['name'] if ctx['change'] else 'default (behaviour must match baseline)'}",
+         f"- Mode: {'serial' if ctx['serial'] else 'parallel, cap %d processes' % ctx['cpus']}"
+         + (", quick (slow tests left out, stop at first failure)" if ctx["quick"] else "") + f"; wall {ctx.get('wall', 0):.0f}s",
          f"- Overall: **{'FAIL' if ctx['failed'] else 'PASS'}**", "", "## Stages", "",
          "| Stage | Result | Time | Detail |", "|---|---|---|---|"]
     for n in order:
@@ -344,7 +401,14 @@ def main():
     ap.add_argument("--update-baseline", action="store_true")
     ap.add_argument("--reason", help="required with --update-baseline")
     ap.add_argument("--baseline", default="main", help="baseline name (default main)")
+    ap.add_argument("--serial", action="store_true", help="one stage at a time, one process each (the old run)")
+    ap.add_argument("--quick", action="store_true",
+                    help="unit tests without the slow ones (tools/gate_quick_skip.txt), stop at the first failure; "
+                         "no baseline stages")
+    ap.add_argument("--cpus", type=int, default=CPUS, help=f"cap on processes of stages that run at the same time (default {CPUS})")
     a = ap.parse_args()
+    if a.quick and (a.stage or a.update_baseline or a.change or a.fast):
+        ap.error("--quick runs alone")
     if a.update_baseline and not a.reason:
         ap.error("--update-baseline needs --reason")
     if a.update_baseline and a.change:
@@ -362,13 +426,18 @@ def main():
     run_dir = GATES / "runs" / f"{date}_{h}"
     run_dir.mkdir(parents=True, exist_ok=True)
     ctx = {"hash": h, "dirty": dirty, "date": date, "baseline": a.baseline, "change": change,
-           "update_baseline": a.update_baseline, "run_dir": run_dir, "failed": False}
-    if a.stage:
+           "update_baseline": a.update_baseline, "run_dir": run_dir, "failed": False,
+           "serial": a.serial, "quick": a.quick, "cpus": max(1, a.cpus)}
+    if a.quick:
+        order = ["unit"]
+    elif a.stage:
         order = [a.stage]
     else:
         order = [s for s in ORDER if not (a.fast and s in SLOW)]
     results, secs = {}, {}
-    for name in order:
+    plock = threading.Lock()
+
+    def run_stage(name):
         t0 = time.time()
         try:
             r = STAGES[name](ctx)
@@ -376,15 +445,49 @@ def main():
             r = {"status": "FAIL", "detail": f"stage crashed: {exc!r}", "failures": [repr(exc)]}
         secs[name] = time.time() - t0
         results[name] = r
-        print(f"{r['status']:8s} {name:20s} {secs[name]:6.0f}s  {r.get('detail', '')}", flush=True)
-        for f in r.get("failures", [])[:6]:
-            print(f"           - {f}", flush=True)
-        if r.get("undeclared"):
-            print(f"           undeclared moves: {len(r['undeclared'])}", flush=True)
-        if "placement_gate_pass" in r:
-            print(f"           placement gate.pass (reported, not a rule): {r['placement_gate_pass']}", flush=True)
-        if name == "round_trip_holdout":
-            print(json.dumps(r["totals"], indent=1))
+        with plock:
+            print(f"{r['status']:8s} {name:20s} {secs[name]:6.0f}s  {r.get('detail', '')}", flush=True)
+            for f in r.get("failures", [])[:6]:
+                print(f"           - {f}", flush=True)
+            if r.get("undeclared"):
+                print(f"           undeclared moves: {len(r['undeclared'])}", flush=True)
+            if "placement_gate_pass" in r:
+                print(f"           placement gate.pass (reported, not a rule): {r['placement_gate_pass']}", flush=True)
+            if name == "round_trip_holdout":
+                print(json.dumps(r["totals"], indent=1))
+
+    wall0 = time.time()
+    if a.serial or len(order) == 1:
+        for name in order:
+            run_stage(name)
+    else:
+        # independent stages at the same time, within the process cap, longest first; e2e last and alone
+        par = sorted((n for n in order if n != "e2e"), key=lambda n: PRIORITY.index(n) if n in PRIORITY else 99)
+        free, cv, threads = ctx["cpus"], threading.Condition(), []
+
+        def worker(name, w):
+            nonlocal free
+            try:
+                run_stage(name)
+            finally:
+                with cv:
+                    free += w
+                    cv.notify_all()
+
+        for name in par:
+            w = min(WEIGHT.get(name, 1), ctx["cpus"])
+            with cv:
+                cv.wait_for(lambda: free >= w)
+                free -= w
+            t = threading.Thread(target=worker, args=(name, w))
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
+        if "e2e" in order:
+            run_stage("e2e")
+    ctx["wall"] = time.time() - wall0
+    print(f"wall {ctx['wall']:.0f}s ({'serial' if a.serial else 'parallel, cap %d processes' % ctx['cpus']})", flush=True)
     if any(r.get("baseline_hash") for r in results.values()):
         results["_baseline_hash"] = next(r["baseline_hash"] for r in results.values() if r.get("baseline_hash"))
     ctx["failed"] = any(r["status"] == "FAIL" for n, r in results.items() if not n.startswith("_"))
@@ -396,13 +499,16 @@ def main():
             print(f"baseline '{a.baseline}' written at {h}{'-dirty' if dirty else ''}; logged in baseline_log.md")
     GATES.mkdir(parents=True, exist_ok=True)
     stem = GATES / f"report_{date}_{h}{'-dirty' if dirty else ''}"
-    if a.stage:
+    if a.quick:
+        stem = Path(str(stem) + "_quick")
+    elif a.stage:
         stem = Path(str(stem) + f"_{a.stage}")
     Path(str(stem) + ".md").write_text(render_md(ctx, order, results, secs))
     slim = {n: {k: v for k, v in r.items() if k not in ("per_plan", "metrics")} for n, r in results.items() if not n.startswith("_")}
     Path(str(stem) + ".json").write_text(json.dumps({
         "date": date, "git_hash": h, "dirty": dirty, "argv": sys.argv[1:], "baseline": a.baseline,
-        "change": change, "overall": "FAIL" if ctx["failed"] else "PASS", "seconds": secs, "stages": slim}, indent=1))
+        "change": change, "overall": "FAIL" if ctx["failed"] else "PASS", "seconds": secs,
+        "wall_seconds": ctx["wall"], "mode": "serial" if a.serial else "parallel", "stages": slim}, indent=1))
     print(f"{'FAIL' if ctx['failed'] else 'PASS'} overall; report {Path(str(stem) + '.md').relative_to(REPO)}")
     sys.exit(1 if ctx["failed"] else 0)
 
