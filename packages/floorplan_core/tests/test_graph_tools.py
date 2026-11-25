@@ -83,12 +83,12 @@ def test_set_t_accept():
     r = apply("set_t", s, {"wall": wid, "t": 0.8})
     assert _wall(r.spec, wid)["t"] == 0.8
     assert _wall(s, wid)["t"] != 0.8
-    r2 = apply("set_t", s, {"wall": wid, "t": -0.25})
-    assert _wall(r2.spec, wid)["t"] == -0.25
+    r2 = apply("set_t", s, {"wall": wid, "t": 0.02})
+    assert _wall(r2.spec, wid)["t"] == 0.02
     assert spec_problems(r2.spec) == []
 
 
-@pytest.mark.parametrize("t,why", [(1.26, "outside"), (-0.3, "outside"), (None, "finite")])
+@pytest.mark.parametrize("t,why", [(1.0, "outside"), (0.0, "outside"), (-0.156, "outside"), (1.2, "outside"), (None, "finite")])
 def test_set_t_reject_range(t, why):
     s = _spec()
     wid = _pair(s, "a", "b")[0]["walls"][0]["id"]
@@ -178,7 +178,7 @@ def test_observe_lists_line_ranges():
     o = observe(s, plan, {"summary": {"passed": 1, "total": 1, "gates_pass": True}, "checks": []})
     x1 = o["lines"]["x1"]
     assert x1["coord_m"] == pytest.approx(3.0) and x1["walls"] == ["p0w0", "p2w0"]
-    assert x1["range_m"] == pytest.approx([1.5 - 0.25 * 3.5, 1.5 + 1.25 * 3.5])
+    assert x1["range_m"] == pytest.approx([1.5 + 0.02 * 3.5, 1.5 + 0.98 * 3.5])
     # the range is exactly what set_line accepts
     apply("set_line", s, {"line": "x1", "coord_m": x1["range_m"][1] - 1e-6})
     with pytest.raises(GraphToolRejected):
@@ -403,7 +403,7 @@ def test_unknown_tool_and_bad_params():
 def test_schemas():
     sc = schemas()
     assert {t["name"] for t in sc} == {"move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
-                                      "set_connection"}
+                                      "set_connection", "assign_cell"}
     for t in sc:
         assert t["description"] and t["params"]["properties"] and t["params"]["required"]
 

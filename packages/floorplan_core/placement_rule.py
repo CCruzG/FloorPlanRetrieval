@@ -13,7 +13,7 @@ the room's node.
 Choice. choose="best": every candidate is realised (run_steps on steps + candidate). A candidate
 is rejected when it is rejected by the runner, makes another room fail min_room_size, drops a
 passing room's margin (min side - min edge) under margin_m, grows the deficit of another failing
-room, or breaks a sensor that passed. A step is applied only when it fixes a room outright (the
+room, breaks a sensor that passed, or makes the room sizes worse (graph_tools.size_worse). A step is applied only when it fixes a room outright (the
 room passes min_room_size afterwards, at margin_m). The fixing candidate with the largest gain
 wins; ties by wall id. Partial moves (deficit reduced, no room fixed, no conflict) are never
 applied; they go to handover["suggestions"] (best first, cap 5). choose="first_by_id": the first
@@ -30,6 +30,7 @@ EPS = 1e-6
 def _summary(sensors):
     s = sensors["summary"]
     return {"passed": s["passed"], "total": s["total"], "gates_pass": s["gates_pass"],
+            "shortfalls": G.size_shortfalls(sensors),
             "failing": [{"sensor": c["sensor"], "failing_rooms": list(c.get("failing_rooms") or [])}
                         for c in sensors["checks"] if not c["ok"]]}
 
@@ -114,8 +115,9 @@ def _evaluate(inputs, steps, cand, cur, margin_m):
             broke.append(rid)
     broke = sorted(set(broke))
     lost = sorted(_passing(cur["sensors"]) - _passing(new["sensors"]) - {"min_room_size"})
-    if broke or lost:
-        return new, {"why": "conflict", "detail": {"rooms": sorted(broke), "sensors": lost},
+    worse = G.size_worse(G.size_shortfalls(cur["sensors"]), G.size_shortfalls(new["sensors"]))
+    if broke or lost or worse:
+        return new, {"why": "conflict", "detail": {"rooms": sorted(broke), "sensors": lost, "sizes": worse},
                      "rooms": sorted(broke)}, None
     fixed = [r for r in old_f - new_f
              if _margin(rn[r]) is None or _margin(rn[r]) >= margin_m - EPS]

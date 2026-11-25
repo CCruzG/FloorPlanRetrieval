@@ -3082,7 +3082,8 @@ async function captureUnitWork(){
     plan:{
       rooms:generatedRooms,edges:generatedEdges||[],node_pos:generatedNodes||{},
       room_edges:generatedRoomEdges||{},feasible:lastGenResp.feasible,report:lastGenResp.report||{},
-      doors:lastGenResp.doors||[],windows:lastGenResp.windows||[],frame:lastGenResp.frame||null,
+      doors:lastGenResp.doors||[],door_syms:lastGenResp.door_syms,
+      windows:lastGenResp.windows||[],frame:lastGenResp.frame||null,
     },
     sensors:lastGenResp.sensors||null,
     options:{
@@ -3166,7 +3167,7 @@ function updateCanvasHud(){
 // Sidebar panel listing the selected result's topology sensor checks
 // (backend-attached retrieval.flags — pure consumption, degrades to hidden
 // when the field is absent/malformed or nothing is selected).
-const FLAG_SENSOR_LABELS={reachability:'reachability',access_typed:'access typing',bedroom_daylight:'bedroom daylight',common_daylight:'common daylight',daylight:'daylight (D26)',room_depth:'room depth (D25)',min_room_size:'min room size (D24)',boundary_capacity:'boundary capacity',node_in_room:'node-in-room',entrance_valid:'entrance'};
+const FLAG_SENSOR_LABELS={programme:'programme (rooms kept)',reachability:'reachability',access_typed:'access typing',bedroom_daylight:'bedroom daylight',common_daylight:'common daylight',daylight:'daylight (D26)',room_depth:'room depth (D25)',min_room_size:'min room size (D24)',kitchen_ratio:'kitchen / living ratio',kitchen_access:'door onto kitchen',boundary_capacity:'boundary capacity',node_in_room:'node-in-room',entrance_valid:'entrance'};
 
 // Stage-1: render the scored sensor registry returned by /generate. Shows the
 // hard/soft kind, pass/fail, signed margin and detail, plus the gates/soft-score

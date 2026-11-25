@@ -4,7 +4,7 @@ Pure, no Flask.
 
 The chain: Spec with walls -> relative realiser -> automatic cell assignment (unchanged) ->
 doors, windows -> sensors. The tools edit the Spec only. The realiser and the cell assignment
-rule are not touched.
+rule are not touched; assign_cell adds overrides on top of that rule.
 
     apply(tool, spec, params) -> Result(spec, changes, warnings)
         Edits a deep copy. Raises GraphToolRejected(reason) for a no-op or an invalid edit.
@@ -17,7 +17,7 @@ rule are not touched.
 
 Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
     move_node     {id, pos}              set nodes[].pos. Inside the boundary. Walls follow by t.
-    set_t         {wall, t}              t of one wall by wall id. t in [-0.25, 1.25].
+    set_t         {wall, t}              t of one wall by wall id. t strictly between 0 and 1 (T_MIN..T_MAX).
     set_line      {line, coord_m}        move every non-degenerate wall of a free line to one
                                          coordinate in metres (t per wall from the coordinate).
     swap_rooms    {a, b}                 the two rooms exchange labels (see _swap_rooms);
@@ -27,6 +27,8 @@ Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
                                          wall exists only after realisation, so run_steps checks it
                                          there (open kitchen/living/dining >= 1.2 m, other open
                                          and door >= 0.9 m; same source room exempt).
+    assign_cell   {cell, to}             give one grid cell to a touching node (cell id from
+                                         observe()["cells"], named by the lines around it).
 
 Wall rules (relative_grid constants): a wall is degenerate when the node gap on its axis is
 under DEGENERATE_FRAC (5%) of the boundary extent on that axis. A new wall joins an existing
@@ -45,7 +47,10 @@ from packages.floorplan_core.relative_grid import DEGENERATE_FRAC, TOL_FRAC
 from packages.floorplan_core.spec import spec_problems
 
 CLUSTER_FRAC = TOL_FRAC * 0.5      # 2% of extent: the relative grid's line cluster radius
-T_MIN, T_MAX = -0.25, 1.25         # the tab slider's outer range
+# t of a wall for set_t and set_line (Camilo 2026-11-25; was the tab slider's -0.25..1.25). At 0 or
+# 1 the wall sits on a node, so the range stops T_MARGIN short of both.
+T_MARGIN = 0.02
+T_MIN, T_MAX = T_MARGIN, 1.0 - T_MARGIN
 ADJ_EPS = 1e-7                     # shared boundary length that counts as touching
 
 
@@ -208,12 +213,13 @@ def _move_node(spec, p):
 def _set_t(spec, p):
     wid = p.get("wall")
     t = _num(p.get("t"), "t")
-    if not (T_MIN <= t <= T_MAX):
-        raise GraphToolRejected(f"t {t:.6g} outside [{T_MIN}, {T_MAX}]")
     out = copy.deepcopy(spec)
     _e, w = _find_wall(out, wid)
     if w.get("t") is None:
         raise GraphToolRejected(f"wall {wid} is degenerate (t is null)")
+    lo, hi = t_bounds(w)
+    if not (lo - T_TOL <= t <= hi + T_TOL):
+        raise GraphToolRejected(f"t {t:.6g} outside [{lo:.4g}, {hi:.4g}]")
     if abs(float(w["t"]) - t) < 1e-12:
         raise GraphToolRejected("no-op: wall already has this t")
     old = float(w["t"])
@@ -221,20 +227,33 @@ def _set_t(spec, p):
     return _finish(spec, out, [{"kind": "wall_t", "wall": wid, "from": old, "to": t}])
 
 
+T_TOL = 1e-6
+
+
+def t_bounds(w):
+    """(lo, hi) of t for one wall: T_MIN..T_MAX, widened to the wall's current t when the retrieved
+    plan put it outside. Such a wall can move back towards the range and never further out."""
+    t = w.get("t")
+    if t is None:
+        return T_MIN, T_MAX
+    return min(T_MIN, float(t)), max(T_MAX, float(t))
+
+
 def _wall_t_range(spec, e, w, pos):
-    """Coordinate range (Spec units) one wall can take with t in [T_MIN, T_MAX]; None when the
+    """Coordinate range (Spec units) one wall can take with t in t_bounds; None when the
     node gap is zero."""
     a = _ai(w["axis"])
     pu, pv = pos[str(e["u"])][a], pos[str(e["v"])][a]
     if abs(pv - pu) < 1e-12:
         return None
-    c0, c1 = pu + T_MIN * (pv - pu), pu + T_MAX * (pv - pu)
+    lo, hi = t_bounds(w)
+    c0, c1 = pu + lo * (pv - pu), pu + hi * (pv - pu)
     return min(c0, c1), max(c0, c1)
 
 
 def line_ranges(spec):
     """{line id: {axis, fixed, walls, coord, lo, hi}} in Spec units for lines that have a
-    non-degenerate wall. lo..hi = intersection over the walls of the T_MIN..T_MAX range
+    non-degenerate wall. lo..hi = intersection over the walls of their t_bounds range
     (lo > hi: empty). coord = coordinate of the first wall now."""
     pos = _pos_map(spec)
     out = {}
@@ -274,9 +293,10 @@ def _set_line(spec, p):
         if abs(pv - pu) < 1e-12:
             raise GraphToolRejected(f"wall {w['id']} has no node gap on its axis")
         t = (coord - pu) / (pv - pu)
-        if not (T_MIN <= t <= T_MAX):
+        lo, hi = t_bounds(w)
+        if not (lo - T_TOL <= t <= hi + T_TOL):
             raise GraphToolRejected(f"line {line} at {coord_m:.4g} m puts wall {w['id']} at t "
-                                    f"{t:.4g}, outside [{T_MIN}, {T_MAX}]")
+                                    f"{t:.4g}, outside [{lo:.4g}, {hi:.4g}]")
         new_t[w["id"]] = t
     changes = []
     for e, w in walls:
@@ -482,6 +502,42 @@ def _set_connection(spec, p):
     return _finish(spec, out, [{"kind": "connection", "u": u, "v": v, "from": old, "to": ctype}])
 
 
+def _assign_cell(spec, p):
+    """Give one grid cell to another node (Camilo 2026-11-24). Stored in spec["cell_overrides"];
+    the relative realiser applies it after the automatic assignment. Rejected: unknown cell or
+    node, no-op, a cell that holds a node, a cell that shares no edge with a cell of the receiver,
+    a donor whose cells would no longer be connected."""
+    from packages.floorplan_core.realise_relative import cell_table
+    out = copy.deepcopy(spec)
+    to = str(_node(out, p.get("to"))["id"])
+    cells = cell_table(out)
+    cid = p.get("cell")
+    if cid not in cells:
+        raise GraphToolRejected(f"unknown cell {cid!r}")
+    c = cells[cid]
+    donor = c["owner"]
+    if donor == to:
+        raise GraphToolRejected(f"no-op: {cid} already belongs to {to}")
+    if c["has_node"]:
+        raise GraphToolRejected(f"{cid} holds a node")
+    if to not in c["touches"]:
+        raise GraphToolRejected(f"{cid} does not touch {to}")
+    left = {(d["i"], d["j"]) for d in cells.values() if d["owner"] == donor} - {(c["i"], c["j"])}
+    if left:
+        todo, seen = [next(iter(left))], set()
+        while todo:
+            i, j = todo.pop()
+            if (i, j) in seen:
+                continue
+            seen.add((i, j))
+            todo += [q for q in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)) if q in left]
+        if seen != left:
+            raise GraphToolRejected(f"{donor} would be split")
+    ovs = [o for o in out.get("cell_overrides") or [] if o["cell"] != cid]
+    out["cell_overrides"] = ovs + [{"cell": cid, "to": to}]
+    return _finish(spec, out, [{"kind": "cell", "cell": cid, "from": donor, "to": to}])
+
+
 def connection_wall_problem(spec, plan, params):
     """Post-realisation check of a set_connection step. -> reason string, or None when the
     realised shared wall is long enough. Open between kitchen/living/dining needs
@@ -528,15 +584,15 @@ TOOLS = {
         "fn": _set_t,
         "description": ("Set the split ratio t of one wall by wall id. The wall moves to "
                         "pos_u + t (pos_v - pos_u). Degenerate walls (t null) cannot be set. "
-                        "t in [-0.25, 1.25]."),
+                        "t between 0.02 and 0.98: a wall never passes its nodes."),
         "params": {"wall": {"type": "string", "required": True, "description": "wall id, e.g. p0w1"},
-                   "t": {"type": "number", "required": True, "description": "ratio, -0.25 to 1.25"}}},
+                   "t": {"type": "number", "required": True, "description": "ratio, 0.02 to 0.98"}}},
     "set_line": {
         "fn": _set_line,
         "description": ("Move one line to a coordinate in metres. Every non-degenerate wall of the "
                         "line moves to coord_m (Spec coordinate times m_per_unit), each wall getting "
                         "its own t. The line keeps its axis. Rejected: unknown line, a fixed line, a "
-                        "coordinate that puts a wall's t outside [-0.25, 1.25], no change. The "
+                        "coordinate that puts a wall's t outside 0.02 to 0.98, no change. The "
                         "observation lists the range each free line can take."),
         "params": {"line": {"type": "string", "required": True, "description": "line id, e.g. x1"},
                    "coord_m": {"type": "number", "required": True,
@@ -577,6 +633,15 @@ TOOLS = {
                    "v": {"type": "string", "required": True, "description": "node id"},
                    "type": {"type": "string", "required": True, "enum": ["wall", "door", "open"],
                             "description": "new connection"}}},
+    "assign_cell": {
+        "fn": _assign_cell,
+        "description": ("Give one grid cell to a node that touches it, so a room with area to spare "
+                        "donates a cell to a room that is too small or too narrow. Lines, nodes and "
+                        "adjacencies stay. The digest lists the cells next to each undersized room. "
+                        "Rejected: a cell that holds a node, a cell that does not touch the receiver, "
+                        "a donor that would be split."),
+        "params": {"cell": {"type": "string", "required": True, "description": "cell id from the digest"},
+                   "to": {"type": "string", "required": True, "description": "receiving node id"}}},
 }
 
 
@@ -632,6 +697,14 @@ def _room_text(detail, rid):
     parts = re.split(r"; | · ", detail)
     hit = [s for s in parts if f"{rid} (" in s]
     return "; ".join(hit) if hit else detail[:240]
+
+
+def _cells_m(spec, m_per):
+    from packages.floorplan_core.realise_relative import cell_table
+    return {k: {"owner": c["owner"], "has_node": c["has_node"], "touches": c["touches"],
+                "size_m": [round(v * m_per, 3) for v in c["size"]],
+                "area_m2": round(c["size"][0] * c["size"][1] * m_per * m_per, 3)}
+            for k, c in cell_table(spec).items()}
 
 
 def observe(spec, plan, sensors):
@@ -736,6 +809,7 @@ def observe(spec, plan, sensors):
                       "range_m": [round(d["lo"] * m_per, 4), round(d["hi"] * m_per, 4)],
                       "range_empty": d["lo"] > d["hi"]}
                   for k, d in sorted(line_ranges(spec).items())},
+        "cells": _cells_m(spec, m_per),
         "sensors": {"passed": summary.get("passed"), "total": summary.get("total"),
                     "gates_pass": summary.get("gates_pass"),
                     "failing": [{"sensor": c["sensor"], "kind": c.get("kind"),
@@ -835,9 +909,66 @@ def realise_and_score(spec, options, boundary, resolved_types, requirements):
     return plan, room_edges, sensors
 
 
+def size_shortfalls(sensors):
+    """{label: [m2 short, worst first]} of the rooms failing min_room_size ({} when none)."""
+    return next((c.get("shortfalls") or {} for c in (sensors or {}).get("checks") or []
+                 if c["sensor"] == "min_room_size"), {})
+
+
+def total_shortfall(short):
+    return round(sum(sum(v) for v in (short or {}).values()), 4)
+
+
+SHORTFALL_EPS = 0.05    # m2; under this a size change is noise
+
+
+def size_worse(before, after):
+    """Reasons a state is worse on room sizes than an earlier one (size_shortfalls dicts): the total
+    grew, or a label that already failed is further short. By label and not by room id, so a
+    label swap that gives a failing bedroom a smaller place counts (2026-11-25)."""
+    before, after = before or {}, after or {}
+    out = []
+    tb, ta = total_shortfall(before), total_shortfall(after)
+    if ta > tb + SHORTFALL_EPS:
+        out.append(f"total size shortfall {tb:.2f} -> {ta:.2f} m2")
+    for lab, old in sorted(before.items()):
+        new = after.get(lab) or []
+        if any(i < len(new) and new[i] > o + SHORTFALL_EPS for i, o in enumerate(old)):
+            out.append(f"{lab} further short: {old} -> {new} m2")
+    return out
+
+
+def displaced_nodes(spec, plan):
+    """(dropped, outside): node ids with no room polygon, and node ids that lie outside their own
+    polygon (on its edge counts as inside)."""
+    polys = {str(r["id"]): r["polygon"] for r in plan.get("rooms") or []
+             if r.get("polygon") and len(r["polygon"]) >= 3}
+    dropped, outside = set(), set()
+    for n in spec.get("nodes") or []:
+        nid = str(n["id"])
+        if nid not in polys:
+            dropped.add(nid)
+        elif SPoly(polys[nid]).buffer(0).distance(SPoint(*n["pos"])) > 1e-6:
+            outside.add(nid)
+    return dropped, outside
+
+
+def _displacement_problem(before, after):
+    """Step guard (2026-11-25): a step may not drop a node's room or push a node out of its own
+    room. Nodes already displaced before the step do not count. -> reason | None."""
+    gone = sorted(after[0] - before[0])
+    if gone:
+        return f"the step drops {', '.join(gone)} (no cell left)"
+    out = sorted(after[1] - before[1] - before[0])
+    if out:
+        return f"the step pushes {', '.join(out)} out of its own room"
+    return None
+
+
 def _summary(sensors):
     s = sensors["summary"]
     return {"passed": s["passed"], "total": s["total"], "gates_pass": s["gates_pass"],
+            "shortfalls": size_shortfalls(sensors),
             "failing": [{"sensor": c["sensor"], "failing_rooms": c.get("failing_rooms") or []}
                         for c in sensors["checks"] if not c["ok"]]}
 
@@ -853,6 +984,7 @@ def run_steps(base_inputs, steps):
     ctx = (base["boundary"], base["resolved_types"], base["requirements"])
     plan, room_edges, sensors = realise_and_score(spec, options, *ctx)
     initial = _summary(sensors)
+    disp = displaced_nodes(spec, plan)
     log, stopped = [], None
     for i, step in enumerate(steps or []):
         tool = (step or {}).get("tool") if isinstance(step, dict) else None
@@ -879,6 +1011,14 @@ def run_steps(base_inputs, steps):
                             "changes": [], "warnings": []})
                 stopped = i
                 break
+        new_disp = displaced_nodes(res.spec, new_plan)
+        why = _displacement_problem(disp, new_disp)
+        if why:
+            log.append({"step": i, "tool": tool, "params": params, "rejected": why,
+                        "changes": [], "warnings": []})
+            stopped = i
+            break
+        disp = new_disp
         spec, plan, room_edges, sensors = res.spec, new_plan, new_edges, new_sensors
         log.append({"step": i, "tool": tool, "params": params, "rejected": None,
                     "changes": res.changes, "warnings": res.warnings,

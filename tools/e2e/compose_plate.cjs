@@ -175,7 +175,7 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       const nCards = await page.$$eval('.result-card', (c) => c.length);
       check(tag('slot candidates loaded as cards'), nCards === s1.candidates.length && nCards > 0, nCards);
       const sel0 = await page.$$eval('.result-card', (c) => c.map((x) => x.classList.contains('selected')));
-      check(tag('rank 1 card selected'), sel0[0] === true && sel0.filter(Boolean).length === 1, JSON.stringify(sel0));
+      check(tag('chosen rank card selected'), sel0[s1.chosen.rank - 1] === true && sel0.filter(Boolean).length === 1, JSON.stringify(sel0));
       const sens0 = await page.evaluate(() => document.getElementById('stage1-sensors').innerText);
       check(tag('generated overlay loaded (sensor panel filled)'), /sensors/.test(sens0), sens0.slice(0, 80));
       const hasGen = await page.evaluate(() => /generated|coherent/.test(document.getElementById('generate-readout').textContent));

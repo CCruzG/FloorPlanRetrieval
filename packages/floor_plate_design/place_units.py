@@ -187,12 +187,14 @@ def _wrote_plan(pl: Optional[Dict[str, Any]]) -> bool:
 
 
 def improved(before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> bool:
-    """A run that does not pass still counts when more checks pass and no check that passed
-    before fails (sensor summaries with `passed` and `failing` [{sensor}])."""
+    """A run that does not pass still counts when more checks pass, no check that passed
+    before fails and no room size gets worse (sensor summaries with `passed` and `failing` [{sensor}])."""
     if not before or not after:
         return False
+    from packages.floorplan_core.graph_tools import size_worse
     names = lambda s: {f.get("sensor") for f in s.get("failing") or []}  # noqa: E731
-    return (after.get("passed") or 0) > (before.get("passed") or 0) and names(after) <= names(before)
+    return (after.get("passed") or 0) > (before.get("passed") or 0) and names(after) <= names(before) \
+        and not size_worse(before.get("shortfalls"), after.get("shortfalls"))
 
 
 def apply_result(slot: C.Slot, result: Dict[str, Any]) -> C.Slot:

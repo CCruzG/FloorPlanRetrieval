@@ -2143,7 +2143,7 @@ def assemble_floor_plate():
 def compose_plate_route():
     """Plate composition (ARCHITECTURE.md, "Plate composition"). Body: as /assemble_floor_plate,
     plus optional options (generator flags) and balcony (bool, retrieval requirement for every unit). Assembles, then for each unit retrieves (top 5),
-    takes rank 1, generates and scores. A failing unit is marked failed; the others continue.
+    generates the top 3, scores them and keeps the one that realises best. A failing unit is marked failed; the others continue.
     Response: {status:"ok", record} (record = compose.to_record) or the assembler result when
     its status is not ok."""
     from packages.floor_plate_design import compose

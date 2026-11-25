@@ -42,6 +42,9 @@ DEFAULT_OPTIONS = {
     "realiser": "relative",
 }
 TOPN = 5
+# Candidates generated per unit in the first pass (plan item 1c, 2026-11-24). The one that
+# realises best is kept. A safety net: it hides generator defects, it does not fix them.
+TRIAL_N = 3
 
 
 @dataclass
@@ -49,6 +52,8 @@ class Slot:
     unit_id: str
     requirements: Dict[str, Any]
     candidates: List[Dict[str, Any]] = field(default_factory=list)
+    # {rank, mirror}; after a first pass also `reason` and `trials` (compose_unit). A drill-down
+    # edit replaces it, so a user's choice carries no trials.
     chosen: Optional[Dict[str, Any]] = None
     plan: Optional[Dict[str, Any]] = None
     options: Dict[str, Any] = field(default_factory=dict)
@@ -184,13 +189,59 @@ def new_composed(assembler: Dict[str, Any], options: Optional[Dict[str, Any]] = 
     return ComposedPlate(assembler=assembler, slots=slots, options=opts, created=created or now_iso())
 
 
+def realised_score(sensors: Optional[Dict[str, Any]]) -> tuple:
+    """(gates_pass, sensors passed) of a run_sensors result or sensors_record; higher is better.
+    No sensor result scores below any result. Ties go to the lower rank (best_trial)."""
+    s = (sensors or {}).get("summary") if isinstance(sensors, dict) else None
+    if not s:
+        return (False, -1)
+    return (s.get("gates_pass") is True, int(s.get("passed") or 0))
+
+
+def _perfect(sensors: Optional[Dict[str, Any]]) -> bool:
+    s = (sensors or {}).get("summary") or {}
+    return bool(s.get("gates_pass")) and bool(s.get("total")) and s.get("passed") == s.get("total")
+
+
+def best_trial(trials: List[tuple]) -> tuple:
+    """Best of [(rank, source, generated)]: gates_pass, then sensors passed, then rank."""
+    return max(trials, key=lambda t: (*realised_score(t[2].get("sensors")), -t[0]))
+
+
+def _trial_record(rank: int, plan_id: Any, gen: Optional[Dict[str, Any]], error: Optional[str] = None):
+    rec = sensors_record((gen or {}).get("sensors")) or {}
+    s = rec.get("summary") or {}
+    return {"rank": rank, "plan_id": plan_id, "gates_pass": s.get("gates_pass"),
+            "passed": s.get("passed"), "total": s.get("total"),
+            "failing": [c.get("sensor") for c in rec.get("failing") or []], "error": error}
+
+
+def _choice_reason(rank: int, trials: List[Dict[str, Any]]) -> str:
+    """One line: why this rank was kept."""
+    t = {x["rank"]: x for x in trials}
+    if len(trials) == 1 and not t[rank]["error"]:
+        return f"rank {rank}: passes every sensor" if t[rank]["total"] and t[rank]["passed"] == t[rank]["total"] \
+            else f"rank {rank}: only candidate"
+
+    def say(x):
+        if x["error"]:
+            return f"rank {x['rank']} failed"
+        hard = "" if x["gates_pass"] else ", hard fail"
+        return f"rank {x['rank']} {x['passed']}/{x['total']}{hard}"
+    others = "; ".join(say(x) for x in trials if x["rank"] != rank)
+    return f"{say(t[rank])}, over {others}"
+
+
 def compose_unit(unit: Dict[str, Any], slot: Slot, options: Dict[str, Any],
                  retrieve: Callable[..., List[Dict[str, Any]]],
                  generate: Callable[..., Dict[str, Any]]) -> Slot:
     """Fill one slot. retrieve(boundary, entrance, typed_edges, requirements, topn) -> plans;
     generate(fp, boundary, entrance, typed_edges, requirements, options) -> dict with
     rooms, edges, node_pos, room_edges, feasible, report, sensors. Both work in app units.
-    Any exception marks the slot failed; it is not re-raised."""
+    The top TRIAL_N candidates are generated and the one that realises best is kept (best_trial);
+    generation stops at a candidate that passes every sensor, which no later rank can beat.
+    `chosen` records the rank, the reason and every trial. A candidate that raises is recorded and
+    skipped; the slot fails when all of them raise. No exception is re-raised."""
     k = METRES_PER_UNIT
     boundary = [[x / k, y / k] for x, y in unit["polygon"]]
     ent = unit.get("entrance_point")
@@ -202,9 +253,23 @@ def compose_unit(unit: Dict[str, Any], slot: Slot, options: Dict[str, Any],
         if not plans:
             raise ValueError("retrieval returned no plans")
         cands = [candidate_record(p, i + 1) for i, p in enumerate(plans)]
-        chosen = {"rank": 1, "mirror": False}
-        source = plans[0]
-        gen = generate(source, boundary, entrance, typed, slot.requirements, options)
+        trials, records, first_error = [], [], None
+        for c in cands[:TRIAL_N]:
+            rank, source = c["rank"], c["plan"]
+            try:
+                gen = generate(source, boundary, entrance, typed, slot.requirements, options)
+            except Exception as exc:  # one candidate failing must not stop the others
+                first_error = first_error or exc
+                records.append(_trial_record(rank, c["plan_id"], None, str(exc) or type(exc).__name__))
+                continue
+            trials.append((rank, source, gen))
+            records.append(_trial_record(rank, c["plan_id"], gen))
+            if _perfect(gen.get("sensors")):
+                break
+        if not trials:
+            raise first_error
+        rank, source, gen = best_trial(trials)
+        chosen = {"rank": rank, "mirror": False, "reason": _choice_reason(rank, records), "trials": records}
         mark_generated(slot, cands, chosen, plan_record(gen, source), options, gen.get("sensors"))
     except Exception as exc:  # one unit failing must not stop the others
         mark_failed(slot, str(exc) or type(exc).__name__, cands or None)

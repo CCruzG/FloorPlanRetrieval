@@ -53,14 +53,17 @@ def plate_inputs(S, plate_id="test-plate-002", mix=None):
         return p.get("plans") or []
 
     def generate(fp, boundary, entrance, typed_edges, requirements, options):
-        got[len(got)] = {"fp": fp, "boundary": boundary, "entrance_point": entrance,
-                         "typed_edges": typed_edges, "requirements": requirements}
+        # The first call per unit is rank 1; compose_unit then tries lower ranks (1c). These inputs
+        # stay rank 1, the case the recorded transcripts and baselines were made on.
+        got.setdefault(json.dumps(boundary), {
+            "fp": fp, "boundary": boundary, "entrance_point": entrance,
+            "typed_edges": typed_edges, "requirements": requirements})
         g = S._generate_plan(fp, boundary, entrance, typed_edges=typed_edges,
                              requirements=requirements, **options)
         return {**g["plan"], "room_edges": g["room_edges"], "sensors": g["sensors"]}
 
     compose.compose_plate(asm, retrieve, generate, {"realiser": "relative"}, balcony=False)
-    return [got[i] for i in sorted(got)]
+    return list(got.values())
 
 
 def cases(S):

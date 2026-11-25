@@ -96,7 +96,8 @@ def test_compose_plate_continues_after_a_failure():
     assert seen[0][0][1] == [0.5, 0.0] and seen[0][1] == [0.25, 0.0] and seen[0][3] == 5
     assert seen[0][2] == {"bedrooms": 2, "bathrooms": 1, "balcony": False}
     assert [c["rank"] for c in comp.slots["u1"].candidates] == [1, 2]
-    assert comp.slots["u1"].chosen == {"rank": 1, "mirror": False}
+    ch = comp.slots["u1"].chosen
+    assert (ch["rank"], ch["mirror"]) == (1, False)
 
 
 def test_export_round_trip_and_metres():
@@ -158,3 +159,55 @@ def test_balcony_flag_reaches_retrieve_and_record_keeps_it():
     off = C.compose_plate(asm, retrieve, generate)
     assert off.options["balcony"] is False and off.slots["u1"].requirements["balcony"] is False
     assert C.requirements_for({"type": "2B1b"}, balcony=True)["balcony"] is True
+
+
+# -- best of the top candidates (1c, 2026-11-24) ------------------------------------------
+
+def _compose_scored(scores):
+    """Compose one unit; scores[i] = (gates_pass, passed) or an exception for rank i + 1."""
+    tried = []
+
+    def generate(fp, *a):
+        i = fp["id"] - 1
+        tried.append(i + 1)
+        if isinstance(scores[i], Exception):
+            raise scores[i]
+        g, n = scores[i]
+        r = gen_result(g)
+        r["sensors"]["summary"].update(gates_pass=g, passed=n)
+        r["node_pos"] = {"r_1/primary": [float(i), 0.0]}
+        return r
+
+    plans = [server_plan(i + 1) for i in range(len(scores))]
+    s = C.compose_plate({"units": [unit()], "boundary": SQ}, lambda *a: plans, generate).slots["u1"]
+    return s, tried
+
+
+@pytest.mark.parametrize("scores,rank,tried", [
+    ([(False, 5), (True, 6), (True, 6)], 2, [1, 2, 3]),    # better; tie goes to the lower rank
+    ([(False, 6), (True, 5), (False, 6)], 2, [1, 2, 3]),   # gates before count
+    ([(False, 5), (False, 5), (False, 5)], 1, [1, 2, 3]),  # all equal
+    ([(True, 7), (True, 7), (True, 7)], 1, [1]),           # perfect: stop
+    ([(False, 5), (True, 7), (True, 7)], 2, [1, 2]),
+    ([(False, 5), (False, 4), (False, 4), (True, 7)], 1, [1, 2, 3]),  # rank 4 not tried
+    ([RuntimeError("x"), (False, 4), (False, 3)], 2, [1, 2, 3]),
+])
+def test_best_candidate_kept(scores, rank, tried):
+    s, seen = _compose_scored(scores)
+    assert s.status == C.GENERATED and s.chosen["rank"] == rank and seen == tried
+    assert [t["rank"] for t in s.chosen["trials"]] == tried
+    assert s.chosen["reason"].startswith(f"rank {rank}")
+    # plan and sensors are the chosen candidate's
+    assert s.plan["node_pos"]["r_1/primary"][0] == float(rank - 1)
+    assert s.sensors["summary"]["passed"] == scores[rank - 1][1]
+    assert len(s.candidates) == len(scores)
+    json.dumps(s.chosen)
+
+
+def test_all_candidates_raise_fails_with_first_error():
+    s, tried = _compose_scored([RuntimeError("first"), RuntimeError("b"), RuntimeError("c")])
+    assert s.status == C.FAILED and s.error == "first" and tried == [1, 2, 3] and len(s.candidates) == 3
+
+
+def test_no_sensor_result_ranks_last():
+    assert C.realised_score(None) < C.realised_score({"summary": {"gates_pass": False, "passed": 0}})

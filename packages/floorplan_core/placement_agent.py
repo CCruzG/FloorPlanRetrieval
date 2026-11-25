@@ -21,7 +21,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p5"
+PROMPT_VERSION = "p7"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -40,29 +40,33 @@ Goal, in order:
 6. Use the fewest steps.
 7. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
 
-Checks are judged when you finish, not after each step. A step may break a check if a later step repairs it. A swap_rooms that leaves a room too small is a valid first step: the room then appears as failing, with line targets, and set_line can enlarge it. If you propose a swap or a combination of tools as the fix, try it before you stop. Stop with needs_topology only when no sequence of the tools can work, and say which sequences you tried.
+Checks are judged when you finish, not after each step. A step may break a check if a later step repairs it. A swap_rooms that leaves a room too small is a valid first step: it then appears as failing, with line targets for set_line. If you propose a swap or a combination of tools as the fix, try it before you stop. Stop with needs_topology only when no sequence of the tools can work, and say which sequences you tried.
 
 Sensors (all judge the realised plan):
+- programme: every room of the retrieved plan is still there.
 - reachability: every room can be reached from the entry room through doors or open edges.
-- access_typed: each subject room (for example a bedroom or bathroom) has a door to a transit room (hallway or living).
+- access_typed: each subject room (e.g. bedroom, bathroom) has a door to a transit room (hallway or living).
 - entrance_valid: the entry room is a transit room.
 - daylight: every habitable room, or a room in its open-plan group, has a light intake: an external wall contact of at least 0.8 m, or a lit balcony wall opened by a door or open edge.
 - room_depth: at least 60% of each habitable room lies within 6.75 m of its nearest light intake (9 m for an open group with a kitchen and a living or dining room).
-- min_room_size: each room fits a square of its min edge and has usable area of at least its min area. Minimums in m2 and m: living 15, 3.0; master bedroom 12, 3.0; bedroom 9, 3.0; kitchen 6, 2.4; dining 8, 2.4; bathroom 3.5, 1.5; hallway 2, 0.9; storage 1.5, 0.9; balcony 4, 1.2. A kitchen open to the living room is judged jointly with it: the open component needs the living minimum plus 5 m2, and the kitchen alone needs 3.5 m2. Its width minimum is 1.2 m only when the open wall lies along a long side of the kitchen, covers at least 60% of that side and is at least 1.8 m long; otherwise it stays 2.4 m. An open wall under 1.2 m does not count as open for this rule. An open-plan group is judged on the label's full minimum.
+- min_room_size: each room fits a square of its min edge and has usable area of at least its min area. Minimums in m2 and m: living 15, 3.0; master bedroom 12, 3.0; bedroom 9, 3.0; kitchen 6, 2.4; dining 8, 2.4; bathroom 3.5, 1.5; hallway 2, 0.9; storage 1.5, 0.9; balcony 4, 1.2. A kitchen open to the living room is judged jointly with it: the open component needs the living minimum plus 5 m2, and the kitchen alone needs 3.5 m2. Its width minimum drops from 2.4 m to 1.2 m only when the open wall covers at least 60% of a long side and is at least 1.8 m long. An open wall under 1.2 m does not count as open for this rule. An open-plan group is judged on the label's full minimum.
+- kitchen_ratio: the kitchen's area is at most 0.5 of the living room's (hall arms of the living room included). Swapping kitchen and living labels does not fix a small kitchen.
+- kitchen_access: no bedroom, study or bathroom has a door or open edge onto a kitchen. Fix: a door to an adjacent hallway or living room, then wall for the kitchen door (set_connection, twice).
 - node_in_room (soft): each node lies inside its own room.
-The observation lists min side as the shorter side of the room bounding box. The sensor uses the fitted square, so a bounding box margin is a guide, not the verdict. Read the failing checks first.
+Min side in the observation is the shorter bounding box side. The sensor uses the fitted square, so this is a guide. Read the failing checks first.
 
-Tools. Each call is one step. A rejected step changes nothing; you may try another. Positions and wall coordinates are in Spec units; metres = units times m_per_unit.
+Tools. Each call is one step. A rejected step changes nothing; you may try another. A step that drops a room, or pushes a node out of its own room, is rejected. Positions and wall coordinates are in Spec units; metres = units times m_per_unit.
 - move_node: moves one node inside the boundary. Walls keep their t and follow the node. Boundary, adjacencies, labels and other nodes stay.
-- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives, per candidate line, the current coordinate, the allowed range, a target for the failing room and a limit for each other room on the line (bbox estimates). Use the target and the limits to pick a value in one step. Do not probe with small moves. The sensor is the verdict, so check the result.
-- set_t: sets t of one wall. Use it only to move a single wall. The wall keeps its axis and its two nodes. Nodes do not move. Walls of one line sit at one coordinate.
+- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives each candidate line's coordinate, allowed range, target for the failing room and limits for the other rooms (bbox estimates). Pick a value from them in one step. Do not probe with small moves. The sensor is the verdict.
+- set_t: sets t of one wall. Only for a single wall. The wall keeps its axis and stays between its two nodes (t from 0.02 to 0.98). Nodes do not move. Walls of one line sit at one coordinate.
 - swap_rooms: exchanges the labels of two rooms. Ids, positions, adjacencies and walls stay. Hallway and storage nodes keep their labels. Minimums follow the new label. A bedroom or bathroom label turns open edges into doors; each door needs a shared wall of at least 0.9 m.
 - set_adjacency: adds or removes one adjacency. It sets no connection type. The entry room keeps at least one adjacency.
-- set_connection: changes the type (wall, door, open) of an existing adjacency. Nothing else changes. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
+- set_connection: changes the type (wall, door, open) of an existing adjacency. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
+- assign_cell: gives one grid cell from a neighbour to a room that is too small or too narrow. Use it when a neighbour has area to spare, or when the room is L-shaped and a cell fills it. The digest lists the cells. Prefer a cell that leaves both rooms rectangular.
 - undo_last: drops your last accepted step. It cannot drop the rule's steps.
 - finish: ends the run with status solved, stuck or needs_topology and a reason. The harness checks a solved claim. A failing check, or a room margin under 0.10 m, marks the claim false.
 
-Every call needs a why: one sentence that gives the reason for the call.
+Every call needs a why: one sentence.
 
 No tool edits the boundary, the entrance, edge types or room demands. Budget: 16 tool calls; at most 8 of them undo_last or rejected. Each result shows the new state, checks fixed and broken, the circulation area and its change from the start, and the plan image."""
 
@@ -288,6 +292,7 @@ class Session:
             opts = {"time_budget_s": SEARCH_BUDGET_S, **self.search_opts}
             res = search(self.base_inputs, self.steps, **opts)
             best = res["best"]
+            self.search_result = res
             tr["search"] = {"evaluated": res["evaluated"], "wall_s": res["wall_s"],
                             "exhausted": res["exhausted"],
                             "top": [{"steps": c["steps"], "score": c["score"],
@@ -433,17 +438,44 @@ class Session:
 
 # -- the loop --------------------------------------------------------------------------
 
+def best_partial(res):
+    """The first search candidate (best score first) that passes more checks than the search's
+    start state, breaks none and makes no room size worse (graph_tools.size_worse), or None."""
+    if not res:
+        return None
+
+    def names(s):
+        return {f["sensor"] for f in s["failing"]}
+    s0 = res["start"]["sensors"]
+    for c in res["candidates"]:
+        s = c["sensors"]
+        if s["passed"] > s0["passed"] and names(s) <= names(s0) and not G.size_worse(
+                s0.get("shortfalls"), s.get("shortfalls")):
+            return c
+    return None
+
+
 def run_no_model(base_inputs, case=None, search_opts=None, with_image=False, start_steps=None):
     """Rule and search, no model call (2026-11-20). -> (transcript, session). Status: no_handover
-    (the rule left nothing failing), solved_by_search, or needs_model (the search did not pass;
-    the state is the rule's). `search_opts` goes to placement_search.search (max_candidates,
+    (the rule left nothing failing), solved_by_search, or needs_model (the search did not pass).
+    On needs_model the state is the best partial search result that improves on the rule's state
+    (2026-11-24): more checks pass and no check that passed fails; else the rule's state. `search_opts` goes to placement_search.search (max_candidates,
     time_budget_s, max_depth). `start_steps`: steps already on the plan (edits); the rule starts
     from them and they head the returned steps. `session.state` holds the final plan, sensors and room_edges."""
     S = Session(base_inputs, with_image=with_image, case=case, use_search=True,
                 search_opts=search_opts, start_steps=start_steps)
     first = S.start()
     if first is not None:
-        S.finish_run("needs_model", "rule and search left a failing check; no model call")
+        part = best_partial(getattr(S, "search_result", None))
+        why = "rule and search left a failing check; no model call"
+        if part is not None:
+            S.steps = S.steps + [dict(s) for s in part["steps"]]
+            S.n_rule = S.tr["n_rule_steps"] = len(S.steps)   # steps made in code
+            S.state = G.run_steps(base_inputs, S.steps)
+            S.tr["steps"] = S.steps
+            S.tr["search"]["partial"] = [dict(s) for s in part["steps"]]
+            why += f"; best partial search result kept ({len(part['steps'])} step(s))"
+        S.finish_run("needs_model", why)
     return S.tr, S
 
 

@@ -256,6 +256,18 @@ function outwardNormal(a,b,poly,probe){
 // or into the unit for the entrance. rooms: [{px (polygons in ctx coordinates, as map() returns), kind}].
 // Side tests run in ctx coordinates, so the rooms and the walls cannot disagree on scale.
 const PRIVACY={bedroom:3,master_bedroom:3,study:3,bathroom:3,kitchen:2,storage:2,balcony:1,living:1,dining:1,hallway:0,entrance:0};
+// Sliding door (balcony, 2026-11-24): two panels in the opening, each 55% of the width,
+// one fixed and one sliding, offset 30 mm either side of the wall line.
+function drawSlidingPanels(c,map,start,u,n,w){
+  const pw=w*0.55,off=30;
+  c.lineWidth=1.25;
+  for(const [t0,side] of [[0,1],[w-pw,-1]]){
+    const p0=[start[0]+u[0]*t0+n[0]*off*side,start[1]+u[1]*t0+n[1]*off*side];
+    const p1=[p0[0]+u[0]*pw,p0[1]+u[1]*pw];
+    const [x0,y0]=map(p0),[x1,y1]=map(p1);
+    c.beginPath();c.moveTo(x0,y0);c.lineTo(x1,y1);c.stroke();
+  }
+}
 function drawDoorSymbols(c,geo,map,rooms){
   const kindAt=(pt)=>{const m=map(pt);const r=rooms.find((q)=>pointInPoly(m,q.px));return r?(PRIVACY[r.kind]??1):-1;};
   c.save();
@@ -266,19 +278,7 @@ function drawDoorSymbols(c,geo,map,rooms){
     // The generator's symbols (floorplan_core.doors.door_symbols), already in mm.
     for(const s of geo.doorSyms){
       const hinge=s.hinge,u=s.u,n=s.n,w=s.w;
-      if(s.kind==='sliding'){
-        // Sliding door (balcony, 2026-11-24): two panels in the opening, each 55% of the width,
-        // one fixed and one sliding, offset 30 mm either side of the wall line.
-        const pw=w*0.55,off=30;
-        c.lineWidth=1.25;
-        for(const [t0,side] of [[0,1],[w-pw,-1]]){
-          const p0=[hinge[0]+u[0]*t0+n[0]*off*side,hinge[1]+u[1]*t0+n[1]*off*side];
-          const p1=[p0[0]+u[0]*pw,p0[1]+u[1]*pw];
-          const [x0,y0]=map(p0),[x1,y1]=map(p1);
-          c.beginPath();c.moveTo(x0,y0);c.lineTo(x1,y1);c.stroke();
-        }
-        continue;
-      }
+      if(s.kind==='sliding'){drawSlidingPanels(c,map,hinge,u,n,w);continue;}
       const tip=[hinge[0]+n[0]*w,hinge[1]+n[1]*w],jamb=[hinge[0]+u[0]*w,hinge[1]+u[1]*w];
       const [hx,hy]=map(hinge),[tx,ty]=map(tip),[jx,jy]=map(jamb);
       const r=Math.hypot(jx-hx,jy-hy);
@@ -297,6 +297,7 @@ function drawDoorSymbols(c,geo,map,rooms){
     const L=Math.hypot(b[0]-a[0],b[1]-a[1])||1;
     let u=[(b[0]-a[0])/L,(b[1]-a[1])/L];
     const w=d.width;
+    if(d.kind==='sliding'){drawSlidingPanels(c,map,[d.centre[0]-u[0]*w/2,d.centre[1]-u[1]*w/2],u,[-u[1],u[0]],w);continue;}
     // hinge on the jamb nearer a wall end
     const ca=Math.hypot(d.centre[0]-a[0],d.centre[1]-a[1]),cb=Math.hypot(d.centre[0]-b[0],d.centre[1]-b[1]);
     let hinge;

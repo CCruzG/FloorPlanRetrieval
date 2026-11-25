@@ -15,11 +15,18 @@ Start state: replay of `rule_steps`. At each depth, moves are derived from the c
      each room that fails min_room_size or is under the margin and short on its smaller axis.
   c. set_connection open on an existing adjacency between a room that fails daylight and an
      open-plan partner (kitchen, living, dining), where the tool allows it (not a private room).
+  d. door moves (2026-11-24): for each private room that opens onto a kitchen (kitchen_access), a
+     door to an adjacent hallway or living room plus wall for the kitchen door; one move of two
+     steps. They come first: they answer one failing check exactly.
+  e. assign_cell (2026-11-24): for each room failing min_room_size or kitchen_ratio, each cell a
+     neighbour can give it, smallest first.
 After each move the rule runs (`rule_pass(base_inputs, steps=current)`) and its accepted steps
 are kept. States are deduplicated by (labels, wall t, connections). Expansion order: the
-frontier of each depth is sorted best score first; ties keep generation order.
+frontier of each depth is sorted best score first, without the size shortfall (with it, a swap that
+passes one step later fell behind the candidate cap: test-plate-002 u1, 2026-11-25); ties keep
+generation order.
 
-Score, best first: (gates_pass, sensors passed, fewer rooms under the margin, kitchen joined by
+Score, best first: (gates_pass, sensors passed, smaller size shortfall in m2 (2026-11-25), fewer rooms under the margin, kitchen joined by
 an open edge to a living or dining primary, smaller circulation area, fewer steps). A candidate
 passes when gates_pass is true and no room is under the margin (placement_agent._tight_rooms,
 plan and spec given). Stops on time, candidate count or exhaustion, and after the first depth that holds a
@@ -29,7 +36,7 @@ import time
 
 from . import graph_tools as G
 from .placement_agent import _tight_rooms
-from .placement_digest import EPS, _candidates, circulation_m2, line_target
+from .placement_digest import CELL_SENSORS, EPS, _candidates, circulation_m2, donor_cells, line_target
 from .placement_rule import rule_pass
 
 OPEN_PARTNERS = {"kitchen", "living", "dining"}
@@ -90,7 +97,8 @@ def _key(spec):
                       for e in spec.get("adjacencies") or [] for w in e.get("walls") or []))
     cons = tuple(sorted((str(e["u"]), str(e["v"]), e.get("connection", 0))
                         for e in spec.get("adjacencies") or []))
-    return labels, ts, cons
+    cells = tuple(sorted((o["cell"], o["to"]) for o in spec.get("cell_overrides") or []))
+    return labels, ts, cons, cells
 
 
 def _score(state, n_steps):
@@ -100,9 +108,10 @@ def _score(state, n_steps):
     joined = _joined(state["spec"])
     circ = circulation_m2(state["observation"])
     gates = bool(s["gates_pass"])
-    key = (not gates, -int(s["passed"]), len(tight), not joined, circ, n_steps)
+    short = G.total_shortfall(G.size_shortfalls(state["sensors"]))
+    key = (not gates, -int(s["passed"]), round(short, 1), len(tight), not joined, circ, n_steps)
     score = {"gates_pass": gates, "sensors_passed": int(s["passed"]), "sensors_total": int(s["total"]),
-             "rooms_under_margin": len(tight), "kitchen_joined": joined,
+             "size_shortfall_m2": short, "rooms_under_margin": len(tight), "kitchen_joined": joined,
              "circulation_m2": circ, "n_steps": n_steps}
     return key, score, gates and not tight
 
@@ -192,6 +201,61 @@ def _open_moves(state):
     return out
 
 
+def _door_moves(state):
+    """One move (a list of steps) per (room failing kitchen_access, adjacent hallway, then living
+    or dining node): door to that node, wall for each kitchen door. When the room already has a
+    door to such a node, the move is only the wall. With several failing rooms, a move that
+    takes the first option of each comes first."""
+    chk = next((c for c in state["sensors"]["checks"] if c["sensor"] == "kitchen_access"), None)
+    if not chk or chk["ok"]:
+        return []
+    spec = state["spec"]
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    rank = {"hallway": 0, "corridor": 0, "entrance": 0, "living": 1, "dining": 1}
+    conn = {}
+    for e in spec.get("adjacencies") or []:
+        u, v = str(e["u"]), str(e["v"])
+        conn.setdefault(u, {})[v] = conn.setdefault(v, {})[u] = e.get("connection", 0)
+
+    def step(a, b, t):
+        return {"tool": "set_connection", "params": {"u": min(a, b), "v": max(a, b), "type": t}}
+    by_room = {}
+    for rid, kid in chk.get("pairs") or []:
+        by_room.setdefault(str(rid), []).append(str(kid))
+    out, first = [], []
+    for rid, kitchens in sorted(by_room.items()):
+        walls = [step(rid, k, "wall") for k in kitchens if conn.get(rid, {}).get(k)]
+        partners = sorted((rank[_label(nodes[b])], b) for b in conn.get(rid, {})
+                          if b in nodes and _label(nodes[b]) in rank)
+        if any(conn[rid][b] for _, b in partners):
+            opts = [walls]
+        else:
+            opts = [[step(rid, b, "door")] + walls for _, b in partners]
+        opts = [o for o in opts if o]
+        out += opts
+        first.append(opts[0] if opts else None)
+    if len(first) > 1 and all(first):     # every failing room's first option, as one move
+        out.insert(0, [s for o in first for s in o])
+    return out
+
+
+def _cell_moves(state):
+    """assign_cell for each cell a neighbour can give to a room failing min_room_size or
+    kitchen_ratio, smallest cell first. A kitchen over the ratio does not receive."""
+    obs, by = state["observation"], {}
+    for c in state["sensors"]["checks"]:
+        if not c["ok"] and c["sensor"] in CELL_SENSORS:
+            for r in c.get("failing_rooms") or []:
+                by.setdefault(str(r), set()).add(c["sensor"])
+    out = []
+    for rid, why in by.items():
+        lab = (obs["rooms"].get(rid) or {}).get("label")
+        if lab is None or (why == {"kitchen_ratio"} and lab == "kitchen"):
+            continue
+        out += [(c["area_m2"], cid, rid) for cid, c in donor_cells(obs, rid)]
+    return [{"tool": "assign_cell", "params": {"cell": cid, "to": rid}} for _, cid, rid in sorted(out)]
+
+
 def _passing(state):
     return {c["sensor"] for c in state["sensors"]["checks"] if c["ok"]}
 
@@ -216,7 +280,8 @@ def _repair(base_inputs, steps, max_rounds=3):
         done = False
         for mv in _line_moves(cur, only):
             new = G.run_steps(base_inputs, steps + [mv])
-            if new["stopped_at"] is not None or _passing(cur) - _passing(new):
+            if (new["stopped_at"] is not None or _passing(cur) - _passing(new)
+                    or G.size_worse(G.size_shortfalls(cur["sensors"]), G.size_shortfalls(new["sensors"]))):
                 continue
             _, _, t2 = _failing(new)
             w2 = min((m["side_margin_m"] for m in t2.values()), default=1.0)
@@ -232,8 +297,11 @@ def _repair(base_inputs, steps, max_rounds=3):
 
 
 def moves(state):
-    """Moves derived from `state` (a run_steps result), in a fixed order: swaps, lines, opens."""
-    return _swap_moves(state) + _line_moves(state) + _open_moves(state)
+    """Moves derived from `state` (a run_steps result), in a fixed order: doors, swaps, lines,
+    opens, cells. A move is one step, or a list of steps. Cells come last: earlier, they used up
+    the candidate cap before a swap that passes (test-plate-002 u1, 2026-11-24)."""
+    return (_door_moves(state) + _swap_moves(state) + _line_moves(state) + _open_moves(state)
+            + _cell_moves(state))
 
 
 def _notes(state, steps_new):
@@ -250,6 +318,7 @@ def _notes(state, steps_new):
 def _summary(state):
     s = G._summary(state["sensors"])
     return {"passed": s["passed"], "total": s["total"], "gates_pass": s["gates_pass"],
+            "shortfalls": s["shortfalls"],
             "failing": [{"sensor": c["sensor"], "failing_rooms": [str(r) for r in c["failing_rooms"]]}
                         for c in s["failing"]]}
 
@@ -275,7 +344,7 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
                 if over():
                     stop = True
                     break
-                rsteps, new = _repair(base_inputs, steps + [mv])
+                rsteps, new = _repair(base_inputs, steps + (mv if isinstance(mv, list) else [mv]))
                 if new is None:
                     rejected += 1
                     continue
@@ -291,7 +360,7 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
                         "passes": passes, "improves": key < skey, "notes": _notes(new, added),
                         "depth": depth}
                 out.append((key, len(out), cand))
-                nxt.append((key, rp["steps"], new))
+                nxt.append((key[:2] + key[3:], rp["steps"], new))
             if stop:
                 break
         if stop:

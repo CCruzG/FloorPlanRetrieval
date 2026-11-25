@@ -149,6 +149,16 @@ def _components(obs, spec):
     return [sorted(m) for m in comps.values() if len(m) > 1]
 
 
+CELL_SENSORS = {"min_room_size", "kitchen_ratio"}
+
+
+def donor_cells(obs, rid):
+    """Cells a neighbour can give to node `rid`: [(cell id, cell)], smallest first."""
+    return sorted(((k, c) for k, c in (obs.get("cells") or {}).items()
+                   if rid in c["touches"] and not c["has_node"] and c["owner"] in obs["rooms"]),
+                  key=lambda kc: (kc[1]["area_m2"], kc[0]))
+
+
 def observe_digest(obs, handover=None, spec=None, start_circ_m2=None):
     rooms = obs["rooms"]
     sens = obs["sensors"]
@@ -195,6 +205,12 @@ def observe_digest(obs, handover=None, spec=None, start_circ_m2=None):
             L.append("  line guidance (metres; targets and limits are bbox estimates, the sensor "
                      "is the verdict):")
             L.extend(_line_guidance(obs, rid, r, axis, cands))
+        if any(f["sensor"] in CELL_SENSORS for f in r["failing"]):
+            near = donor_cells(obs, rid)
+            L.append("  cells a neighbour can give (assign_cell)" + ("" if near else ": none"))
+            for cid, c in near:
+                L.append(f"    {cid} {_n(c['size_m'][0])} x {_n(c['size_m'][1])} m, {_n(c['area_m2'])} m2, "
+                         f"from {c['owner']} ({rooms[c['owner']]['label']})")
     comps = _components(obs, spec)
     L.append("")
     L.append("OPEN COMPONENTS" + ("" if comps else ": none"))

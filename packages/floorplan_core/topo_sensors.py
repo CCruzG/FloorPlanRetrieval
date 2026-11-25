@@ -44,7 +44,7 @@ from packages.floorplan_core.topo_signature import (
 )
 from packages.floorplan_core.room_norms import (
     MINIMUM_SIZES, SCALE,
-    OPEN_KITCHEN_AREA_MM2, OPEN_KITCHEN_WIDTH_MM, OPEN_KITCHEN_LONG_SIDE_COVER,
+    KITCHEN_LIVING_MAX_RATIO, OPEN_KITCHEN_AREA_MM2, OPEN_KITCHEN_WIDTH_MM, OPEN_KITCHEN_LONG_SIDE_COVER,
     OPEN_KITCHEN_LONG_SIDE_WALL_MM, OPEN_COMPONENT_ALLOWANCE_MM2,
     OPEN_EDGE_MIN_WALL_COMMON_MM,
 )
@@ -852,7 +852,13 @@ def check_min_room_size(ctx):
                 "detail": "no room polygons — skipped", "skipped": True}
     mm = ctx["mm"]
     failing, details, skipped, worst = [], [], [], None
+    short = {}      # label -> [m2 short]: how far each failing room is from its minimum
     pinched, slivers = [], []
+
+    def _short(label, req, edge_mm, usable_mm2):
+        """Larger of the usable-area deficit and the part of the min-edge square that does not fit."""
+        sq = req["min_edge"] ** 2 - min(edge_mm, req["min_edge"]) ** 2
+        short.setdefault(label, []).append(round(max(req["area"] - usable_mm2, sq, 0.0) / 1e6, 3))
     # 1 mm of slack on each square: the solver places spans at exactly min_edge,
     # and float error must not read as a violation
     use_units = (USABLE_WIDTH_MM - 1.0) / mm
@@ -947,6 +953,7 @@ def check_min_room_size(ctx):
         # 0.01 m² area tolerance (float error)
         if m_edge < -1.0 or m_area < -1e4:
             failing.append(rid)
+            _short(ctx["label_by_id"].get(rid), req, edge_mm, usable_mm2)
             details.append(f"{_nm(ctx, rid)}: edge {round(edge_mm)}mm"
                            f"/{req['min_edge']}, usable area {usable_mm2 / 1e6:.2f}m²"
                            f"/{req['area'] / 1e6:.2f} (of {area_mm2 / 1e6:.2f})")
@@ -970,6 +977,7 @@ def check_min_room_size(ctx):
             for r in (lrid, krid):
                 if r not in failing:
                     failing.append(r)
+            _short("living", creq, edge_mm, usable_mm2)
             details.append(f"{_nm(ctx, lrid)} + {_nm(ctx, krid)} (open component): edge "
                            f"{round(edge_mm)}mm/{creq['min_edge']}, usable area "
                            f"{usable_mm2 / 1e6:.2f}m²/{need / 1e6:.2f} (of {area_mm2 / 1e6:.2f})")
@@ -983,7 +991,8 @@ def check_min_room_size(ctx):
         detail += f" (no MINIMUM_SIZES entry, skipped: {_nms(ctx, skipped)})"
     return {"ok": ok, "failing_rooms": failing,
             "margin": 0.0 if worst is None else worst, "detail": detail,
-            "pinched_rooms": pinched, "kitchen_rules": kitchen_rules}
+            "pinched_rooms": pinched, "kitchen_rules": kitchen_rules,
+            "shortfalls": {k: sorted(v, reverse=True) for k, v in sorted(short.items())}}
 
 
 # ── node-in-room (soft, diagnostic) ─────────────────────────────────────────────
@@ -1005,6 +1014,91 @@ def check_node_in_room(ctx):
             "detail": detail}
 
 
+# ── kitchen sensors (Camilo 2026-11-24) ─────────────────────────────────────────
+
+def check_kitchen_ratio(ctx):
+    """The kitchen's area is at most KITCHEN_LIVING_MAX_RATIO of the living room's. Closes the
+    gap in min_room_size, where an open living room is judged jointly with its kitchen, so
+    swapping their labels changes nothing. Living = every member of a room whose primary (or
+    whole) node is living, hall arms included, as the corpus measure counts them. Kitchen =
+    rooms labelled kitchen (a kitchen's hall arms are hallway and do not count). Skipped when
+    either is missing. margin = limit - ratio."""
+    heads = {}
+    for rid in ctx["poly_by_id"]:
+        if not (isinstance(rid, str) and "/" in rid) or rid.endswith("/primary"):
+            heads[_group_base(rid)] = (rid, ctx["label_by_id"].get(rid))
+
+    def area(rid):
+        return SPoly(ctx["poly_by_id"][rid]).buffer(0).area * ctx["mm"] ** 2 / 1e6
+    living = kitchen = 0.0
+    kit_ids, liv_ids = [], []
+    for rid in ctx["poly_by_id"]:
+        head, lab = heads.get(_group_base(rid), (rid, ctx["label_by_id"].get(rid)))
+        if lab == "living":
+            living += area(rid)
+            if head not in liv_ids:
+                liv_ids.append(head)
+        elif ctx["label_by_id"].get(rid) == "kitchen":
+            kitchen += area(rid)
+            kit_ids.append(rid)
+    if living <= 0 or kitchen <= 0:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no kitchen or no living room — skipped"}
+    ratio = kitchen / living
+    ok = ratio <= KITCHEN_LIVING_MAX_RATIO + 1e-6
+    return {"ok": ok, "failing_rooms": [] if ok else kit_ids + liv_ids,
+            "margin": round(KITCHEN_LIVING_MAX_RATIO - ratio, 4), "ratio": round(ratio, 4),
+            "detail": f"kitchen {kitchen:.1f} m² / living {living:.1f} m² = {ratio:.2f} "
+                      f"(max {KITCHEN_LIVING_MAX_RATIO})"}
+
+
+KITCHEN_ACCESS_SUBJECTS = {"bedroom", "master_bedroom", "study", "bathroom"}
+
+
+def check_kitchen_access(ctx):
+    """No bedroom, study or bathroom has a door (or open edge) onto a kitchen. Corpus: 0.2% of
+    bedrooms, 0.8% of bathrooms. failing_rooms = the private rooms; `pairs` = [room, kitchen]."""
+    lab = ctx["label_by_id"]
+    pairs = [[rid, nb] for rid in lab if lab[rid] in KITCHEN_ACCESS_SUBJECTS
+             for nb in sorted(ctx["door_adj"].get(rid, ()), key=str) if lab.get(nb) == "kitchen"]
+    failing = list(dict.fromkeys(p[0] for p in pairs))
+    detail = "no private room opens onto a kitchen" if not pairs else "; ".join(
+        f"{_nm(ctx, r)} opens onto {_nm(ctx, k)}" for r, k in pairs)
+    return {"ok": not pairs, "failing_rooms": failing, "margin": -float(len(failing)),
+            "detail": detail, "pairs": pairs}
+
+
+# ── programme (Camilo 2026-11-25) ───────────────────────────────────────────────
+
+def check_programme(ctx):
+    """Every room of the retrieved plan is still there. The retrieved rooms are the Spec's whole and
+    primary nodes (no tool adds or removes a node; hall arms, nooks and storage parts are parts of a
+    room). A room is there when its node has a polygon with area. Counted per label as well, so a
+    plan that keeps the ids but loses a kitchen fails. It does not compare with the requested
+    programme. Skipped without a Spec. margin = -(rooms missing)."""
+    nodes = [n for n in (ctx.get("spec") or {}).get("nodes") or []
+             if (n.get("kind") or "whole") in ("whole", "primary")]
+    if not nodes:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no spec nodes — skipped"}
+    have = {str(r): SPoly(p).buffer(0).area * ctx["mm"] ** 2 for r, p in ctx["poly_by_id"].items()}
+    missing = [n for n in nodes if have.get(str(n["id"]), 0.0) < 1e4]      # 0.01 m2
+    want, got = {}, {}
+    for n in nodes:
+        lab = _label(n)
+        want[lab] = want.get(lab, 0) + 1
+    ids = {str(n["id"]) for n in nodes}
+    for rid, lab in ctx["label_by_id"].items():
+        if str(rid) in ids and have.get(str(rid), 0.0) >= 1e4:
+            got[lab] = got.get(lab, 0) + 1
+    lost = {k: (want[k], got.get(k, 0)) for k in sorted(want) if got.get(k, 0) < want[k]}
+    ok = not missing and not lost
+    detail = f"all {len(nodes)} rooms of the retrieved plan are realised" if ok else \
+        "missing: " + ", ".join(f"{k} {g} of {w}" for k, (w, g) in lost.items())
+    return {"ok": ok, "failing_rooms": [n["id"] for n in missing],
+            "margin": -float(max(len(missing), sum(w - g for w, g in lost.values()))), "detail": detail}
+
+
 # ── registry: (name, fn, kind). Order = report order. ───────────────────────────
 # Order = hierarchy of hardness (most binding first). boundary_capacity leads: it
 # is the one constraint a move inside the unit cannot relax — the only release is to
@@ -1013,12 +1107,15 @@ def check_node_in_room(ctx):
 # move that rearranges or re-dimensions rooms.
 REGISTRY = [
     ("boundary_capacity", check_boundary_capacity, "hard"),
+    ("programme",        check_programme,        "hard"),
     ("reachability",     check_reachability,     "hard"),
     ("access_typed",     check_access_typed,     "hard"),
     ("entrance_valid",   check_entrance_valid,   "hard"),
     ("daylight",         check_daylight,         "hard"),
     ("room_depth",       check_room_depth,       "hard"),
     ("min_room_size",    check_min_room_size,    "hard"),
+    ("kitchen_ratio",    check_kitchen_ratio,    "hard"),
+    ("kitchen_access",   check_kitchen_access,   "hard"),
     ("node_in_room",     check_node_in_room,     "soft"),
 ]
 
@@ -1027,7 +1124,10 @@ REGISTRY = [
 # plan, before /generate) the polygons are the SOURCE plan's, not geometry in the
 # target boundary, so these say nothing about the design yet — layer="topology"
 # skips them.
-GEOMETRIC_SENSORS = {"room_depth", "min_room_size", "node_in_room"}
+# kitchen_access reads doors only, but retrieved plans carry RPlan graph edges that record
+# doors between rooms touching at a corner (see tools/curate_corpus.py), so it waits for the
+# realised plan too.
+GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "node_in_room"}
 # Pre-geometry feasibility questions, asked of the retrieved plan only. Once
 # geometry exists the realised result is judged directly (D26 daylight, D24 size):
 # boundary_capacity pins each daylight room's min width to ONE edge, so a room

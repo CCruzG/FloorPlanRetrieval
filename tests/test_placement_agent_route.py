@@ -57,13 +57,15 @@ def test_replay_matches_transcript(client, body, recorded):
     d = r.get_json()
     assert d["status"] == "solved" and d["steps"] == recorded["steps"]
     assert d["n_rule_steps"] == recorded["n_rule_steps"]
-    assert d["final_sensors"] == recorded["final_sensors"]  # replayed, not copied
+    # replayed, not copied; the transcript was recorded with 7 sensors, there are 10 since 2026-11-25
+    rf = recorded["final_sensors"]
+    assert d["final_sensors"] == {**rf, "passed": rf["passed"] + 3, "total": rf["total"] + 3, "shortfalls": {}}
     assert d["sensors_before"]["passed"] < d["sensors_before"]["total"]
     assert d["turns"] and all(set(t) == {"tool", "params", "why", "accepted", "summary"}
                               for t in d["turns"])
     # the returned steps through /graph_tools/run give the same sensors
     g = client.post("/graph_tools/run", json={**body, "steps": d["steps"]}).get_json()
-    assert g["sensors"]["summary"]["passed"] == recorded["final_sensors"]["passed"]
+    assert g["sensors"]["summary"]["passed"] == d["final_sensors"]["passed"]
     assert g["stopped_at"] is None
 
 

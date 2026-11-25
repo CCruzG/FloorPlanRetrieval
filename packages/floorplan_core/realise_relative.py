@@ -15,6 +15,7 @@ stays generate._realise. Steps, all procedural:
   c. Assignment, a port of apps/web/src/grid-test.js computeCells: each node seeds the cell
      that contains it (ties to the lower node id); every other cell goes to the nearest node by
      centre distance (ties to the lower id). Ids are ordered as strings.
+     Then the cells given by the tool assign_cell (spec["cell_overrides"], apply_overrides).
   d. Room = union of its cells, clipped to the boundary, largest piece kept.
      report.split_regions: nodes with extra pieces. report.dropped: nodes with no cell.
   e. Edges: adjacency from the polygons (shared boundary longer than 1e-7), then
@@ -63,8 +64,13 @@ def _point_in_poly(poly, x, y):
 
 
 def line_coordinates(spec, boundary=None):
-    """Step a. -> {"x": [coordinate], "y": [coordinate]}: free lines only, sorted, with the
-    boundary-merged lines removed.
+    """tagged_lines without the line ids. -> {"x": [coordinate], "y": [coordinate]}, sorted."""
+    return {a: sorted(c for c, _ in v) for a, v in tagged_lines(spec, boundary).items()}
+
+
+def tagged_lines(spec, boundary=None):
+    """Step a. -> {"x": [(coordinate, line id)], "y": ...}: free lines only, sorted, with the boundary-merged lines
+    removed.
 
     Rule, as the grid test tab (relative_grid.place_lines, grid-test.js placeLines):
       group with `coord` on every wall (Spec from attach_walls):
@@ -95,7 +101,7 @@ def line_coordinates(spec, boundary=None):
             ai = 0 if w["axis"] == "x" else 1
             g.append((coord, pu[ai] + float(w["t"]) * (pv[ai] - pu[ai]), fixed))
     out = {"x": [], "y": []}
-    for (axis, _line), ws in groups.items():
+    for (axis, line), ws in groups.items():
         if not ws:
             continue
         ai = 0 if axis == "x" else 1
@@ -114,7 +120,7 @@ def line_coordinates(spec, boundary=None):
             c = sum(v for _c0, v in movers) / len(movers)
             if near(c):
                 continue
-        out[axis].append(c)
+        out[axis].append((c, str(line)))
     return {a: sorted(v) for a, v in out.items()}
 
 
@@ -155,6 +161,86 @@ def assign_cells(boundary, xs, ys, node_pos):
     return {c: (ids[k] if k >= 0 else None) for c, k in owner.items()}, ids
 
 
+def grid_tags(spec, boundary=None):
+    """Line name of every grid coordinate -> {axis: {name: coordinate}}. A free line has its line
+    id; a boundary coordinate is "<axis>b<k>", k its rank on the axis."""
+    boundary = boundary if boundary is not None else spec["boundary"]
+    out = {}
+    for ai, (axis, lines) in enumerate(tagged_lines(spec, boundary).items()):
+        out[axis] = {name: c for c, name in lines}
+        for k, c in enumerate(_dedupe_sorted([float(p[ai]) for p in boundary])):
+            out[axis][f"{axis}b{k}"] = c
+    return out
+
+
+def cell_id(tags, x0, x1, y0, y1):
+    """Name of a cell by the four lines around it: "<x lo>:<x hi>,<y lo>:<y hi>". Where lines
+    coincide the boundary name is used, then the lower line id."""
+    def name(axis, c):
+        hits = [n for n, v in tags[axis].items() if abs(v - c) <= CELL_EPS]
+        return min(hits, key=lambda n: (not n.startswith(axis + "b"), n))
+    return f"{name('x', x0)}:{name('x', x1)},{name('y', y0)}:{name('y', y1)}"
+
+
+def apply_overrides(owner, xs, ys, node_pos, spec):
+    """Cells given to a node by the tool assign_cell (spec["cell_overrides"], [{cell, to}], in
+    order), on top of the automatic assignment. The named lines bound the cell, so it follows
+    them; a line that has moved in between splits it, and both parts go to the node. A cell that
+    holds a node keeps its owner. -> (owner, [overrides not applied])."""
+    ovs = spec.get("cell_overrides") or []
+    if not ovs:
+        return owner, []
+    tags = grid_tags(spec)
+    nx, ny = len(xs) - 1, len(ys) - 1
+    seeds = set()
+    for p in node_pos.values():
+        for i in range(nx):
+            for j in range(ny):
+                if xs[i] <= p[0] < xs[i + 1] and ys[j] <= p[1] < ys[j + 1]:
+                    seeds.add((i, j))
+    owner, missed = dict(owner), []
+    for o in ovs:
+        try:
+            (x0, x1), (y0, y1) = [[tags[a][n] for n in part.split(":")]
+                                  for a, part in zip("xy", o["cell"].split(","))]
+        except KeyError:
+            missed.append(dict(o))
+            continue
+        hit = False
+        for (i, j) in owner:
+            cx, cy = (xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0
+            if x0 < cx < x1 and y0 < cy < y1 and (i, j) not in seeds and o["to"] in node_pos:
+                owner[(i, j)] = o["to"]
+                hit = True
+        if not hit:
+            missed.append(dict(o))
+    return owner, missed
+
+
+def cell_table(spec):
+    """The grid cells of a Spec, after the overrides -> {cell id: {i, j, owner, has_node,
+    size (w, h), box, touches: [owners of the edge-adjacent cells]}}. Spec units."""
+    boundary = [[float(p[0]), float(p[1])] for p in spec["boundary"]]
+    free = line_coordinates(spec, boundary)
+    xs = _dedupe_sorted(free["x"] + [p[0] for p in boundary])
+    ys = _dedupe_sorted(free["y"] + [p[1] for p in boundary])
+    node_pos = {str(n["id"]): [float(n["pos"][0]), float(n["pos"][1])]
+                for n in spec.get("nodes", []) if n.get("pos")}
+    owner, _ = assign_cells(boundary, xs, ys, node_pos)
+    owner, _ = apply_overrides(owner, xs, ys, node_pos, spec)
+    tags = grid_tags(spec, boundary)
+    out = {}
+    for (i, j), own in sorted(owner.items()):
+        near = {owner.get((i + a, j + b)) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))}
+        out[cell_id(tags, xs[i], xs[i + 1], ys[j], ys[j + 1])] = {
+            "i": i, "j": j, "owner": own,
+            "has_node": any(xs[i] <= p[0] < xs[i + 1] and ys[j] <= p[1] < ys[j + 1]
+                            for p in node_pos.values()),
+            "size": (xs[i + 1] - xs[i], ys[j + 1] - ys[j]),
+            "touches": sorted(n for n in near if n is not None and n != own)}
+    return out
+
+
 def _strip(e):
     return {k: v for k, v in e.items() if k != "walls"}
 
@@ -178,6 +264,7 @@ def realise(spec, options=None):
     id_of = {str(n["id"]): n["id"] for n in nodes}
     label_of = {str(n["id"]): n["label"] for n in nodes}
     owner, _ids = assign_cells(boundary, xs, ys, node_pos)
+    owner, missed_overrides = apply_overrides(owner, xs, ys, node_pos, spec)
 
     # d: polygons
     bpoly = SPoly(boundary)
@@ -274,6 +361,7 @@ def realise(spec, options=None):
         "feasible": feasible,
         "report": {
             "realiser": "relative",
+            **({"cell_overrides_missed": missed_overrides} if missed_overrides else {}),
             "doors_unplaced": doors_unplaced,
             "windows_unplaced": windows_unplaced,
             "windows_below_d26": windows_below_d26,

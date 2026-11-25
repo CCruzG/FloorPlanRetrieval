@@ -35,6 +35,11 @@ MINIMUM_SIZES: dict[str, dict] = {
 }
 
 
+# ── kitchen rules (Camilo 2026-11-24; corpus: tools/corpus_kitchen_checks.py) ──
+# Kitchen area / living-room area (whole room, hall arms included). Over 0.5 in 0.49% of
+# 74,276 curated RPlan plans (3.5% of the 1-bedroom plans).
+KITCHEN_LIVING_MAX_RATIO = 0.5
+
 # ── open-kitchen rules (decided 2026-11-19; D24, check_min_room_size) ─────────
 # Open edge = the daylight test (connection 2 or separation open). MINIMUM_SIZES
 # is unchanged: the living minimum stays 15 m2 / 3.0 m.

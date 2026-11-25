@@ -1,0 +1,12 @@
+{
+  "name": "Three new hard geometry sensors against the acdd24b baseline: kitchen_ratio and kitchen_access (Camilo 2026-11-24, see kitchen_sensors.json) and programme (Camilo 2026-11-25: every room of the retrieved plan is realised, counted per label). The sensor total goes from 7 to 10, so passed counts rise by up to 3 per plan; no existing sensor may change its verdict (checked per plan apart from the gate). Same commit: t range 0-1 for set_t and set_line, step guard, size shortfall in the search; these are relative-chain tools the placement and round-trip gates do not run",
+  "written_before_code": true,
+  "may_move": {
+    "sensors_passed": {"direction": "better", "max": null},
+    "passed": {"direction": "better", "max": null},
+    "gen_passed_mean": {"direction": "better", "max": null},
+    "src_passed_mean": {"direction": "better", "max": null},
+    "plans_regressed": {"direction": "worse", "max": null}
+  },
+  "must_improve": {}
+}

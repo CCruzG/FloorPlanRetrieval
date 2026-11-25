@@ -1,0 +1,12 @@
+{
+  "name": "Two new hard geometry sensors (Camilo 2026-11-24): kitchen_ratio (kitchen at most 0.5 of the living room) and kitchen_access (no bedroom, study or bathroom door onto a kitchen). The sensor total goes from 7 to 9, so passed counts rise by up to 2 per plan; no existing sensor may change its verdict (checked per plan apart from the gate)",
+  "written_before_code": true,
+  "may_move": {
+    "sensors_passed": {"direction": "better", "max": null},
+    "passed": {"direction": "better", "max": null},
+    "gen_passed_mean": {"direction": "better", "max": null},
+    "src_passed_mean": {"direction": "better", "max": null},
+    "plans_regressed": {"direction": "worse", "max": null}
+  },
+  "must_improve": {}
+}

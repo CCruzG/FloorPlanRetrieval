@@ -66,7 +66,7 @@ MODES = [False, "cpsat", "cpsat_dim"]
 # (id prefix before "/") before edges and order are measured.
 RUNS = [(m, ex) for ex in (False, True) for m in MODES]
 SENSOR_NAMES = ["reachability", "access_typed", "entrance_valid", "daylight",
-                "room_depth", "min_room_size", "node_in_room"]
+                "room_depth", "min_room_size", "programme", "kitchen_ratio", "kitchen_access", "node_in_room"]
 
 OUT_DIR = REPO_ROOT / "data" / "outputs" / "diagnostics"
 
