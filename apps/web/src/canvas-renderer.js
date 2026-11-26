@@ -1380,6 +1380,8 @@ export function createCanvasRenderer({
           const liftPolyAll=(floorPlate.cores||[]).map((k)=>k.lift_polygon).find(Boolean)||null;
           if(core.stair_polygon){
             drawStairBox(core.stair_polygon,liftPolyAll?polyCentre(liftPolyAll):null);
+            const [scx,scy]=t(polyCentre(core.stair_polygon));
+            drawLabel(c,'STAIR',scx,scy+4/curZoom);
           }
           if(core.lift_polygon){
             drawLiftBox(core.lift_polygon);
