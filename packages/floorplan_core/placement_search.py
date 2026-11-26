@@ -18,6 +18,12 @@ Start state: replay of `rule_steps`. At each depth, moves are derived from the c
   d. door moves (2026-11-24): for each private room that opens onto a kitchen (kitchen_access), a
      door to an adjacent hallway or living room plus wall for the kitchen door; one move of two
      steps. They come first: they answer one failing check exactly.
+  f. balcony_access (2026-11-25): for a balcony failing it, a door to a touching living, dining,
+     hallway or bedroom node plus wall for its bathroom door; or open a kitchen it has a door to,
+     to living or dining. First in the order.
+  g. kitchen opening (2026-11-25): KIT open to a hallway and walled from living or dining (>= 1.2 m,
+     `topo_sensors.kitchen_open_gaps`): open KIT to that node. Guarded: accepted only when no check
+     that passes breaks and the size shortfall is not worse.
   e. assign_cell (2026-11-24): for each room failing min_room_size or kitchen_ratio, each cell a
      neighbour can give it, smallest first.
 After each move the rule runs (`rule_pass(base_inputs, steps=current)`) and its accepted steps
@@ -37,11 +43,15 @@ import time
 from . import graph_tools as G
 from .placement_agent import _tight_rooms
 from .placement_digest import CELL_SENSORS, EPS, _candidates, circulation_m2, donor_cells, line_target
+from .room_norms import DOOR_MIN_WALL_MM, HALL_CLEAR_MM
 from .placement_rule import rule_pass
 
 OPEN_PARTNERS = {"kitchen", "living", "dining"}
 SKIP_SWAP = {"hallway", "storage"}
 JOIN_PARTNERS = {"living", "dining"}
+# line_target adds TARGET_M (0.11 m) to the minimum edge; the hall needs only 10 mm over the clear width
+G_TARGET_FIX = 0.10
+GEOMETRY_ONLY = {"door_fits", "hall_width", "entrance_clear"}
 
 
 def _label(n):
@@ -120,8 +130,9 @@ def _swap_moves(state):
     spec = state["spec"]
     fail, tight_rooms, _ = _failing(state)
     bad = set(tight_rooms)
-    for rooms in fail.values():
-        bad |= rooms
+    for name, rooms in fail.items():
+        if name not in GEOMETRY_ONLY:      # a label swap cannot change a wall length, a hall or the entrance
+            bad |= rooms
     rn = _room_nodes(spec)
     ids = [r for r in rn if _label(rn[r]) not in SKIP_SWAP]
     out, seen = [], set()
@@ -201,6 +212,75 @@ def _open_moves(state):
     return out
 
 
+def _conn_map(spec):
+    conn = {}
+    for e in spec.get("adjacencies") or []:
+        u, v = str(e["u"]), str(e["v"])
+        conn.setdefault(u, {})[v] = conn.setdefault(v, {})[u] = e.get("connection", 0)
+    return conn
+
+
+def _step(a, b, t):
+    return {"tool": "set_connection", "params": {"u": min(a, b), "v": max(a, b), "type": t}}
+
+
+BALCONY_DOOR_RANK = {"living": 0, "dining": 1, "hallway": 2, "corridor": 2, "bedroom": 3,
+                     "master_bedroom": 3, "study": 3}
+
+
+def _balcony_moves(state):
+    """For each balcony failing balcony_access (2026-11-25): a door to a touching living, dining,
+    hallway or bedroom node (realised shared wall >= 1.0 m, the door minimum; order living, dining, hallway,
+    bedrooms) plus a wall for each of its bathroom doors, as one move. Then the kitchen route:
+    a kitchen the balcony has a door to, opened to a touching living or dining node (>= 1.2 m)."""
+    chk = next((c for c in state["sensors"]["checks"] if c["sensor"] == "balcony_access"), None)
+    if not chk or chk["ok"]:
+        return []
+    spec, plan = state["spec"], state["plan"]
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    room_of = _room_of(spec)
+    conn = _conn_map(spec)
+    doors, kitchens = [], []
+    for b in sorted(str(r) for r in chk.get("failing_rooms") or []):
+        if b not in nodes:
+            continue
+        walls = [_step(b, n, "wall") for n in sorted(conn.get(b, {}))
+                 if conn[b][n] and n in nodes and _label(nodes[n]) == "bathroom"]
+        cands = []
+        for n, c in conn.get(b, {}).items():
+            if n not in nodes or room_of[n] == room_of[b] or c:
+                continue
+            rank = BALCONY_DOOR_RANK.get(_label(nodes[n]))
+            if rank is None or G.connection_wall_problem(spec, plan, {"u": b, "v": n, "type": "door"}):
+                continue
+            cands.append((rank, n))
+        doors += [[_step(b, n, "door")] + walls for _, n in sorted(cands)]
+        for n, c in sorted(conn.get(b, {}).items()):
+            if not c or n not in nodes or _label(nodes[n]) != "kitchen":
+                continue
+            for m, cm in sorted(conn.get(n, {}).items()):
+                if (m in nodes and _label(nodes[m]) in JOIN_PARTNERS and cm != 2
+                        and room_of[m] != room_of[n]
+                        and not G.connection_wall_problem(spec, plan, {"u": n, "v": m, "type": "open"})):
+                    kitchens.append([_step(n, m, "open")])
+    return doors + kitchens
+
+
+def _kitchen_open_moves(state):
+    """KIT open to a hallway and walled from a living or dining node it touches by >= 1.2 m
+    (topo_sensors.kitchen_open_gaps): open KIT to that node. Offered even when daylight passes;
+    the search accepts it only when no passing check breaks and the size shortfall is not worse."""
+    from .topo_sensors import kitchen_open_gaps
+    spec = state["spec"]
+    conn = _conn_map(spec)
+    out = []
+    for g in kitchen_open_gaps(state["plan"], G._mm_per_unit(spec)):
+        k, o = str(g["kitchen"]), str(g["partner"])
+        if k in conn and o in conn[k] and conn[k][o] != 2:
+            out.append([_step(k, o, "open")])
+    return out
+
+
 def _door_moves(state):
     """One move (a list of steps) per (room failing kitchen_access, adjacent hallway, then living
     or dining node): door to that node, wall for each kitchen door. When the room already has a
@@ -239,6 +319,126 @@ def _door_moves(state):
     return out
 
 
+def _door_fit_moves(state):
+    """-> [(move, guarded)] for each door_fits failure (door edge on a wall under the door minimum).
+    Per pair: (1) a private room gets its door to another touching hallway, living or dining node
+    (shared wall >= DOOR_MIN_WALL_MM) and a wall for the failing one, as one move; (2) the door
+    becomes a wall, guarded: accepted only when no passing check breaks (access_typed and
+    reachability keep both rooms reachable); (3) widen the shared wall: set_line on a free line
+    that ends the wall, moved outward by the missing length plus 20 mm."""
+    chk = next((c for c in state["sensors"]["checks"] if c["sensor"] == "door_fits"), None)
+    if not chk or chk["ok"]:
+        return []
+    spec, plan, obs = state["spec"], state["plan"], state["observation"]
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    room_of = _room_of(spec)
+    conn = _conn_map(spec)
+    rank = {"hallway": 0, "corridor": 0, "living": 1, "dining": 1}
+    private = {"bedroom", "master_bedroom", "study", "bathroom"}
+    doors, walls, widen = [], [], []
+    for u, v, seg in chk.get("pairs") or []:
+        u, v = str(u), str(v)
+        if u not in nodes or v not in nodes:
+            continue
+        for x, other in ((u, v), (v, u)):
+            if _label(nodes[x]) not in private:
+                continue
+            cands = []
+            for n, c in conn.get(x, {}).items():
+                if n == other or n not in nodes or room_of[n] == room_of[x] or c == 1:
+                    continue
+                r = rank.get(_label(nodes[n]))
+                if r is None or G.connection_wall_problem(spec, plan, {"u": x, "v": n, "type": "door"}):
+                    continue
+                cands.append((r, n))
+            doors += [[_step(x, n, "door"), _step(x, other, "wall")] for _, n in sorted(cands)]
+        walls.append([_step(u, v, "wall")])
+        widen += _widen_moves(state, u, v, seg)
+    return ([(m, False) for m in doors] + [(m, True) for m in walls] + [(m, False) for m in widen])
+
+
+def _widen_moves(state, u, v, seg_mm):
+    """set_line moves that lengthen the shared wall of rooms u and v (plan polygons) to the door
+    minimum: for each free line perpendicular to the wall that stands at an end of it, outward by the
+    missing length plus 20 mm, within the line's range."""
+    from shapely.geometry import Polygon as SP
+    from .doors import _straight_pieces
+    plan, obs = state["plan"], state["observation"]
+    polys = {str(r["id"]): r["polygon"] for r in plan.get("rooms") or [] if r.get("polygon")}
+    if u not in polys or v not in polys:
+        return []
+    mm = G._mm_per_unit(state["spec"])
+    m_per = mm / 1000.0
+    tol = 1e-7
+    shared = SP(polys[u]).buffer(0).exterior.intersection(SP(polys[v]).buffer(0).exterior.buffer(tol))
+    pieces = _straight_pieces(shared)
+    if not pieces:
+        return []
+    a, b = max(pieces, key=lambda p: ((p[1][0] - p[0][0]) ** 2 + (p[1][1] - p[0][1]) ** 2))
+    horiz = abs(b[1] - a[1]) <= abs(b[0] - a[0])
+    axis, ai = ("x", 0) if horiz else ("y", 1)
+    ends = sorted((a[ai] * m_per, b[ai] * m_per))
+    missing = DOOR_MIN_WALL_MM / 1000.0 - (ends[1] - ends[0]) + 0.02
+    out = []
+    for name, ln in sorted((obs.get("lines") or {}).items()):
+        if ln["axis"] != axis or ln["fixed"] or ln["range_empty"] or ln["coord_m"] is None:
+            continue
+        for end, d in ((ends[0], -1.0), (ends[1], 1.0)):
+            if abs(ln["coord_m"] - end) > 0.02:
+                continue
+            lo, hi = ln["range_m"]
+            tgt = min(max(ln["coord_m"] + d * missing, lo), hi)
+            if (tgt - ln["coord_m"]) * d < missing - 0.02 - 1e-6:
+                continue                     # the range stops short of the length needed
+            out.append([{"tool": "set_line", "params": {"line": name, "coord_m": round(tgt, 4)}}])
+    return out
+
+
+def _slide_moves(state):
+    """slide_entrance to the middle of each stretch of the corridor edge inside one room, when
+    entrance_clear or entrance_valid fails. Order: hallway, living or dining, kitchen (as
+    `graph_tools.entrance_stretches` ranks them), nearer first. A stretch at the current position is
+    left out."""
+    bad = {c["sensor"] for c in state["sensors"]["checks"] if not c["ok"]}
+    if not bad & {"entrance_clear", "entrance_valid"}:
+        return []
+    cur = G.entrance_at_m(state["spec"])
+    out = []
+    for r in G.entrance_stretches(state["spec"], state["plan"]):
+        if cur is not None and abs(r["at_m"] - cur) < 0.005:
+            continue
+        out.append({"tool": "slide_entrance", "params": {"at_m": r["at_m"]}})
+    return out
+
+
+def _hall_width_moves(state):
+    """For each hall failing hall_width: set_line on a free line the hall ends at, moved away from the
+    hall node by the missing clear width plus 10 mm (the hall widens). assign_cell moves for a failing hall
+    come from `_cell_moves`."""
+    chk = next((c for c in state["sensors"]["checks"] if c["sensor"] == "hall_width"), None)
+    if not chk or chk["ok"]:
+        return []
+    obs = state["observation"]
+    lines = []
+    seen = set()
+    for hid in sorted(str(r) for r in chk.get("failing_rooms") or []):
+        room = obs["rooms"].get(hid)
+        if not room or room.get("bbox_m") is None:
+            continue
+        clear = (chk.get("clear_mm") or {}).get(hid, chk.get("clear_mm", {}).get(str(hid)))
+        clear_m = (clear if clear is not None else room["min_side_m"] * 1000.0) / 1000.0
+        axis, cands = _candidates(obs, hid, room)
+        r2 = dict(room, min_edge_m=HALL_CLEAR_MM / 1000.0 - G_TARGET_FIX, min_side_m=clear_m)
+        for c in cands or []:
+            if c["line"] in seen:
+                continue
+            seen.add(c["line"])
+            need, d, tgt = line_target(r2, axis, c["coord_m"])
+            if tgt is not None:
+                lines.append({"tool": "set_line", "params": {"line": c["line"], "coord_m": round(tgt, 4)}})
+    return lines            # cells a neighbour can give come from _cell_moves (hall_width is a CELL_SENSOR)
+
+
 def _cell_moves(state):
     """assign_cell for each cell a neighbour can give to a room failing min_room_size or
     kitchen_ratio, smallest cell first. A kitchen over the ratio does not receive."""
@@ -261,7 +461,9 @@ def _passing(state):
 
 
 def _repair(base_inputs, steps, max_rounds=3):
-    """rule_pass, then lift rooms under the margin (those passing min_room_size, and those the rule left failing): set_line to
+    """rule_pass, then the first balcony move that fixes balcony_access (2026-11-25; without it a
+    label swap that walls a bathroom door left the balcony for depth 2, and the search cut lost
+    three passes), then lift rooms under the margin (those passing min_room_size, and those the rule left failing): set_line to
     the digest target, kept only when no passing check breaks and the under-margin count or
     the worst margin improves; rule_pass again after each lift. -> (steps, state | None)."""
     rp = rule_pass(base_inputs, steps=steps)
@@ -271,6 +473,13 @@ def _repair(base_inputs, steps, max_rounds=3):
     cur = G.run_steps(base_inputs, steps)
     if cur["stopped_at"] is not None:
         return None, None
+    for mv in _balcony_moves(cur):      # a balcony that fails balcony_access: first move that helps
+        new = G.run_steps(base_inputs, steps + mv)
+        if (new["stopped_at"] is None and not _passing(cur) - _passing(new)
+                and "balcony_access" in _passing(new)
+                and not G.size_worse(G.size_shortfalls(cur["sensors"]), G.size_shortfalls(new["sensors"]))):
+            steps, cur = steps + mv, new
+            break
     for _ in range(max_rounds):
         _, _, tight = _failing(cur)
         if not tight:
@@ -296,12 +505,93 @@ def _repair(base_inputs, steps, max_rounds=3):
     return steps, cur
 
 
+def hall_cleanup(base_inputs, steps, max_rounds=4):
+    """Hall cleanup pass (Camilo 2026-11-25). For each excess hall part (`topo_sensors.hall_measures`:
+    short side over 2.0 m, or serves at most one room by door and is open to living or dining) try
+    absorb_hall; when the hall touches a living or dining node by >= 1.2 m without an open edge, also
+    try opening that edge first. After an absorption retry the balcony move and the kitchen opening
+    moves; when the hall cannot be absorbed (not open to living or dining) the retry alone is tried. A result is kept only when no check that passed fails, the room sizes are not worse, the
+    count of checks passed does not fall and a state that passed (gates, nothing under the margin)
+    still does. Runs on units that already pass too. -> (steps, state, info); info = {excess, tried,
+    kept} lists of hall ids / {hall, steps}. Never raises on a rejected step."""
+    from .topo_sensors import hall_measures
+    cur = G.run_steps(base_inputs, steps)
+    info = {"excess": 0, "tried": [], "kept": []}
+    if cur["stopped_at"] is not None:
+        return steps, cur, info
+    mm = G._mm_per_unit(cur["spec"])
+    tried = set()
+
+    def search_pass(st):
+        _, _, tight = _failing(st)
+        return bool(st["sensors"]["summary"]["gates_pass"]) and not tight
+    for _ in range(max_rounds):
+        halls = [h for h in hall_measures(cur["plan"], mm) if h["excess"]]
+        if _ == 0:
+            info["excess"] = len(halls)
+        halls = [h for h in halls if h["hall"] not in tried]
+        if not halls:
+            break
+        h = halls[0]
+        tried.add(h["hall"])
+        info["tried"].append(h["hall"])
+        hid = str(h["hall"])
+        variants = [[{"tool": "absorb_hall", "params": {"hall": hid}}]]
+        for n in sorted(_conn_map(cur["spec"]).get(hid, {}), key=str):
+            nodes = {str(x["id"]): x for x in cur["spec"]["nodes"]}
+            if (_conn_map(cur["spec"])[hid][n] != 2 and n in nodes and _label(nodes[n]) in JOIN_PARTNERS
+                    and (nodes[n].get("kind") or "whole") in ("whole", "primary")
+                    and not G.connection_wall_problem(cur["spec"], cur["plan"], {"u": hid, "v": n, "type": "open"})):
+                variants.append([_step(hid, n, "open"), {"tool": "absorb_hall", "params": {"hall": hid}}])
+        variants.append([])                       # last: no absorption, only the retried moves
+        for var in variants:
+            st = G.run_steps(base_inputs, steps + var)
+            if st["stopped_at"] is not None:
+                continue
+            new_steps = steps + var
+            for mv in _balcony_moves(st):         # retry the balcony and kitchen moves on the new state
+                nw = G.run_steps(base_inputs, new_steps + mv)
+                if (nw["stopped_at"] is None and not _passing(st) - _passing(nw) and "balcony_access" in _passing(nw)
+                        and not G.size_worse(G.size_shortfalls(st["sensors"]), G.size_shortfalls(nw["sensors"]))):
+                    new_steps, st = new_steps + mv, nw
+                    break
+            for mv in _kitchen_open_moves(st):
+                nw = G.run_steps(base_inputs, new_steps + mv)
+                if (nw["stopped_at"] is None and not _passing(st) - _passing(nw)
+                        and not G.size_worse(G.size_shortfalls(st["sensors"]), G.size_shortfalls(nw["sensors"]))):
+                    new_steps, st = new_steps + mv, nw
+            if len(new_steps) == len(steps):
+                continue
+            ok = (not _passing(cur) - _passing(st)
+                  and not G.size_worse(G.size_shortfalls(cur["sensors"]), G.size_shortfalls(st["sensors"]))
+                  and st["sensors"]["summary"]["passed"] >= cur["sensors"]["summary"]["passed"]
+                  and (not search_pass(cur) or search_pass(st)))
+            if ok:
+                info["kept"].append({"hall": hid, "absorbed": any(x["tool"] == "absorb_hall" for x in var),
+                                     "steps": new_steps[len(steps):]})
+                steps, cur = new_steps, st
+                break
+    return steps, cur, info
+
+
+def _tagged_moves(state):
+    """-> [(move, guarded)]: the moves in a fixed order. A guarded move is accepted by the search
+    only when no check that passes in `state` breaks and the size shortfall is not worse."""
+    return ([(m, False) for m in _balcony_moves(state)] + [(m, False) for m in _slide_moves(state)]
+            + _door_fit_moves(state) + [(m, False) for m in _door_moves(state)]
+            + [(m, False) for m in _swap_moves(state)] + [(m, False) for m in _line_moves(state)]
+            + [(m, False) for m in _open_moves(state)]
+            + [(m, True) for m in _kitchen_open_moves(state)]
+            + [(m, False) for m in _hall_width_moves(state)]
+            + [(m, False) for m in _cell_moves(state)])
+
+
 def moves(state):
-    """Moves derived from `state` (a run_steps result), in a fixed order: doors, swaps, lines,
-    opens, cells. A move is one step, or a list of steps. Cells come last: earlier, they used up
-    the candidate cap before a swap that passes (test-plate-002 u1, 2026-11-24)."""
-    return (_door_moves(state) + _swap_moves(state) + _line_moves(state) + _open_moves(state)
-            + _cell_moves(state))
+    """Moves derived from `state` (a run_steps result), in a fixed order: balcony doors, kitchen
+    doors, swaps, lines, opens, kitchen openings, cells. A move is one step, or a list of steps.
+    Cells come last: earlier, they used up the candidate cap before a swap that passes
+    (test-plate-002 u1, 2026-11-24)."""
+    return [m for m, _ in _tagged_moves(state)]
 
 
 def _notes(state, steps_new):
@@ -340,12 +630,17 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
     for depth in range(1, max_depth + 1):
         nxt = []
         for _, steps, state in frontier:
-            for mv in moves(state):
+            for mv, guarded in _tagged_moves(state):
                 if over():
                     stop = True
                     break
                 rsteps, new = _repair(base_inputs, steps + (mv if isinstance(mv, list) else [mv]))
                 if new is None:
+                    rejected += 1
+                    continue
+                if guarded and (_passing(state) - _passing(new)
+                                or G.size_worse(G.size_shortfalls(state["sensors"]),
+                                                G.size_shortfalls(new["sensors"]))):
                     rejected += 1
                     continue
                 rp = {"steps": rsteps}

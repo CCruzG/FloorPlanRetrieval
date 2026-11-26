@@ -403,7 +403,7 @@ def test_unknown_tool_and_bad_params():
 def test_schemas():
     sc = schemas()
     assert {t["name"] for t in sc} == {"move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
-                                      "set_connection", "assign_cell"}
+                                      "set_connection", "assign_cell", "slide_entrance", "absorb_hall"}
     for t in sc:
         assert t["description"] and t["params"]["properties"] and t["params"]["required"]
 
@@ -481,7 +481,7 @@ def test_connection_wall_problem_lengths():
     assert G.connection_wall_problem(s, wide, {"u": "a", "v": "b", "type": "open"}) is None
     s11 = _plan({"a": (0, 0, 4, 3), "b": (2.9, 3, 4, 7)})           # shared 1.1 m
     assert "1.10 m" in G.connection_wall_problem(s, s11, {"u": "a", "v": "b", "type": "open"})
-    assert G.connection_wall_problem(s, s11, {"u": "a", "v": "b", "type": "door"}) is None   # door needs 0.9 m
+    assert G.connection_wall_problem(s, s11, {"u": "a", "v": "b", "type": "door"}) is None   # door needs 1.0 m (DOOR_MIN_WALL_MM, 2026-11-25)
     s08 = _plan({"a": (0, 0, 4, 3), "b": (3.2, 3, 4, 7)})           # shared 0.8 m
     assert G.connection_wall_problem(s, s08, {"u": "a", "v": "b", "type": "door"})
     assert G.connection_wall_problem(s, s08, {"u": "a", "v": "b", "type": "wall"}) is None

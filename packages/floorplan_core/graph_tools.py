@@ -26,7 +26,7 @@ Tools (params in Spec units, i.e. boundary units; observation gives m_per_unit):
     set_connection {u, v, type}          wall | door | open on an existing adjacency. The shared
                                          wall exists only after realisation, so run_steps checks it
                                          there (open kitchen/living/dining >= 1.2 m, other open
-                                         and door >= 0.9 m; same source room exempt).
+                                         other open >= 0.9 m, door >= 1.0 m; same source room exempt).
     assign_cell   {cell, to}             give one grid cell to a touching node (cell id from
                                          observe()["cells"], named by the lines around it).
 
@@ -41,7 +41,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from shapely.geometry import Point as SPoint, Polygon as SPoly
+from shapely.geometry import LineString, Point as SPoint, Polygon as SPoly
 
 from packages.floorplan_core.relative_grid import DEGENERATE_FRAC, TOL_FRAC
 from packages.floorplan_core.spec import spec_problems
@@ -331,7 +331,7 @@ def _swap_rooms(spec, p):
     sensors judge.
     A private label (moves.PRIVATE_FOR_OPEN) landing on a room turns every open edge between a
     member of that room and a node outside it into a door; run_steps checks each such door
-    against the 0.9 m wall rule after realisation. Warning entry_private:<room> when the entry
+    against the 1.0 m door rule after realisation. Warning entry_private:<room> when the entry
     room becomes private. Rejected: unknown node, same room, same room label."""
     from packages.floorplan_core.moves import PRIVATE_FOR_OPEN
     from packages.floorplan_core.room_norms import MINIMUM_SIZES
@@ -374,6 +374,22 @@ def _swap_rooms(spec, p):
     private_rooms = [r for r, lab in ((ra, lb), (rb, la))
                      if _node_label({"label": lab}) in PRIVATE_FOR_OPEN]
     room_of = {str(n["id"]): n.get("room_id", n["id"]) for n in out.get("nodes") or []}
+    # A bathroom never gives a balcony access (Camilo 2026-11-25): a door or open edge between a
+    # swapped room and a bathroom/balcony partner becomes a wall.
+    room_label = {}
+    for n in out.get("nodes") or []:
+        if (n.get("kind") or "whole") in ("whole", "primary"):
+            room_label[n.get("room_id", n["id"])] = _node_label(n)
+    for e in out.get("adjacencies") or []:
+        if e.get("connection") not in (1, 2):
+            continue
+        ru, rv = room_of.get(str(e["u"])), room_of.get(str(e["v"]))
+        if ru != rv and (ru in (ra, rb) or rv in (ra, rb)) \
+                and {room_label.get(ru), room_label.get(rv)} == {"bathroom", "balcony"}:
+            was = "open" if e["connection"] == 2 else "door"
+            e["connection"] = 0
+            e.pop("separation", None)
+            changes.append({"kind": "connection", "u": e["u"], "v": e["v"], "from": was, "to": "wall"})
     for e in out.get("adjacencies") or []:
         if e.get("connection") != 2:
             continue
@@ -538,13 +554,169 @@ def _assign_cell(spec, p):
     return _finish(spec, out, [{"kind": "cell", "cell": cid, "from": donor, "to": to}])
 
 
+def _entrance_edge(spec):
+    """(edge index, a, b, length in m, lo_m, hi_m) of the facing_corridor boundary edge. lo_m and hi_m
+    bound the door centre along the edge (distance from the first vertex): half the entrance door
+    plus its jamb from each end (the rule derive_doors uses). None without such an edge."""
+    from packages.floorplan_core.doors import DEFAULTS
+    et = spec.get("edge_types") or []
+    b = spec.get("boundary") or []
+    i = next((k for k, t in enumerate(et) if t == "facing_corridor"), None)
+    if i is None or len(b) < 3:
+        return None
+    a, c = b[i], b[(i + 1) % len(b)]
+    m_per = _mm_per_unit(spec) / 1000.0
+    L = math.hypot(c[0] - a[0], c[1] - a[1]) * m_per
+    half = (DEFAULTS["entrance_door_mm"] / 2.0 + DEFAULTS["door_jamb_mm"]) / 1000.0
+    return i, a, c, L, half, L - half
+
+
+def entrance_at_m(spec):
+    """Distance (m) of the entrance point from the first vertex of its facing_corridor edge, or None
+    when the entrance is not on that edge (within 1 cm)."""
+    ee = _entrance_edge(spec)
+    ent = spec.get("entrance")
+    if ee is None or not ent or len(ent) < 2:
+        return None
+    _, a, c, L, _, _ = ee
+    m_per = _mm_per_unit(spec) / 1000.0
+    px, py = (ent[0] + ent[-2]) / 2.0, (ent[1] + ent[-1]) / 2.0
+    dx, dy = c[0] - a[0], c[1] - a[1]
+    n2 = dx * dx + dy * dy
+    if n2 == 0:
+        return None
+    t = max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / n2))
+    if math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy)) * m_per > 0.01:
+        return None
+    return t * L
+
+
+def _slide_entrance(spec, p):
+    """Move the entrance along its facing_corridor edge to `at_m` metres from the edge's first
+    vertex (the door centre). The door and its jambs stay on the edge: at_m in [lo, hi] as `observe`
+    gives under entrance. Rejected: no facing_corridor edge, entrance not on it, at_m outside the
+    range, no change. After realisation run_steps rejects a slide that lands in a private room and
+    sets entry_room to the room the door opens into."""
+    at = _num(p.get("at_m"), "at_m")
+    ee = _entrance_edge(spec)
+    if ee is None:
+        raise GraphToolRejected("the unit has no facing_corridor edge")
+    i, a, c, L, lo, hi = ee
+    cur = entrance_at_m(spec)
+    if cur is None:
+        raise GraphToolRejected("the entrance is not on the facing_corridor edge")
+    if at < lo - 1e-9 or at > hi + 1e-9:
+        raise GraphToolRejected(f"at_m {at:g} is outside {lo:.2f} to {hi:.2f} m: the door and its jambs "
+                                f"must stay on the corridor edge (edge {i}, {L:.2f} m long)")
+    if abs(at - cur) < 0.001:
+        raise GraphToolRejected(f"no-op: the entrance is already at {cur:.3f} m")
+    out = copy.deepcopy(spec)
+    t = at / L
+    x, y = a[0] + t * (c[0] - a[0]), a[1] + t * (c[1] - a[1])
+    out["entrance"] = [x, y, x, y]
+    return _finish(spec, out, [{"kind": "entrance", "edge": i, "from_at_m": round(cur, 4), "at_m": at}])
+
+
+ABSORB_TARGETS = ("living", "dining")
+
+
+def _rename_node(spec, old, new):
+    """Rename a node id everywhere the Spec uses it (edit in place)."""
+    old, new = str(old), str(new)
+    for n in spec.get("nodes") or []:
+        if str(n["id"]) == old:
+            n["id"] = new
+    for e in spec.get("adjacencies") or []:
+        for k in ("u", "v"):
+            if str(e.get(k)) == old:
+                e[k] = new
+    for key in ("demands", "boundary_demands"):
+        d = spec.get(key) or {}
+        for k in [k for k in d if str(k) == old]:
+            d[new] = d.pop(k)
+    if str(spec.get("entry_room")) == old:
+        spec["entry_room"] = new
+    spec["precedence"] = [[new if str(x) == old else x for x in pr] for pr in spec.get("precedence") or []]
+    for o in spec.get("cell_overrides") or []:
+        if str(o.get("to")) == old:
+            o["to"] = new
+
+
+def absorb_targets(spec, hall):
+    """Nodes a hallway node is open (connection 2) to that are living or dining of kind whole,
+    primary or nook, living first. -> [node id]."""
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    h = str(hall)
+    out = []
+    for e in spec.get("adjacencies") or []:
+        if e.get("connection") != 2 or h not in (str(e["u"]), str(e["v"])):
+            continue
+        o = str(e["v"]) if str(e["u"]) == h else str(e["u"])
+        n = nodes.get(o)
+        if n is not None and _node_label(n) in ABSORB_TARGETS and (n.get("kind") or "whole") in ("whole", "primary", "nook"):
+            out.append(o)
+    return sorted(set(out), key=lambda o: (ABSORB_TARGETS.index(_node_label(nodes[o])), o))
+
+
+def _absorb_hall(spec, p):
+    """A hallway node open (connection 2) to a living or dining room joins that room (2026-11-25):
+    its label becomes the room's label (living first), its kind nook, and its id moves into the
+    room's group (`<room>/nook<k>`) so the group, the sensors and swap_rooms treat it as part of the
+    room. Edges and their connections stay, the open edge too. A whole target node `r_1` becomes
+    `r_1/primary` (kind primary) so that a group exists. Demands of the part: label demands with no
+    minimum edge or area, as a nook. Rejected: unknown node, not a hallway, no open edge to a living
+    or dining room. run_steps also rejects the step when access_typed passed and now fails."""
+    from packages.floorplan_core.spec import label_demands
+    hid = str(p.get("hall"))
+    out = copy.deepcopy(spec)
+    hall = _node(out, hid)
+    if _node_label(hall) not in ("hallway", "corridor"):
+        raise GraphToolRejected(f"{hid} is not a hallway node (label {hall.get('label')!r})")
+    targets = absorb_targets(out, hid)
+    if not targets:
+        raise GraphToolRejected(f"{hid} is not open to a living or dining room")
+    tid = targets[0]
+    tgt = _node(out, tid)
+    label = tgt.get("label")
+    room = tgt.get("room_id", tgt["id"])
+    changes = []
+    if "/" not in tid:
+        tgt["kind"] = "primary"
+        base = tid
+        _rename_node(out, tid, f"{tid}/primary")
+        changes.append({"kind": "node_id", "from": tid, "to": f"{tid}/primary"})
+        tid = f"{tid}/primary"
+    else:
+        base = tid.split("/", 1)[0]
+    used = {str(n["id"]) for n in out["nodes"]}
+    k = 0
+    while f"{base}/nook{k}" in used:
+        k += 1
+    new = f"{base}/nook{k}"
+    hall = _node(out, hid)
+    old_label = hall.get("label")
+    hall["label"], hall["kind"], hall["room_id"] = label, "nook", room
+    dem = out.get("demands") or {}
+    d = dem.get(hid) if hid in dem else dem.get(hall["id"])
+    if d is not None:
+        d.pop("max_short", None)
+        nd = label_demands(_node_label({"label": label}))
+        nd["min_edge"] = nd["min_area"] = 0.0
+        d.update(nd)
+    _rename_node(out, hid, new)
+    changes.append({"kind": "node_label", "id": new, "from": old_label, "to": label})
+    changes.append({"kind": "node_id", "from": hid, "to": new})
+    return _finish(spec, out, changes)
+
+
 def connection_wall_problem(spec, plan, params):
     """Post-realisation check of a set_connection step. -> reason string, or None when the
     realised shared wall is long enough. Open between kitchen/living/dining needs
-    >= 1.2 m; any other open pair and a door need >= 0.9 m; a wall has no minimum. Rooms
+    >= 1.2 m; any other open pair needs >= 0.9 m; a door needs >= DOOR_MIN_WALL_MM (1.0 m since
+    2026-11-25, the number derive_doors uses); a wall has no minimum. Rooms
     that do not touch reject. Nodes of one source room (same id prefix before "/") are exempt."""
     from packages.floorplan_core.room_norms import (
-        OPEN_EDGE_MIN_WALL_COMMON_MM, OPEN_EDGE_MIN_WALL_OTHER_MM)
+        DOOR_MIN_WALL_MM, OPEN_EDGE_MIN_WALL_COMMON_MM, OPEN_EDGE_MIN_WALL_OTHER_MM)
     ctype = (params or {}).get("type")
     if ctype not in ("door", "open"):
         return None
@@ -562,7 +734,8 @@ def connection_wall_problem(spec, plan, params):
         return "rooms not touching after realisation"
     labels = {str(n["id"]): _node_label(n) for n in spec.get("nodes") or []}
     common = labels.get(u) in _COMMON_OPEN and labels.get(v) in _COMMON_OPEN
-    need = OPEN_EDGE_MIN_WALL_COMMON_MM if (ctype == "open" and common) else OPEN_EDGE_MIN_WALL_OTHER_MM
+    need = (DOOR_MIN_WALL_MM if ctype == "door" else
+            OPEN_EDGE_MIN_WALL_COMMON_MM if common else OPEN_EDGE_MIN_WALL_OTHER_MM)
     if shared_mm < need - 1.0:
         return (f"shared wall {shared_mm / 1000:.2f} m is under the {need / 1000:.1f} m "
                 f"minimum for {ctype}")
@@ -605,7 +778,7 @@ TOOLS = {
                         "storage keep theirs. Ids, positions, adjacencies, walls and boundary contacts "
                         "stay. Minimum sizes follow the new label. When a bedroom or bathroom label "
                         "lands on a room, its open edges to other rooms become doors; each such door "
-                        "must have a shared wall of at least 0.9 m after realisation, else the step is "
+                        "must have a shared wall of at least 1.0 m after realisation, else the step is "
                         "rejected. Rejected: same room, same label."),
         "params": {"a": {"type": "string", "required": True, "description": "node id of room A"},
                    "b": {"type": "string", "required": True, "description": "node id of room B"}}},
@@ -627,8 +800,8 @@ TOOLS = {
         "description": ("Set the connection of an existing adjacency to 'wall', 'door' or 'open'. "
                         "Rejected: a pair that is not an adjacency, no change, 'open' on a bedroom or "
                         "bathroom. After realisation the shared wall must be at least 1.2 m for an "
-                        "open edge between kitchen, living and dining, and at least 0.9 m for any "
-                        "other open edge or a door; otherwise the step is rejected."),
+                        "open edge between kitchen, living and dining, at least 0.9 m for any "
+                        "other open edge and at least 1.0 m for a door; otherwise the step is rejected."),
         "params": {"u": {"type": "string", "required": True, "description": "node id"},
                    "v": {"type": "string", "required": True, "description": "node id"},
                    "type": {"type": "string", "required": True, "enum": ["wall", "door", "open"],
@@ -642,6 +815,26 @@ TOOLS = {
                         "a donor that would be split."),
         "params": {"cell": {"type": "string", "required": True, "description": "cell id from the digest"},
                    "to": {"type": "string", "required": True, "description": "receiving node id"}}},
+    "slide_entrance": {
+        "fn": _slide_entrance,
+        "description": ("Slide the entrance door along its facing_corridor edge. at_m = distance in "
+                        "metres of the door centre from the first vertex of that edge; the door and "
+                        "its jambs must stay on the edge (the observation gives the range under "
+                        "entrance). Use it when the entrance opening spans two rooms (entrance_clear) "
+                        "or opens into a room that is not a transit room (entrance_valid). Order of "
+                        "rooms: hallway, then living or dining, then kitchen. Rejected after "
+                        "realisation: the door lands in a private room. The entry room follows."),
+        "params": {"at_m": {"type": "number", "required": True,
+                            "description": "door centre, metres from the edge's first vertex"}}},
+    "absorb_hall": {
+        "fn": _absorb_hall,
+        "description": ("A hallway node that is open (connection 2) to a living or dining room joins "
+                        "that room: it takes its label and becomes part of its group, so the sensors "
+                        "and swap_rooms treat it as part of the room. Connections and walls stay. Use "
+                        "it on an oversized hall (short side over 2.0 m) or a hall that serves one "
+                        "room. Rejected: not a hallway node, not open to a living or dining room, "
+                        "access_typed passed before and fails after."),
+        "params": {"hall": {"type": "string", "required": True, "description": "hallway node id"}}},
 }
 
 
@@ -705,6 +898,81 @@ def _cells_m(spec, m_per):
                 "size_m": [round(v * m_per, 3) for v in c["size"]],
                 "area_m2": round(c["size"][0] * c["size"][1] * m_per * m_per, 3)}
             for k, c in cell_table(spec).items()}
+
+
+def _entrance_obs(spec, plan, m_per):
+    """Where the entrance is and where it may slide (slide_entrance): the facing_corridor edge,
+    the door centre `at_m` from the edge's first vertex, the range, the rooms the drawn opening
+    touches and the stretches of the edge each room holds (position of the stretch's middle that
+    keeps the opening inside it). None without a facing_corridor edge."""
+    ee = _entrance_edge(spec)
+    if ee is None:
+        return None
+    i, a, c, L, lo, hi = ee
+    from packages.floorplan_core.topo_sensors import entrance_opening, entrance_rooms
+    mm = m_per * 1000.0
+    op = entrance_opening(plan, mm)
+    out = {"edge_index": i, "edge_m": round(L, 3), "at_m": None if entrance_at_m(spec) is None
+           else round(entrance_at_m(spec), 3), "range_m": [round(lo, 3), round(hi, 3)],
+           "opening_rooms_mm": None,
+           "stretches": entrance_stretches(spec, plan) if entrance_at_m(spec) is not None else []}
+    if op is not None:
+        tot, _ = entrance_rooms(plan, mm, op)
+        out["opening_rooms_mm"] = tot
+    return out
+
+
+def entrance_stretches(spec, plan):
+    """The stretches of the facing_corridor edge inside one room (hall arms count as their room):
+    [{room, label, from_m, to_m, length_m, at_m}] with at_m = the stretch middle clamped to the slide
+    range, best first by room rank (hallway 0, living or dining 1, kitchen 2; private rooms and
+    others are left out), then by distance from the current position. Stretches shorter than
+    ENTRANCE_SLIDE_MIN_ROOM_MM are left out."""
+    from packages.floorplan_core.room_norms import ENTRANCE_SLIDE_MIN_ROOM_MM
+    from packages.floorplan_core.topo_signature import _label
+    ee = _entrance_edge(spec)
+    if ee is None:
+        return []
+    i, a, c, L, lo, hi = ee
+    mm = _mm_per_unit(spec)
+    m_per = mm / 1000.0
+    edge = LineString([a, c])
+    eps = 2.0 / mm
+    iv = {}                                   # base -> list of (s0, s1, label)
+    for r in plan.get("rooms") or []:
+        if not r.get("polygon") or len(r["polygon"]) < 3:
+            continue
+        x = edge.intersection(SPoly(r["polygon"]).buffer(0).buffer(eps, join_style=2))
+        for g in getattr(x, "geoms", [x]):
+            if g.geom_type != "LineString" or g.length * m_per < 0.005:
+                continue
+            ps = sorted(edge.project(SPoint(q)) * m_per / (edge.length * m_per) * L for q in g.coords)
+            iv.setdefault(str(r["id"]).split("/", 1)[0], []).append((ps[0], ps[-1], _label(r), str(r["id"])))
+    rank = {"hallway": 0, "corridor": 0, "entrance": 0, "foyer": 0, "living": 1, "dining": 1, "kitchen": 2}
+    cur = entrance_at_m(spec)
+    rows = []
+    for base, parts in iv.items():
+        parts.sort()
+        merged = []
+        for s0, s1, lab, rid in parts:
+            if merged and s0 <= merged[-1][1] + 0.01:
+                if s1 - s0 > merged[-1][3]:
+                    merged[-1][2], merged[-1][4] = lab, rid
+                    merged[-1][3] = s1 - s0
+                merged[-1][1] = max(merged[-1][1], s1)
+            else:
+                merged.append([s0, s1, lab, s1 - s0, rid])
+        for s0, s1, lab, _, rid in merged:
+            if s1 - s0 < ENTRANCE_SLIDE_MIN_ROOM_MM / 1000.0 - 1e-9 or lab not in rank:
+                continue
+            at = round(min(max((s0 + s1) / 2.0, lo), hi), 2)      # to the cm; the stretch carries a 2 mm tolerance
+            rows.append({"room": base, "label": lab, "from_m": round(s0, 3), "to_m": round(s1, 3),
+                         "length_m": round(s1 - s0, 3), "at_m": round(at, 3), "_k": (
+                             rank[lab], 0.0 if cur is None else abs(at - cur), s0)})
+    rows.sort(key=lambda r: r["_k"])
+    for r in rows:
+        r.pop("_k")
+    return rows
 
 
 def observe(spec, plan, sensors):
@@ -816,6 +1084,7 @@ def observe(spec, plan, sensors):
                       "range_empty": d["lo"] > d["hi"]}
                   for k, d in sorted(line_ranges(spec).items())},
         "cells": _cells_m(spec, m_per),
+        "entrance": _entrance_obs(spec, plan, m_per),
         "sensors": {"passed": summary.get("passed"), "total": summary.get("total"),
                     "gates_pass": summary.get("gates_pass"),
                     "failing": [{"sensor": c["sensor"], "kind": c.get("kind"),
@@ -971,6 +1240,87 @@ def _displacement_problem(before, after):
     return None
 
 
+KITCHEN_COMPANION_LABELS = ("living", "dining", "hallway")
+
+
+def kitchen_companions(spec, plan, params):
+    """Kitchen opening (Camilo 2026-11-25). After a set_connection open between a kitchen and a
+    common room (living, dining, hallway), open the kitchen to every other common room it touches
+    by 1.2 m or more, over the Spec's existing adjacencies. Edits `spec` in place (the caller
+    passes the step's result Spec) and returns {changes, warnings}. changes carry
+    "companion": true. A companion that is not valid is skipped with a warning
+    `kitchen_companion_skipped:<u>-<v>:<reason>`; the user's step is never rejected here.
+    Deterministic: adjacencies in Spec order. The wall lengths come from `plan`, the realisation of
+    the step; one companion does not change the wall length of another."""
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    u, v = str(params.get("u")), str(params.get("v"))
+    if u not in nodes or v not in nodes:
+        return {"changes": [], "warnings": []}
+    lu, lv = _node_label(nodes[u]), _node_label(nodes[v])
+    if "kitchen" not in (lu, lv):
+        return {"changes": [], "warnings": []}
+    k, o = (u, v) if lu == "kitchen" else (v, u)
+    if _node_label(nodes[o]) not in KITCHEN_COMPANION_LABELS:
+        return {"changes": [], "warnings": []}
+    changes, warnings = [], []
+    kroom = k.split("/", 1)[0]
+    for e in spec.get("adjacencies") or []:
+        a, b = str(e["u"]), str(e["v"])
+        if k not in (a, b):
+            continue
+        other = b if a == k else a
+        if other == o or other not in nodes or other.split("/", 1)[0] == kroom:
+            continue
+        if _node_label(nodes[other]) not in KITCHEN_COMPANION_LABELS or e.get("connection") == 2:
+            continue
+        why = connection_wall_problem(spec, plan, {"u": k, "v": other, "type": "open"})
+        if why:
+            warnings.append(f"kitchen_companion_skipped:{k}-{other}:{why}")
+            continue
+        was = "door" if e.get("connection") == 1 else "wall"
+        e["connection"] = 2
+        e.pop("separation", None)
+        changes.append({"kind": "connection", "u": e["u"], "v": e["v"], "from": was, "to": "open",
+                        "companion": True})
+    return {"changes": changes, "warnings": warnings}
+
+
+def entrance_problem(plan):
+    """Post-realisation check of a slide_entrance step. -> reason string, or None. The door may not
+    open mainly into a private room (bedroom, bathroom, study, storage)."""
+    from packages.floorplan_core.topo_sensors import entrance_rooms
+    from packages.floorplan_core.topo_signature import PRIVATE
+    mm = (plan.get("frame") or {}).get("mm_per_unit") or 18000.0
+    tot, lab = entrance_rooms(plan, mm)
+    if not tot:
+        return "the entrance door touches no room"
+    main = max(tot, key=lambda b: tot[b])
+    if lab.get(main) in PRIVATE:
+        return f"the entrance would open into {main} ({lab.get(main)}), a private room"
+    return None
+
+
+def entry_node_at(plan):
+    """Id of the room polygon nearest the entrance opening centre (the entry room, as the
+    sensors find it), or None."""
+    from packages.floorplan_core.topo_sensors import entrance_opening
+    op = entrance_opening(plan)
+    if op is None:
+        return None
+    pt = SPoint(*op["centre"])
+    best, bd = None, float("inf")
+    for r in plan.get("rooms") or []:
+        if r.get("polygon") and len(r["polygon"]) >= 3:
+            d = pt.distance(SPoly(r["polygon"]).buffer(0))
+            if d < bd - 1e-12:
+                best, bd = r["id"], d
+    return best
+
+
+def _passes(sensors, name):
+    return next((c["ok"] for c in (sensors or {}).get("checks") or [] if c["sensor"] == name), None)
+
+
 def _summary(sensors):
     s = sensors["summary"]
     return {"passed": s["passed"], "total": s["total"], "gates_pass": s["gates_pass"],
@@ -1009,7 +1359,7 @@ def run_steps(base_inputs, steps):
                 checks = [params]
             else:
                 checks = [{"u": c["u"], "v": c["v"], "type": "door"}
-                          for c in res.changes if c["kind"] == "connection"]
+                          for c in res.changes if c["kind"] == "connection" and c["to"] == "door"]
             why = next((w for w in (connection_wall_problem(res.spec, new_plan, c)
                                     for c in checks) if w), None)
             if why:
@@ -1017,6 +1367,27 @@ def run_steps(base_inputs, steps):
                             "changes": [], "warnings": []})
                 stopped = i
                 break
+            if tool == "set_connection" and params.get("type") == "open":
+                comp = kitchen_companions(res.spec, new_plan, params)
+                if comp["changes"]:
+                    res.changes.extend(comp["changes"])
+                    new_plan, new_edges, new_sensors = realise_and_score(res.spec, options, *ctx)
+                res.warnings.extend(comp["warnings"])
+        if tool == "slide_entrance":
+            why = entrance_problem(new_plan)
+            if why:
+                log.append({"step": i, "tool": tool, "params": params, "rejected": why,
+                            "changes": [], "warnings": []})
+                stopped = i
+                break
+            entry = entry_node_at(new_plan)
+            if entry is not None and str(entry) in {str(n["id"]) for n in res.spec.get("nodes") or []}:
+                res.spec["entry_room"] = entry
+        if tool == "absorb_hall" and _passes(sensors, "access_typed") and _passes(new_sensors, "access_typed") is False:
+            log.append({"step": i, "tool": tool, "params": params, "rejected":
+                        "access_typed passed before the step and fails after it", "changes": [], "warnings": []})
+            stopped = i
+            break
         new_disp = displaced_nodes(res.spec, new_plan)
         why = _displacement_problem(disp, new_disp)
         if why:

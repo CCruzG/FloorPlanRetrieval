@@ -28,7 +28,7 @@ import math
 from shapely.geometry import LineString, Point, Polygon
 
 from packages.floorplan_core.topo_signature import _label
-from packages.floorplan_core.room_norms import MINIMUM_SIZES
+from packages.floorplan_core.room_norms import DOOR_MIN_WALL_MM, MINIMUM_SIZES
 
 # ── field table ──────────────────────────────────────────────────────────────
 # (name, kind, strength, moves that may edit it). Mirrors ARCHITECTURE.md.
@@ -270,7 +270,7 @@ def build_options(core_placement=False, core_block=True, area_lift=True,
                   source_rooms=None, pair_weights=None, cpsat_seed=CPSAT_SEED,
                   cpsat_workers=CPSAT_WORKERS, cpsat_time_s=CPSAT_TIME_S,
                   cpsat_det_time=None, source_grid=False, door_width_mm=900.0,
-                  door_jamb_mm=100.0, door_min_wall_mm=1000.0, entrance_door_mm=900.0,
+                  door_jamb_mm=100.0, door_min_wall_mm=float(DOOR_MIN_WALL_MM), entrance_door_mm=900.0,
                   window_min_mm=600.0, window_jamb_mm=300.0, window_fill=0.6,
                   realiser="grid"):
     """Generator and solver switches. Not part of the Spec: no move edits them.

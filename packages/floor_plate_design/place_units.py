@@ -168,6 +168,7 @@ def run_unit(job: Dict[str, Any]) -> Dict[str, Any]:
         "sensors_before": (tr.get("rule") or {}).get("sensors_before") or PA._summary(state["sensors"]),
         "sensors_after": tr["final_sensors"],
         "search": {"evaluated": sr.get("evaluated"), "exhausted": sr.get("exhausted")} if sr else None,
+        "hall_cleanup": tr.get("hall_cleanup"),
         "plan": plan, "sensors": state["sensors"], "start": job.get("start"),
     })
 

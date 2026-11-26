@@ -46,7 +46,7 @@ from packages.floorplan_core.room_norms import (
     MINIMUM_SIZES, SCALE,
     KITCHEN_LIVING_MAX_RATIO, OPEN_KITCHEN_AREA_MM2, OPEN_KITCHEN_WIDTH_MM, OPEN_KITCHEN_LONG_SIDE_COVER,
     OPEN_KITCHEN_LONG_SIDE_WALL_MM, OPEN_COMPONENT_ALLOWANCE_MM2,
-    OPEN_EDGE_MIN_WALL_COMMON_MM,
+    OPEN_EDGE_MIN_WALL_COMMON_MM, DOOR_MIN_WALL_MM, HALL_CLEAR_MM, HALL_NECK_LOST_M2,
 )
 
 # Habitable rooms (BADS): bedrooms + living/dining/kitchen. These need daylight
@@ -378,7 +378,7 @@ def _evaluate_access_rule(ctx, rule):
     return failing, not failing
 
 
-DOOR_MIN_MM = 900   # a shared wall narrower than a door cannot take one
+DOOR_MIN_MM = DOOR_MIN_WALL_MM   # a shared wall shorter than derive_doors' minimum cannot take a door (1000 mm since 2026-11-25; was 900)
 
 
 def _door_candidates(ctx, rid, providers):
@@ -1068,6 +1068,311 @@ def check_kitchen_access(ctx):
             "detail": detail, "pairs": pairs}
 
 
+# ── balcony_access (Camilo 2026-11-25) ──────────────────────────────────────────
+
+BALCONY_ACCESS_ROOMS = {"living", "dining", "hallway", "bedroom", "master_bedroom", "study"}
+BALCONY_VIA_KITCHEN = {"living", "dining"}
+
+
+def _kitchen_open_to_common(ctx, kid):
+    """Is kitchen `kid` joined by an open edge (`_is_open_edge`) directly to a living or dining
+    room? An open edge to a hallway alone does not count."""
+    lab = ctx["label_by_id"]
+    for e in ctx["plan"].get("edges") or []:
+        u, v = e.get("u"), e.get("v")
+        if kid not in (u, v):
+            continue
+        o = v if u == kid else u
+        if lab.get(o) in BALCONY_VIA_KITCHEN and _is_open_edge(ctx, e, u, v):
+            return True
+    return False
+
+
+def check_balcony_access(ctx):
+    """A balcony has a door or open edge to living, dining, hallway, bedroom, master bedroom or
+    study, or to a kitchen that is open to living or dining. A bathroom never counts, nor does a
+    closed kitchen, nor a kitchen open to a hallway only. Skipped when the plan has no balcony.
+    failing_rooms = the balconies without such access; margin = -(their count)."""
+    lab = ctx["label_by_id"]
+    bals = [r for r, l in lab.items() if l == "balcony"]
+    if not bals:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no balcony — skipped"}
+    failing = []
+    for b in bals:
+        nbs = ctx["door_adj"].get(b, ())
+        if any(lab.get(n) in BALCONY_ACCESS_ROOMS for n in nbs):
+            continue
+        if any(lab.get(n) == "kitchen" and _kitchen_open_to_common(ctx, n) for n in nbs):
+            continue
+        failing.append(b)
+    detail = "every balcony opens to a common room, a bedroom or an open kitchen" if not failing else \
+        "; ".join(f"{_nm(ctx, b)} has no valid access (reaches only "
+                  f"{_nms(ctx, ctx['door_adj'].get(b, ()))})" for b in failing)
+    return {"ok": not failing, "failing_rooms": failing, "margin": -float(len(failing)),
+            "detail": detail}
+
+
+def kitchen_open_gaps(plan, mm=None):
+    """Measure (no sensor; Camilo 2026-11-25, hard or note undecided): kitchens open to a hallway
+    and walled from a living or dining room they touch by 1.2 m or more.
+    -> [{"kitchen": id, "hallway": id, "partner": id, "label": "living"|"dining", "wall_mm": float,
+         "connection": 0|1|2 | None}]. Used by the search and the sweep report only. `plan` = a
+    realised plan (rooms with polygons, edges with connection); `mm` = mm per plan unit."""
+    mm = mm or SCALE
+    rooms = plan.get("rooms") or []
+    lab = {r.get("id"): _label(r) for r in rooms}
+    poly = {r.get("id"): SPoly(r["polygon"]).buffer(0) for r in rooms
+            if r.get("polygon") and len(r["polygon"]) >= 3}
+    ctx = {"label_by_id": lab}
+    conn = {}
+    for e in plan.get("edges") or []:
+        conn[frozenset((e.get("u"), e.get("v")))] = e
+    tol = 0.1 / mm
+    out = []
+    for k in sorted((r for r, l in lab.items() if l == "kitchen" and r in poly), key=str):
+        hall = [h for h in sorted(poly, key=str) if lab.get(h) == "hallway"
+                and frozenset((k, h)) in conn
+                and _is_open_edge(ctx, conn[frozenset((k, h))], k, h)]
+        if not hall:
+            continue
+        for o in sorted((r for r, l in lab.items() if l in BALCONY_VIA_KITCHEN and r in poly), key=str):
+            e = conn.get(frozenset((k, o)))
+            if e is not None and _is_open_edge(ctx, e, k, o):
+                continue
+            w = poly[k].boundary.intersection(poly[o].buffer(tol)).length * mm
+            if w >= OPEN_EDGE_MIN_WALL_COMMON_MM - 1.0:
+                out.append({"kitchen": k, "hallway": hall[0], "partner": o, "label": lab[o],
+                            "wall_mm": round(w, 1), "connection": None if e is None else e.get("connection")})
+    return out
+
+
+# ── door_fits, hall_width, entrance_clear (Camilo 2026-11-25; change file door_hall_entrance.json) ──
+
+def check_door_fits(ctx):
+    """Every door edge (connection 1) has a shared wall that takes a door. Reads derive_doors' own
+    result, `plan.report.doors_unplaced`, and does not recompute it: a pair listed there has no
+    drawn door. The entrance entry is left out (entrance_clear reads the entrance); a balcony edge
+    with connection 2 is not a door edge here. Skipped for a plan without the report (a retrieved
+    plan). failing_rooms = both rooms of each pair; `pairs` = [[u, v, wall_mm]]; margin = -(pairs)."""
+    rep = ctx["plan"].get("report") or {}
+    if "doors_unplaced" not in rep:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no door report (retrieved plan) — skipped"}
+    door_edges = {frozenset((str(e.get("u")), str(e.get("v"))))
+                  for e in ctx["plan"].get("edges") or [] if e.get("connection") == 1}
+    pairs = []
+    for d in rep["doors_unplaced"]:
+        u, v = d.get("u"), d.get("v")
+        if u is None or v is None or "entrance" in (u, v):
+            continue
+        if frozenset((str(u), str(v))) in door_edges and _group_base(str(u)) != _group_base(str(v)):
+            pairs.append([u, v, d.get("segment_mm")])
+    failing = list(dict.fromkeys(r for p in pairs for r in p[:2]))
+    detail = "every door edge has a wall of at least %d mm" % DOOR_MIN_WALL_MM if not pairs else "; ".join(
+        f"{_nm(ctx, u)} - {_nm(ctx, v)} door on a wall of "
+        + ("no shared wall" if w is None else f"{w:.0f} mm") + f" (needs {DOOR_MIN_WALL_MM})"
+        for u, v, w in pairs)
+    return {"ok": not pairs, "failing_rooms": failing, "margin": -float(len(pairs)),
+            "detail": detail, "pairs": pairs}
+
+
+def _hall_union(ctx, hid):
+    """The hall part plus the rooms it is open to (connection 2) and the nodes of its own room (same
+    id prefix): one geometry, tiny seams closed. -> (hall polygon, union polygon, partner ids)."""
+    polys = ctx["poly_by_id"]
+    eps = 0.01 / ctx["mm"]            # 0.01 mm: only float seams
+    partners = {r for r in polys if r != hid and isinstance(r, str) and "/" in r
+                and _group_base(r) == _group_base(hid) and isinstance(hid, str) and "/" in hid}
+    for e in ctx["plan"].get("edges") or []:
+        u, v = e.get("u"), e.get("v")
+        if hid in (u, v) and _is_open_edge(ctx, e, u, v):
+            o = v if u == hid else u
+            if o in polys:
+                partners.add(o)
+    hall = SPoly(polys[hid]).buffer(0)
+    geoms = [hall] + [SPoly(polys[r]).buffer(0) for r in sorted(partners, key=str)]
+    uni = unary_union([g.buffer(eps, join_style=2) for g in geoms]).buffer(-eps, join_style=2)
+    return hall, uni, sorted(partners, key=str)
+
+
+def _hall_lost_m2(hall, uni, width_units, mm):
+    """Area of the hall (m2) that a width x width square cannot reach inside the union."""
+    r = width_units / 2.0
+    opened = uni.buffer(-r, join_style=2).buffer(r, join_style=2)
+    return hall.difference(opened).area * (mm / 1000.0) ** 2
+
+
+def hall_clear_mm(ctx, hid, hi_mm=None):
+    """Largest clear width (mm, to 5 mm) the hall part keeps in the union, by bisection; at most
+    HALL_CLEAR_MM unless `hi_mm` is given."""
+    hall, uni, _ = _hall_union(ctx, hid)
+    lo, hi = 0.0, float(hi_mm or HALL_CLEAR_MM)
+    mm = ctx["mm"]
+    if _hall_lost_m2(hall, uni, hi / mm, mm) <= HALL_NECK_LOST_M2:
+        return hi
+    while hi - lo > 5.0:
+        mid = (lo + hi) / 2.0
+        if _hall_lost_m2(hall, uni, mid / mm, mm) <= HALL_NECK_LOST_M2:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def check_hall_width(ctx):
+    """Every hallway part is at least HALL_CLEAR_MM (1000 mm) clear. Measure: a morphological opening
+    (mitred) of the union of the hall part, the nodes of its own room and the rooms open to it
+    (connection 2); only the area lost inside the hall counts, and more than HALL_NECK_LOST_M2 fails.
+    A hall whose long side is open to a living room is part of a wide space, so it is no neck.
+    Generator demands (hallway min_edge 900) are unchanged. Skipped without a hallway.
+    margin = -(area lost, m2, summed over the failing halls); `clear_mm` {hall: width}."""
+    lab, polys, mm = ctx["label_by_id"], ctx["poly_by_id"], ctx["mm"]
+    halls = sorted((r for r, l in lab.items() if l == "hallway" and r in polys), key=str)
+    if not halls:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no hallway — skipped"}
+    failing, lost_by, clear = [], {}, {}
+    for h in halls:
+        hall, uni, _ = _hall_union(ctx, h)
+        lost = _hall_lost_m2(hall, uni, HALL_CLEAR_MM / mm, mm)
+        if lost > HALL_NECK_LOST_M2:
+            failing.append(h)
+            lost_by[h] = round(lost, 3)
+            clear[h] = round(hall_clear_mm(ctx, h))
+    detail = f"every hallway part is {HALL_CLEAR_MM} mm clear" if not failing else "; ".join(
+        f"{_nm(ctx, h)} is {clear[h]} mm clear, {lost_by[h]:.2f} m² of it narrower than "
+        f"{HALL_CLEAR_MM} mm" for h in failing)
+    return {"ok": not failing, "failing_rooms": failing,
+            "margin": -round(sum(lost_by.values()), 3), "detail": detail,
+            "clear_mm": clear, "lost_m2": lost_by}
+
+
+def entrance_opening(plan, mm=None):
+    """The opening the drawing uses for the entrance: the plan's entrance door (derive_doors), a
+    segment on the unit boundary. -> {a, b, centre, width, width_mm, edge_index, at_m, edge_m} (plan
+    units for points; at_m = distance of the centre from the first vertex of its boundary edge, m)
+    or None when no entrance door was drawn."""
+    d = next((x for x in plan.get("doors") or [] if x.get("kind") == "entrance"), None)
+    if d is None:
+        return None
+    mm = mm or (plan.get("frame") or {}).get("mm_per_unit") or SCALE
+    wa, wb = d["wall"]
+    L = math.hypot(wb[0] - wa[0], wb[1] - wa[1]) or 1.0
+    ux, uy = (wb[0] - wa[0]) / L, (wb[1] - wa[1]) / L
+    cx, cy = d["centre"]
+    h = d["width"] / 2.0
+    bd = (plan.get("frame") or {}).get("boundary") or []
+    idx = None
+    for i in range(len(bd)):
+        a, b = bd[i], bd[(i + 1) % len(bd)]
+        if (math.hypot(a[0] - wa[0], a[1] - wa[1]) < 1e-9 and math.hypot(b[0] - wb[0], b[1] - wb[1]) < 1e-9):
+            idx = i
+            break
+    return {"a": [cx - ux * h, cy - uy * h], "b": [cx + ux * h, cy + uy * h], "centre": [cx, cy],
+            "width": d["width"], "width_mm": d["width_mm"], "edge_index": idx,
+            "at_m": round(math.hypot(cx - wa[0], cy - wa[1]) * mm / 1000.0, 4),
+            "edge_m": round(L * mm / 1000.0, 4)}
+
+
+ENTRANCE_MIN_OVERLAP_MM = 5.0     # a room that touches the opening by less than this does not count
+
+
+def entrance_rooms(plan, mm, opening=None):
+    """{room base id: mm of the opening inside it} for the entrance opening, whole rooms (the nodes
+    of one room, hall arms included, add up). Also {base: label of the longest node}."""
+    op = opening or entrance_opening(plan, mm)
+    if op is None:
+        return {}, {}
+    seg = LineString([op["a"], op["b"]])
+    eps = 2.0 / mm                          # 2 mm: rooms tile the boundary to float noise
+    tot, best = {}, {}
+    for r in plan.get("rooms") or []:
+        if not r.get("polygon") or len(r["polygon"]) < 3:
+            continue
+        ln = seg.intersection(SPoly(r["polygon"]).buffer(0).buffer(eps, join_style=2)).length * mm
+        if ln < ENTRANCE_MIN_OVERLAP_MM:
+            continue
+        b = _group_base(r["id"])
+        tot[b] = tot.get(b, 0.0) + ln
+        if ln > best.get(b, (0, None))[0]:
+            best[b] = (ln, _label(r))
+    return {b: round(v, 1) for b, v in tot.items()}, {b: v[1] for b, v in best.items()}
+
+
+def check_entrance_clear(ctx):
+    """The entrance opening (the 0.9 m door the drawing uses, `entrance_opening`) lies wholly in one
+    room; a room's hall arms count as that room. An entrance mainly in a kitchen is not a failure;
+    `main_label` reports it. Skipped when no entrance door is drawn. failing_rooms = the rooms the
+    opening touches when it spans more than one. margin = -(mm of the opening outside its main room)."""
+    mm = ctx["mm"]
+    op = entrance_opening(ctx["plan"], mm)
+    if op is None:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no entrance door drawn — skipped"}
+    tot, lab = entrance_rooms(ctx["plan"], mm, op)
+    if not tot:
+        return {"ok": False, "failing_rooms": [], "margin": -float(op["width_mm"]),
+                "detail": "the entrance opening touches no room", "opening": {k: op[k] for k in
+                ("edge_index", "at_m", "edge_m", "width_mm")}, "main_label": None}
+    main = max(tot, key=lambda b: tot[b])
+    outside = max(0.0, op["width_mm"] - tot[main])
+    ok = outside <= 3.0
+    parts = ", ".join(f"{b} ({lab.get(b)}) {v:.0f} mm" for b, v in sorted(tot.items(), key=lambda kv: -kv[1]))
+    return {"ok": ok, "failing_rooms": [] if ok else sorted(tot, key=lambda b: -tot[b]),
+            "margin": -round(outside, 1) if not ok else 0.0,
+            "detail": (f"entrance opening {op['width_mm']:.0f} mm at {op['at_m']:.2f} m of {op['edge_m']:.2f} m "
+                       f"on boundary edge {op['edge_index']}: " + parts
+                       + ("" if ok else " (spans more than one room)")),
+            "opening": {k: op[k] for k in ("edge_index", "at_m", "edge_m", "width_mm")},
+            "rooms_mm": tot, "main_room": main, "main_label": lab.get(main)}
+
+
+def hall_measures(plan, mm=None):
+    """Measure (no sensor; Camilo 2026-11-25): every hallway part with its size and what it serves.
+    -> [{"hall": id, "short_m": largest square that fits (m), "area_m2", "living_m2" (all living
+    rooms), "ratio_to_living", "serves": [room bases with a door (connection 1) to it, own room and
+    the entrance left out], "open_to": [living or dining node ids it is open to (connection 2)],
+    "excess": [reasons]}]. Excess: short side over HALL_EXCESS_SHORT_M, or at most
+    HALL_EXCESS_MAX_DOORS rooms served by door and open to living or dining. Used by the hall
+    cleanup pass and the sweep report."""
+    from packages.floorplan_core.room_norms import HALL_EXCESS_MAX_DOORS, HALL_EXCESS_SHORT_M
+    mm = mm or SCALE
+    k = (mm / 1000.0) ** 2
+    rooms = plan.get("rooms") or []
+    lab = {r.get("id"): _label(r) for r in rooms}
+    poly = {r.get("id"): SPoly(r["polygon"]).buffer(0) for r in rooms
+            if r.get("polygon") and len(r["polygon"]) >= 3}
+    living = sum(poly[r].area for r in poly if lab.get(r) == "living") * k
+    out = []
+    for h in sorted((r for r, l in lab.items() if l == "hallway" and r in poly), key=str):
+        g = poly[h]
+        ring = [list(c) for c in g.exterior.coords[:-1]] if g.geom_type == "Polygon" else None
+        side = (_max_square_side(ring, _bbox_min_side(ring)) * mm / 1000.0) if ring else 0.0
+        serves, open_to = [], []
+        for e in plan.get("edges") or []:
+            u, v = e.get("u"), e.get("v")
+            if h not in (u, v):
+                continue
+            o = v if u == h else u
+            if o not in poly:
+                continue
+            if e.get("connection") == 1 and _group_base(str(o)) != _group_base(str(h)) \
+                    and _group_base(str(o)) not in serves:
+                serves.append(_group_base(str(o)))
+            if e.get("connection") == 2 and lab.get(o) in ("living", "dining"):
+                open_to.append(o)
+        why = []
+        if side > HALL_EXCESS_SHORT_M + 1e-9:
+            why.append(f"short side {side:.2f} m over {HALL_EXCESS_SHORT_M} m")
+        if len(serves) <= HALL_EXCESS_MAX_DOORS and open_to:
+            why.append(f"serves {len(serves)} room(s) by door and is open to {', '.join(map(str, open_to))}")
+        out.append({"hall": h, "short_m": round(side, 3), "area_m2": round(g.area * k, 3),
+                    "living_m2": round(living, 3), "ratio_to_living": None if not living else round(g.area * k / living, 3),
+                    "serves": serves, "open_to": sorted(open_to, key=str), "excess": why})
+    return out
+
+
 # ── programme (Camilo 2026-11-25) ───────────────────────────────────────────────
 
 def check_programme(ctx):
@@ -1116,6 +1421,10 @@ REGISTRY = [
     ("min_room_size",    check_min_room_size,    "hard"),
     ("kitchen_ratio",    check_kitchen_ratio,    "hard"),
     ("kitchen_access",   check_kitchen_access,   "hard"),
+    ("balcony_access",   check_balcony_access,   "hard"),
+    ("door_fits",        check_door_fits,        "hard"),
+    ("hall_width",       check_hall_width,       "hard"),
+    ("entrance_clear",   check_entrance_clear,   "hard"),
     ("node_in_room",     check_node_in_room,     "soft"),
 ]
 
@@ -1127,7 +1436,7 @@ REGISTRY = [
 # kitchen_access reads doors only, but retrieved plans carry RPlan graph edges that record
 # doors between rooms touching at a corner (see tools/curate_corpus.py), so it waits for the
 # realised plan too.
-GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "node_in_room"}
+GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room"}
 # Pre-geometry feasibility questions, asked of the retrieved plan only. Once
 # geometry exists the realised result is judged directly (D26 daylight, D24 size):
 # boundary_capacity pins each daylight room's min width to ONE edge, so a room

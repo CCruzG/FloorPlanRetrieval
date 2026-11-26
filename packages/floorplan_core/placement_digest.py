@@ -149,7 +149,7 @@ def _components(obs, spec):
     return [sorted(m) for m in comps.values() if len(m) > 1]
 
 
-CELL_SENSORS = {"min_room_size", "kitchen_ratio"}
+CELL_SENSORS = {"min_room_size", "kitchen_ratio", "hall_width"}
 
 
 def donor_cells(obs, rid):

@@ -476,7 +476,26 @@ def run_no_model(base_inputs, case=None, search_opts=None, with_image=False, sta
             S.tr["search"]["partial"] = [dict(s) for s in part["steps"]]
             why += f"; best partial search result kept ({len(part['steps'])} step(s))"
         S.finish_run("needs_model", why)
+    _hall_cleanup(S, base_inputs)
     return S.tr, S
+
+
+def _hall_cleanup(S, base_inputs):
+    """Hall cleanup pass (2026-11-25) after the rule and the search, on a passing unit too: absorb
+    excess hall parts into the living or dining room they are open to (placement_search.hall_cleanup).
+    Updates the session state, the steps and the transcript fields that name them; the status stays."""
+    from .placement_search import hall_cleanup
+    tr = S.tr
+    steps, st, info = hall_cleanup(base_inputs, list(S.steps))
+    tr["hall_cleanup"] = info
+    if not info["kept"]:
+        return
+    S.steps = steps
+    S.state = st
+    S.n_rule = tr["n_rule_steps"] = len(steps)
+    tr["steps"] = list(steps)
+    tr["final_sensors"] = _summary(st["sensors"])
+    tr["checks_fixed"], tr["checks_broken"] = _delta(S.start_sensors, st["sensors"])
 
 
 def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None,

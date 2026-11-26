@@ -29,10 +29,12 @@ import math
 from shapely.geometry import Point, Polygon as SPoly
 from shapely.ops import linemerge
 
+from packages.floorplan_core.room_norms import DOOR_MIN_WALL_MM
+
 DEFAULTS = {
     "door_width_mm": 900.0,
     "door_jamb_mm": 100.0,
-    "door_min_wall_mm": 1000.0,
+    "door_min_wall_mm": float(DOOR_MIN_WALL_MM),
     "entrance_door_mm": 900.0,
     "entrance_min_edge_mm": 700.0,
     "balcony_door_max_mm": 2400.0,

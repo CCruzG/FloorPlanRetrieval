@@ -50,3 +50,27 @@ OPEN_KITCHEN_LONG_SIDE_WALL_MM = 1_800   # and is >= 1.8 m
 OPEN_COMPONENT_ALLOWANCE_MM2 = 5_000_000  # living group + open kitchen: living area min + 5 m2
 OPEN_EDGE_MIN_WALL_COMMON_MM = 1_200     # open edge between kitchen / living / dining
 OPEN_EDGE_MIN_WALL_OTHER_MM = 900        # any other open pair, and doors
+
+
+# ── doors, hall width, entrance (Camilo 2026-11-25; change file door_hall_entrance.json) ──
+# One value for the shortest shared wall that takes a door: derive_doors lists a door edge with a
+# shorter wall in report.doors_unplaced, and the tools, the search and the access door candidates
+# (set_connection door, door_candidates) use the same number. Non-door openings keep
+# OPEN_EDGE_MIN_WALL_OTHER_MM (900); a balcony's sliding door keeps its own width rule in doors.py.
+DOOR_MIN_WALL_MM = 1_000
+
+# hall_width: every hallway part keeps this clear width (morphological opening over the hall and the
+# rooms open to it). Separate from the generator demand MINIMUM_SIZES["hallway"]["min_edge"] (900),
+# which feeds generation and its baselines. Area lost inside the hall over HALL_NECK_LOST_M2 fails.
+HALL_CLEAR_MM = 1_000
+HALL_NECK_LOST_M2 = 0.05
+
+# Hall cleanup (absorb_hall): a hall part is excess when its realised short side (largest square that
+# fits) is over HALL_EXCESS_SHORT_M (the corridor band limit of part_labels, circ_max_short_m), or when it
+# serves at most HALL_EXCESS_MAX_DOORS rooms by door and is open to living or dining.
+HALL_EXCESS_SHORT_M = 2.0
+HALL_EXCESS_MAX_DOORS = 1
+
+# slide_entrance: the shortest stretch of the corridor edge inside one room that takes the entrance
+# (the door minimum wall); a candidate position is the middle of such a stretch.
+ENTRANCE_SLIDE_MIN_ROOM_MM = DOOR_MIN_WALL_MM
