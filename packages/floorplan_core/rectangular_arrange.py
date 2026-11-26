@@ -654,20 +654,26 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
         return _is_circ(x) and type_by_id.get(str(x)) not in ("living", "dining")
 
     def _hall_open_pair(x, y):
-        """Hall rule (Camilo 2026-11-26): a hall never has a wall to a living area or to another
-        hall. Two circulation spaces, or a hall and a living or dining room, that touch are open."""
-        if _is_circ(x) and _is_circ(y):
-            return True
-        return ((_is_hall(x) and type_by_id.get(str(y)) in ("living", "dining"))
-                or (_is_hall(y) and type_by_id.get(str(x)) in ("living", "dining")))
+        """Hall-dining: open unless the Spec sets an explicit wall (hall-hall, hall-living and
+        living-living are always open, see _same_area_pair)."""
+        return ((_is_hall(x) and type_by_id.get(str(y)) == "dining")
+                or (_is_hall(y) and type_by_id.get(str(x)) == "dining"))
+
+    def _kind(x):
+        if _is_hall(x):
+            return "hall"
+        return "living" if type_by_id.get(str(x)) == "living" else None
 
     def _same_area_pair(x, y):
-        """Living rule (Camilo 2026-11-26): no wall inside one living area. Two nodes of one
-        room (ids sharing the part before "/", neither a circulation arm), or two living rooms."""
+        """Open-plan rule (Camilo 2026-11-26): no wall and no door between hall-hall, hall-living or
+        living-living, nor between two nodes of one room (ids sharing the part before "/", neither
+        a circulation arm). Living-dining is not covered."""
+        if _kind(x) and _kind(y):
+            return True
+        if _is_circ(x) and _is_circ(y):
+            return True
         if _is_circ(x) or _is_circ(y):
             return False
-        if type_by_id.get(str(x)) == "living" and type_by_id.get(str(y)) == "living":
-            return True
         bx, by = str(x).split("/", 1)[0], str(y).split("/", 1)[0]
         return "/" in str(x) + str(y) and bx == by
 
@@ -690,7 +696,7 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
             edges.append(dict(src))                           # connection survived — carry verbatim
             preserved += 1
         elif (_hall_open_pair(u, v)
-              and (pair not in explicit_wall or (_is_circ(u) and _is_circ(v)))):
+              and pair not in explicit_wall):
             edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
         else:
             edges.append({"u": u, "v": v, "connection": 0})   # realised adjacency → re-derived wall

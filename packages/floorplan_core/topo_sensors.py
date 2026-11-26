@@ -1396,6 +1396,10 @@ def check_entrance_clear(ctx):
             "rooms_mm": tot, "main_room": main, "main_label": lab.get(main)}
 
 
+HALL_PRIVATE = ("bedroom", "master_bedroom", "bathroom")
+HALL_MIN_PRIVATE_SIDES = 2
+
+
 def hall_measures(plan, mm=None):
     """Measure (no sensor; Camilo 2026-11-25): every hallway part with its size and what it serves.
     -> [{"hall": id, "short_m": largest square that fits (m), "area_m2", "living_m2" (all living
@@ -1413,6 +1417,14 @@ def hall_measures(plan, mm=None):
             if r.get("polygon") and len(r["polygon"]) >= 3}
     living = sum(poly[r].area for r in poly if lab.get(r) == "living") * k
     out = []
+    # stray hall (Camilo 2026-11-26): a hall (all its arms together) is kept only when at least
+    # HALL_MIN_PRIVATE_SIDES rooms of bedroom, master bedroom or bathroom border it
+    private_nb = {}
+    for e in plan.get("edges") or []:
+        u, v = e.get("u"), e.get("v")
+        for a, b in ((u, v), (v, u)):
+            if lab.get(a) == "hallway" and lab.get(b) in HALL_PRIVATE and b in poly and a in poly:
+                private_nb.setdefault(_group_base(str(a)), set()).add(b)
     for h in sorted((r for r, l in lab.items() if l == "hallway" and r in poly), key=str):
         g = poly[h]
         ring = [list(c) for c in g.exterior.coords[:-1]] if g.geom_type == "Polygon" else None
@@ -1431,6 +1443,9 @@ def hall_measures(plan, mm=None):
             if e.get("connection") == 2 and lab.get(o) in ("living", "dining"):
                 open_to.append(o)
         why = []
+        private = sorted({_group_base(str(x)) for x in private_nb.get(_group_base(str(h)), ())})
+        if len(private) < HALL_MIN_PRIVATE_SIDES:
+            why.append(f"stray: borders {len(private)} private room(s), fewer than {HALL_MIN_PRIVATE_SIDES}")
         if side > HALL_EXCESS_SHORT_M + 1e-9:
             why.append(f"short side {side:.2f} m over {HALL_EXCESS_SHORT_M} m")
         if len(serves) <= HALL_EXCESS_MAX_DOORS and open_to:
@@ -1566,19 +1581,25 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
     return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony" and not _reached(rid, p)]
 
 
+HALL_LABELS = ("hallway", "corridor", "entrance")
+
+
 def _same_area_pair(ctx, u, v):
-    """Two nodes of one room (ids sharing the part before "/", neither a hallway arm) or two
-    living rooms: one area, no wall between them (Camilo 2026-11-26)."""
+    """No wall and no door (Camilo 2026-11-26): hall-hall, hall-living, living-living, and two nodes
+    of one room (ids sharing the part before "/", neither a hallway arm). Living-dining excluded."""
     lab = ctx["label_by_id"]
-    if "hallway" in (lab.get(u), lab.get(v)) or "corridor" in (lab.get(u), lab.get(v)):
-        return False
-    if lab.get(u) == "living" and lab.get(v) == "living":
+    lu, lv = lab.get(u), lab.get(v)
+    ku = "hall" if lu in HALL_LABELS else ("living" if lu == "living" else None)
+    kv = "hall" if lv in HALL_LABELS else ("living" if lv == "living" else None)
+    if ku and kv:
         return True
+    if ku == "hall" or kv == "hall":
+        return False
     return "/" in f"{u}{v}" and str(u).split("/", 1)[0] == str(v).split("/", 1)[0]
 
 
 def check_common_walls(ctx):
-    """No wall and no door between two nodes of one room or between two living rooms: the area is open
+    """No wall and no door between hall-hall, hall-living, living-living or two nodes of one room: the area is open
     (Camilo 2026-11-26). An edge counts as open only when separation / wall_type says open, else
     connection 2.
     Dining is not covered (undecided). failing_rooms = both rooms of each wall; `pairs` = [u, v]."""
@@ -1597,6 +1618,57 @@ def check_common_walls(ctx):
     return {"ok": ok, "failing_rooms": bad, "margin": -float(len(pairs)), "pairs": pairs,
             "detail": "no wall or door inside a living area" if ok else
             "wall or door inside one living area: " + "; ".join(f"{_nm(ctx, u)} | {_nm(ctx, v)}" for u, v in pairs)}
+
+
+BALCONY_FRONT_MIN_M = 0.3          # a contact run shorter than this is a corner touch
+BALCONY_SQUARE_RATIO = 1.05        # a balcony whose sides differ by less than this has no long side
+
+
+def check_balcony_frontage(ctx):
+    """A balcony fails when its only external contact is a short side: its longest side does not lie
+    on an external edge (Camilo 2026-11-26). Judged on the realised polygon; an L or irregular
+    balcony uses the longest side of its bounding rectangle. Contact = a run of at least
+    BALCONY_FRONT_MIN_M on a target-boundary edge that room_edges lists as external for the room,
+    on an edge parallel to the long side. A balcony with no external contact is not judged here
+    (daylight and the programme judge it); a square one has no long side. Skipped without a target
+    boundary or a balcony. failing_rooms = the balconies; margin = -(their count)."""
+    lab = ctx["label_by_id"]
+    bals = sorted((r for r, l in lab.items() if l == "balcony" and r in ctx["poly_by_id"]), key=str)
+    tb = ctx.get("target_boundary")
+    if not bals or not tb:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no balcony or no target boundary — skipped"}
+    k = ctx["mm"] / 1000.0
+    tb = [tuple(p) for p in tb]
+    n = len(tb)
+    eps = boundary_eps(tb)
+    failing, notes = [], []
+    for b in bals:
+        poly = ctx["poly_by_id"][b]
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        w, h = (max(xs) - min(xs)) * k, (max(ys) - min(ys)) * k
+        if min(w, h) <= 0 or max(w, h) / min(w, h) < BALCONY_SQUARE_RATIO:
+            continue
+        long_horizontal = w >= h
+        ext = {e["target_edge_index"] % n for e in _external_edges(ctx, b)
+               if e.get("target_edge_index") is not None}
+        long_on, short_on = False, False
+        for i, ivs in contact_runs(poly, tb, eps).items():
+            if i % n not in ext:
+                continue
+            (px, py), (qx, qy) = tb[i], tb[(i + 1) % n]
+            horizontal = abs(qx - px) >= abs(qy - py)
+            if any((hi - lo) * k >= BALCONY_FRONT_MIN_M - 1e-9 for lo, hi in ivs):
+                if horizontal == long_horizontal:
+                    long_on = True
+                else:
+                    short_on = True
+        if short_on and not long_on:
+            failing.append(b)
+            notes.append(f"{_nm(ctx, b)} ({max(w, h):.1f} x {min(w, h):.1f} m) touches the facade by a short side only")
+    ok = not failing
+    return {"ok": ok, "failing_rooms": failing, "margin": -float(len(failing)),
+            "detail": "every balcony has its longest side on the facade or no facade contact" if ok else "; ".join(notes)}
 
 
 def check_walk(ctx):
@@ -1635,6 +1707,7 @@ REGISTRY = [
     ("kitchen_ratio",    check_kitchen_ratio,    "hard"),
     ("kitchen_access",   check_kitchen_access,   "hard"),
     ("balcony_access",   check_balcony_access,   "hard"),
+    ("balcony_frontage", check_balcony_frontage, "hard"),
     ("door_fits",        check_door_fits,        "hard"),
     ("hall_width",       check_hall_width,       "hard"),
     ("entrance_clear",   check_entrance_clear,   "hard"),
@@ -1649,7 +1722,7 @@ REGISTRY = [
 # kitchen_access reads doors only, but retrieved plans carry RPlan graph edges that record
 # doors between rooms touching at a corner (see tools/curate_corpus.py), so it waits for the
 # realised plan too.
-GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room", "walk", "common_walls"}
+GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room", "walk", "common_walls", "balcony_frontage"}
 # Pre-geometry feasibility questions, asked of the retrieved plan only. Once
 # geometry exists the realised result is judged directly (D26 daylight, D24 size):
 # boundary_capacity pins each daylight room's min width to ONE edge, so a room

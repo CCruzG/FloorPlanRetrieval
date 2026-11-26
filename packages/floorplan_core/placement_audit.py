@@ -26,6 +26,7 @@ RATIO_LIMITS = {
 }
 DONOR_FACTOR = 1.3     # a room above 1.3 x its norm area has area to give (balcony: ratio limit instead)
 DONOR_MIN_M2 = 1.0
+HALL_NOTE_M2 = 6.0       # hall area above this is a note (Camilo 2026-11-26), not a check
 SKIP_LABELS = {"hallway", "storage", "entrance"}
 
 
@@ -125,6 +126,9 @@ def programme_audit(obs, spec, requirements):
     for x in ratios:
         if x["over"]:
             notes.append(f"{x['name']} {x['value']:.2f} is over {x['limit']:.2f} ({x['kind']})")
+    hall_m2 = sum((r.get("area_m2") or 0.0) for r in obs["rooms"].values() if r.get("label") == "hallway")
+    if hall_m2 > HALL_NOTE_M2 + 1e-9:
+        notes.append(f"hall area {_n(hall_m2)} m2 is over {_n(HALL_NOTE_M2)} m2")
     for r in rows:
         if r["label"] == "balcony" and r["share"] is not None and r["share"] >= 0.2:
             notes.append(f"{r['id']} (balcony) is {round(100 * r['share'])}% of the unit")
