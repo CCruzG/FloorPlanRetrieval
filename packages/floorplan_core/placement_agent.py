@@ -21,7 +21,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p7"
+PROMPT_VERSION = "p8"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -64,7 +64,10 @@ Tools. Each call is one step. A rejected step changes nothing; you may try anoth
 - set_connection: changes the type (wall, door, open) of an existing adjacency. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
 - assign_cell: gives one grid cell from a neighbour to a room that is too small or too narrow. Use it when a neighbour has area to spare, or when the room is L-shaped and a cell fills it. The digest lists the cells. Prefer a cell that leaves both rooms rectangular.
 - undo_last: drops your last accepted step. It cannot drop the rule's steps.
+- restore: goes back to a saved state: before_fix (the plan before Fix placement), after_fix (the plan you started from) or best (the best state so far: more checks pass than after_fix, none newly failing, no room size worse; else after_fix). Use it to start a different sequence.
 - finish: ends the run with status solved, stuck or needs_topology and a reason. The harness checks a solved claim. A failing check, or a room margin under 0.10 m, marks the claim false.
+
+Depth. The harness refuses finish with needs_topology or stuck until you have tried two different sequences, at least one that swaps rooms or moves a node and then moves a line. The refusal names what is untried. At most two refusals. A solved claim with a room under 0.10 m gets one refusal. At the end the harness keeps the best state; if none beats the plan after the fix, that plan stays.
 
 Every call needs a why: one sentence.
 
@@ -86,6 +89,28 @@ def _delta(before, after):
     fixed = sorted(k for k in a if a[k] and not b.get(k, True))
     broken = sorted(k for k in a if not a[k] and b.get(k, False))
     return fixed, broken
+
+
+def beats(base, s):
+    """True when the sensor summary `s` is better than `base` (summaries with passed, failing
+    [{sensor}], shortfalls): more checks pass, no check that failed before-not fails newly (the failing
+    names are a subset of base's), no room size worse (graph_tools.size_worse). The keep-best rule
+    (A1) and the entrance swap of the search use it."""
+    names = lambda x: {f["sensor"] for f in x["failing"]}  # noqa: E731
+    return (s["passed"] > base["passed"] and names(s) <= names(base)
+            and not G.size_worse(base.get("shortfalls"), s.get("shortfalls")))
+
+
+def min_side_margin(obs):
+    """The smallest side margin (m) over the realised rooms, or None."""
+    vals = [m["side_margin_m"] for m in room_margins(obs).values() if m["side_margin_m"] is not None]
+    return min(vals) if vals else None
+
+
+def margin_note(state):
+    """{room id: side margin m} of the rooms under 0.10 m in `state` (a run_steps result)."""
+    return {r: m["side_margin_m"] for r, m in _tight_rooms(
+        state["observation"], plan=state["plan"], spec=state["spec"]).items()}
 
 
 def room_margins(obs):
@@ -186,6 +211,13 @@ def _tools():
     out.append({"name": "undo_last",
                 "description": "Drop the last accepted step. Rule steps cannot be dropped.",
                 "input_schema": {"type": "object", "properties": {}, "required": []}})
+    out.append({"name": "restore",
+                "description": "Go back to a saved state: before_fix (the plan before Fix "
+                               "placement), after_fix (the plan you started from) or best (the best "
+                               "state so far, else after_fix). Agent pass only.",
+                "input_schema": {"type": "object", "properties": {
+                    "to": {"type": "string", "enum": ["before_fix", "after_fix", "best"]}},
+                    "required": ["to"]}})
     out.append({"name": "finish",
                 "description": "End the run. status: solved, stuck or needs_topology. reason: "
                                "one or two sentences. rooms: node ids the reason concerns.",
@@ -233,6 +265,13 @@ class Session:
         # plan with no rule and no search (the fix already ran both), and at the end keeps the
         # best state (`keep_best`) instead of reverting.
         self.agent_pass = dict(agent_pass) if agent_pass else None
+        # A2 (2026-11-26): depth rules, only in an agent pass (`enforce_depth` false turns them off)
+        self.enforce = bool(self.agent_pass) and self.agent_pass.get("enforce_depth", True)
+        self.terminals = []        # step lists (tuples of signatures) left by undo_last or restore
+        self.depth_refusals = 0
+        self.margin_refused = False
+        self.after_fix_steps = []
+        self.floor = 0             # steps below this index cannot be undone
         self.cands = []  # (steps, sensors summary) after each accepted step
         self.t0 = time.perf_counter()
         self.start_steps = [dict(s) for s in (start_steps or [])]  # edits the run builds on
@@ -336,6 +375,7 @@ class Session:
         tr["rule"] = {"steps": steps0, "handover": self.handover, "sensors_before": before_sum,
                       "sensors_after": rp["sensors_after"]}
         self.n_rule = tr["n_rule_steps"] = len(steps0)
+        self.after_fix_steps, self.floor = [dict(x) for x in steps0], len(steps0)
         self.state = self.start_state = G.run_steps(self.base_inputs, self.steps)
         self.start_sensors = self.state["sensors"]
         self.start_circ = circulation_m2(self.state["observation"])
@@ -361,27 +401,75 @@ class Session:
         tr["agent_pass"]["start_s"] = round(time.perf_counter() - self.t0, 3)
         return first
 
-    def _keep_best(self):
-        """A1: the state to return. Among the states after each accepted step, the one with the
-        most checks passing that is better than the plan after the fix: more checks pass, none
-        that passed now fails, no room size worse (graph_tools.size_worse). Ties go to fewer steps.
-        None improves: the plan after the fix. -> "agent" | "after_fix"."""
+    def _best_cand(self):
+        """The best state so far that beats the plan after the fix, or None: most checks passing;
+        ties go to the larger smallest side margin (a margin never blocks a state, 2026-11-26),
+        then to fewer steps. Candidates: (steps, sensors summary, smallest side margin)."""
         base = _summary(self.start_sensors)
-        names = lambda s: {f["sensor"] for f in s["failing"]}  # noqa: E731
         best = None
-        for steps, s in self.cands:
-            if (s["passed"] > base["passed"] and names(s) <= names(base)
-                    and not G.size_worse(base.get("shortfalls"), s.get("shortfalls"))):
-                if best is None or s["passed"] > best[1]["passed"] or (
-                        s["passed"] == best[1]["passed"] and len(steps) < len(best[0])):
-                    best = (steps, s)
+        for c in self.cands:
+            steps, s = c[0], c[1]
+            m = c[2] if len(c) > 2 and c[2] is not None else -99.0
+            if not beats(base, s):
+                continue
+            key = (-s["passed"], -m, len(steps))
+            if best is None or key < best[0]:
+                best = (key, steps, s)
+        return None if best is None else (best[1], best[2])
+
+    def _keep_best(self):
+        """The state to return (A1): `_best_cand`, else the plan after the fix.
+        -> "agent" | "after_fix"."""
+        best = self._best_cand()
         if best is None:
-            del self.steps[self.n_rule:]
+            self.steps = [dict(x) for x in self.after_fix_steps]
             self.state = self.start_state
             return "after_fix"
         self.steps = [dict(x) for x in best[0]]
         self.state = G.run_steps(self.base_inputs, self.steps)
         return "agent"
+
+    # -- A2: depth rules ---------------------------------------------------------------
+
+    def _agent_steps(self):
+        """Steps after the common prefix with the plan after the fix."""
+        n = 0
+        for a, b in zip(self.steps, self.after_fix_steps):
+            if a != b:
+                break
+            n += 1
+        return self.steps[n:]
+
+    @staticmethod
+    def _sig(step):
+        return json.dumps({"tool": step.get("tool"), "params": step.get("params")}, sort_keys=True,
+                          default=str)
+
+    def _close_sequence(self):
+        seq = tuple(self._sig(x) for x in self._agent_steps())
+        if seq and seq not in self.terminals:
+            self.terminals.append(seq)
+
+    def _depth_problem(self):
+        """None when two different sequences were tried, one with swap_rooms or move_node followed
+        by set_line; else the sentence that names what is untried."""
+        seqs = list(self.terminals)
+        cur = tuple(self._sig(x) for x in self._agent_steps())
+        if cur and cur not in seqs:
+            seqs.append(cur)
+        deep = False
+        for seq in seqs:
+            tools = [json.loads(x)["tool"] for x in seq]
+            for i, t in enumerate(tools):
+                if t in ("swap_rooms", "move_node") and "set_line" in tools[i + 1:]:
+                    deep = True
+        miss = []
+        if len(seqs) < 2:
+            miss.append(f"{len(seqs)} sequence(s) tried; a second, different sequence is untried "
+                        f"(undo_last or restore, then another set of steps)")
+        if not deep:
+            miss.append("no sequence with swap_rooms or move_node followed by set_line")
+        return "; ".join(miss) or None
 
     def new_turn(self, text="", stop_reason=None, tool_calls=None):
         turn = {"n": len(self.tr["turns"]), "text": text, "stop_reason": stop_reason,
@@ -408,9 +496,26 @@ class Session:
 
         if name == "finish":
             st = params.get("status")
+            prob = self._depth_problem() if st in ("stuck", "needs_topology") else None
+            tight = None
+            if self.enforce and st == "solved" and not self.margin_refused:
+                tight = _tight_rooms(self.state["observation"], plan=self.state["plan"],
+                                     spec=self.state["spec"])
             if st not in ("solved", "stuck", "needs_topology"):
                 self.bad += 1
                 err("error: status must be solved, stuck or needs_topology")
+            elif self.enforce and prob and self.depth_refusals < 2:
+                self.depth_refusals += 1
+                self.tr.setdefault("refusals", []).append({"kind": "depth", "text": prob})
+                err(f"Refused ({self.depth_refusals} of 2): {st} needs more tries. Untried: {prob}. "
+                    f"Try that, or restore a saved state and try another sequence.",
+                    f"refused finish {st}: {prob}")
+            elif tight:
+                self.margin_refused = True
+                txt = ", ".join(f"{r} {m['side_margin_m']:+.2f} m" for r, m in tight.items())
+                self.tr.setdefault("refusals", []).append({"kind": "margin", "text": txt})
+                err(f"Refused (once): solved with rooms under the 0.10 m margin: {txt}. Fix them, or "
+                    f"finish again to accept.", f"refused finish solved: {txt}")
             else:
                 res.update(accepted=True, summary=f"finish {st}")
                 self.tr["finish"] = {"status": st, "reason": params.get("reason"),
@@ -418,17 +523,38 @@ class Session:
                 self.ended = (st, str(params.get("reason") or ""))
                 block.update(content=[{"type": "text", "text": f"finish {st} recorded"}])
         elif name == "undo_last":
-            if len(self.steps) <= self.n_rule:
+            if len(self.steps) <= (self.floor if self.agent_pass else self.n_rule):
                 self.bad += 1
                 err("error: no agent step to undo (rule steps stay)")
             else:
                 self.bad += 1
+                self._close_sequence()
                 dropped = self.steps.pop()
                 new = G.run_steps(self.base_inputs, self.steps)
                 fx, bk = _delta(self.state["sensors"], new["sensors"])
                 self.state = new
                 res.update(accepted=True, summary=f"undid {dropped['tool']} "
                            f"{_compact(dropped.get('params'), 200)}")
+                block.update(content=self._ok(res["summary"], fx, bk, res, None, None))
+        elif name == "restore":
+            self.bad += 1
+            to = params.get("to")
+            if not self.agent_pass or to not in ("before_fix", "after_fix", "best"):
+                err("error: restore needs `to`: before_fix, after_fix or best (agent pass only)")
+            else:
+                self._close_sequence()
+                best = self._best_cand() if to == "best" else None
+                if to == "before_fix":
+                    steps, self.floor = [], 0
+                elif to == "best" and best is not None:
+                    steps, self.floor = [dict(x) for x in best[0]], self.n_rule
+                else:
+                    steps, self.floor = [dict(x) for x in self.after_fix_steps], self.n_rule
+                new = G.run_steps(self.base_inputs, steps)
+                fx, bk = _delta(self.state["sensors"], new["sensors"])
+                self.state, self.steps = new, steps
+                note = " (no state beats after_fix yet: restored after_fix)" if to == "best" and best is None else ""
+                res.update(accepted=True, summary=f"restore {to}{note}")
                 block.update(content=self._ok(res["summary"], fx, bk, res, None, None))
         else:
             step = {"tool": name, "params": params}
@@ -447,7 +573,8 @@ class Session:
                 entry = new["log"][-1]
                 self.state = new
                 self.steps.append(step)
-                self.cands.append(([dict(x) for x in self.steps], _summary(new["sensors"])))
+                self.cands.append(([dict(x) for x in self.steps], _summary(new["sensors"]),
+                                   min_side_margin(new["observation"])))
                 res.update(accepted=True, summary=f"{name} accepted; fixed {fx}; broken {bk}")
                 block.update(content=self._ok("Step accepted.", fx, bk, res,
                                               entry.get("changes"), entry.get("warnings")))
@@ -484,12 +611,13 @@ class Session:
         tr["model_steps_attempted"] = [dict(x) for x in steps[n_rule:]]
         if self.agent_pass and status != "no_handover":
             # A1: the best state replaces the revert.
-            attempted = len(steps) > n_rule
+            attempted = bool(self.cands)
             kept = self._keep_best()
             steps = self.steps
             tr["reverted"] = bool(attempted and kept == "after_fix")
             tr["agent_pass"]["kept"] = kept
             tr["agent_pass"]["sensors_final"] = _summary(self.state["sensors"])
+            tr["agent_pass"]["rooms_under_margin"] = margin_note(self.state)
         # Only a solved finish keeps the model's state; any other stop returns the rule's state.
         elif status != "solved" and len(steps) > n_rule:
             tr["reverted"] = True

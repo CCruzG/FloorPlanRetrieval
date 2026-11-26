@@ -689,6 +689,8 @@ export function createFloorPlateLibrary({
       <div class="ag-args">${esc(JSON.stringify(t.params||{}))}</div><div class="ag-why">${esc(t.why||'')}</div></li>`).join('');
     const kept=run.kept==='agent'?'kept: the agent state'
       :run.kept==='after_fix'?'kept: the plan after the fix (no agent state was better)':'';
+    const margin=Object.entries(run.rooms_under_margin||{}).map(([r,m])=>`${esc(r)} ${Number(m).toFixed(2)} m`).join(', ');
+    const refs=(run.refusals||[]).map((r)=>`harness refused a finish (${esc(r.kind)}): ${esc(r.text)}`).join('<br>');
     const st=run.stages||{};
     const timing=[`${run.replayed?'replay of a recorded run (no model call), recorded '+(run.recorded_wall_s??'?')+' s':'wall '+run.wall_s+' s'}`,
       st.start_s!=null&&!run.replayed?`start ${st.start_s} s`:'',st.cli_model_s&&!run.replayed?`CLI ${st.cli_model_s} s`:''].filter(Boolean).join(' · ');
@@ -698,7 +700,7 @@ export function createFloorPlateLibrary({
         <div class="ag-why">${esc(fin.reason||run.reason||'')}</div>
         ${finTurn&&finTurn.why?`<div class="ag-args">${esc(finTurn.why)}</div>`:''}</div>
       <div class="ag-checks">${checksLine('before fix',run.sensors_before_fix)}${checksLine('after fix',run.sensors_after_fix)}${checksLine('after agent',run.final_sensors)}
-        <div>${esc(kept)}</div></div>`;
+        <div>${esc(kept)}</div>${margin?`<div class="ag-note">note: rooms under 0.10 m: ${margin}</div>`:''}${refs?`<div class="ag-note">${refs}</div>`:''}</div>`;
   }
   let agentRecs=[];
   async function refreshAgentBlock(){

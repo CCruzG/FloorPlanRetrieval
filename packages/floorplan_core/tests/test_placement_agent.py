@@ -89,14 +89,15 @@ def test_tools_and_prompt(inp001b):
     A.run(inp001b, m, with_image=False, use_rule=False)
     names = [t["name"] for t in m.calls[0]["tools"]]
     assert names == ["move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
-                     "set_connection", "assign_cell", "slide_entrance", "absorb_hall", "undo_last", "finish"]
-    assert A.PROMPT_VERSION == "p7"
+                     "set_connection", "assign_cell", "slide_entrance", "absorb_hall", "undo_last", "restore",
+                     "finish"]
+    assert A.PROMPT_VERSION == "p8"
     assert "set_line" in A.SYSTEM_PROMPT and "Keep circulation" in A.SYSTEM_PROMPT
     assert "Do not finish with a deficit moved from one room to another." in A.SYSTEM_PROMPT
     assert "Checks are judged when you finish" in A.SYSTEM_PROMPT
     assert all({"name", "description", "input_schema"} <= set(t) for t in m.calls[0]["tools"])
     assert m.calls[0]["system"] == A.SYSTEM_PROMPT
-    assert len(A.SYSTEM_PROMPT.split()) < 1100
+    assert len(A.SYSTEM_PROMPT.split()) < 1500  # limit 1,100 -> 1,500 (2026-11-26; no measurement behind either)
     for t in m.calls[0]["tools"]:
         assert "why" in t["input_schema"]["properties"], t["name"]
         assert "why" in t["input_schema"]["required"], t["name"]

@@ -456,6 +456,66 @@ def _cell_moves(state):
     return [{"tool": "assign_cell", "params": {"cell": cid, "to": rid}} for _, cid, rid in sorted(out)]
 
 
+ENTRANCE_SWAP_BUDGET = 0.35   # share of the time budget the entrance swap may use
+
+
+def _entrance_swaps(base_inputs, steps, start, deadline):
+    """Entrance swap (2026-11-26): when entrance_valid fails, swap the entry room with each other
+    room that is not a balcony (hallway and storage nodes keep their labels), or with it plus the
+    kitchen opening: a kitchen that lands on the entry room is opened to each adjacent living or
+    dining node (kitchen and living stay one room, and a kitchen is a transit room). Each candidate
+    goes through `_repair` and the sensors. The best state that beats `start` by the keep-best rule
+    (`placement_agent.beats`) wins; ties go to the score key. -> (steps, state, n_tried) or None."""
+    from .placement_agent import beats
+    fail, _, _ = _failing(start)
+    entry = fail.get("entrance_valid")
+    if not entry:
+        return None
+    spec = start["spec"]
+    rn = _room_nodes(spec)
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    room_of = _room_of(spec)
+    base_sum = _summary(start)
+    best, tried = None, 0
+    for er in sorted(entry):
+        a = rn.get(er)
+        if a is None or _label(a) in SKIP_SWAP:
+            continue
+        for xr in sorted(rn):
+            x = rn[xr]
+            if xr == er or _label(x) in SKIP_SWAP or _label(x) == "balcony" or _label(x) == _label(a):
+                continue
+            if time.perf_counter() >= deadline:
+                break
+            sw = {"tool": "swap_rooms", "params": {"a": min(str(a["id"]), str(x["id"])),
+                                                   "b": max(str(a["id"]), str(x["id"]))}}
+            variants = [[sw]]
+            if _label(x) == "kitchen":     # the kitchen lands on the entry room: open it to living or dining
+                sstate = G.run_steps(base_inputs, steps + [sw])
+                if sstate["stopped_at"] is None:
+                    sspec = sstate["spec"]
+                    snodes = {str(n["id"]): n for n in sspec.get("nodes") or []}
+                    kit = str(a["id"])      # the node id that now carries the kitchen label (ids stay)
+                    for e in sspec.get("adjacencies") or []:
+                        u, v = str(e["u"]), str(e["v"])
+                        if kit not in (u, v) or e.get("connection") == 2:
+                            continue
+                        o = v if u == kit else u
+                        if _label(snodes[o]) in JOIN_PARTNERS and (snodes[o].get("kind") or "whole") in ("whole", "primary"):
+                            variants.append([sw, _step(kit, o, "open")])
+            for v in variants:
+                if time.perf_counter() >= deadline:
+                    break
+                tried += 1
+                rsteps, new = _repair(base_inputs, steps + v)
+                if new is None or not beats(base_sum, _summary(new)):
+                    continue
+                key, _, _ = _score(new, len(rsteps))
+                if best is None or key < best[0]:
+                    best = (key, rsteps, new)
+    return None if best is None else (best[1], best[2], tried)
+
+
 def _passing(state):
     return {c["sensor"] for c in state["sensors"]["checks"] if c["ok"]}
 
@@ -613,6 +673,10 @@ def _summary(state):
                         for c in s["failing"]]}
 
 
+def passes_now(out):
+    return any(c["passes"] for _, _, c in out)
+
+
 def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget_s=5.0):
     t0 = time.perf_counter()
     rule_steps = [dict(s) for s in rule_steps or []]
@@ -623,11 +687,27 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
     out, evaluated, rejected = [], 0, 0
     frontier = [(skey, rule_steps, start)]
     stop = False
+    ent = _entrance_swaps(base_inputs, rule_steps, start, t0 + ENTRANCE_SWAP_BUDGET * time_budget_s)
+    ent_info = {"tried": 0, "kept": None, "wall_s": 0.0}
+    if ent is not None:
+        ent_info["tried"] = ent[2]
+        steps1, st1 = ent[0], ent[1]
+        k1 = _key(st1["spec"])
+        seen.add(k1)
+        key1, score1, passes1 = _score(st1, len(steps1) - n0)
+        added1 = steps1[n0:]
+        out.append((key1, 0, {"steps": added1, "sensors": _summary(st1), "score": score1,
+                              "passes": passes1, "improves": key1 < skey, "notes": _notes(st1, added1),
+                              "depth": 0}))
+        ent_info["kept"] = added1
+        frontier = [(key1, steps1, st1)]
+    ent_info["wall_s"] = round(time.perf_counter() - t0, 3)
+    max_d = 0 if passes_now(out) else max_depth   # the swap already passes: no deeper search
 
     def over():
         return (time.perf_counter() - t0 >= time_budget_s) or evaluated >= max_candidates
 
-    for depth in range(1, max_depth + 1):
+    for depth in range(1, max_d + 1):
         nxt = []
         for _, steps, state in frontier:
             for mv, guarded in _tagged_moves(state):
@@ -671,5 +751,5 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
     cands = [c for _, _, c in out]
     return {"candidates": cands, "best": cands[0] if cands else None, "evaluated": evaluated,
             "wall_s": round(time.perf_counter() - t0, 3), "exhausted": exhausted,
-            "rejected": rejected,
+            "rejected": rejected, "entrance_swap": ent_info,
             "start": {"score": sscore, "passes": spass, "sensors": _summary(start)}}
