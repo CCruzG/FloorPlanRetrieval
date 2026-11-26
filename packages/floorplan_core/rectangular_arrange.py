@@ -683,10 +683,10 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
             explicit_wall.add(frozenset((e.get("u"), e.get("v"))))
 
     edges, preserved = [], 0
-    for pair in realised_adj:
-        if len(pair) != 2:
-            continue
-        u, v = tuple(pair)
+    # sorted: a frozenset iterates in hash order (PYTHONHASHSEED), which changed the order and the u/v
+    # orientation of the wall edges from one process to the next (2026-11-26)
+    for pair in sorted((p for p in realised_adj if len(p) == 2), key=lambda p: sorted(map(str, p))):
+        u, v = sorted(pair, key=str)
         src = conn_by_pair.get(pair)
         if _same_area_pair(u, v):                             # one living area: always open, door and Spec wall included
             edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
@@ -702,7 +702,7 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
             edges.append({"u": u, "v": v, "connection": 0})   # realised adjacency → re-derived wall
 
     dropped = []
-    for pair, e in conn_by_pair.items():
+    for pair, e in sorted(conn_by_pair.items(), key=lambda kv: sorted(map(str, kv[0]))):
         if pair not in realised_adj:
             dropped.append({"u": e.get("u"), "v": e.get("v"),
                             "connection": e.get("connection"),

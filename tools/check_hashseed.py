@@ -27,7 +27,12 @@ def main(case):
     r = PU.run_unit(job)
     st = G.run_steps(base, r["steps"])
     fail = [c["sensor"] for c in st["sensors"]["checks"] if not c["ok"]]
-    out = {"steps": r["steps"], "fail": fail, "passed": st["sensors"]["summary"]["passed"]}
+    rooms = sorted((x["id"], [[round(a, 4), round(b, 4)] for a, b in x["polygon"]]) for x in st["plan"]["rooms"])
+    edges = sorted((str(e.get("u")), str(e.get("v")), e.get("connection")) for e in st["plan"].get("edges") or [])
+    out = {"steps": r["steps"], "fail": fail, "passed": st["sensors"]["summary"]["passed"],
+           "rooms": rooms, "edges": edges,
+           "details": {c["sensor"]: c.get("detail") for c in st["sensors"]["checks"]},
+           "base": hashlib.sha256(json.dumps(base, sort_keys=True, default=str).encode()).hexdigest()[:12]}
     out["sha"] = hashlib.sha256(json.dumps(out, sort_keys=True, default=str).encode()).hexdigest()[:12]
     print(json.dumps(out, sort_keys=True, default=str))
 
