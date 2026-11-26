@@ -137,10 +137,12 @@ def cli_command(tmp, model):
             + CLI_FLAGS)
 
 
-def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None):
+def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None, agent_pass=None):
     """One run through `claude -p` and the MCP server. -> same dict as run_case.
     A case name outside CASES (the app route uses "app") passes `inputs` to the server as a
-    JSON file. `timeout_s` kills the CLI after that many seconds and raises TimeoutError."""
+    JSON file. `timeout_s` kills the CLI after that many seconds and raises TimeoutError.
+    `agent_pass` (A1, 2026-11-26): {"start_steps", "before_sensors"}; the run starts from the plan
+    after the fix, with no rule and no search (the server and the fallback session get it)."""
     from packages.floorplan_core import graph_tools as G
     from packages.floorplan_core import placement_agent as A
     t0 = time.perf_counter()
@@ -155,7 +157,10 @@ def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None):
     no_search = bool(getattr(a, "no_search", False))
     if no_search:
         srv.append("--no-search")
-    if not a.no_rule and not no_search:  # a search that solves the unit needs no CLI run
+    if agent_pass:
+        (tmp / "pass.json").write_text(json.dumps(agent_pass, default=str))
+        srv += ["--pass-file", str(tmp / "pass.json")]
+    elif not a.no_rule and not no_search:  # a search that solves the unit needs no CLI run
         S0 = A.Session(inputs, with_image=False, case=case, out_dir=out_dir, model_name=a.model)
         if S0.start() is None and S0.tr["status"] == "solved_by_search":
             return _result(case, inputs, S0.tr)
@@ -230,7 +235,7 @@ def run_cli(case, inputs, a, out_dir, init_only=False, timeout_s=None):
         tr = json.loads(Path(json.loads(result_file.read_text())["transcript_path"]).read_text())
     else:  # server died without closing: close the run here, no model steps kept
         S = A.Session(inputs, with_image=not a.no_image, use_rule=not a.no_rule, case=case,
-                      out_dir=out_dir, model_name=a.model)
+                      out_dir=out_dir, model_name=a.model, agent_pass=agent_pass)
         S.start()
         tr = S.tr if S.done else S.finish_run("no_tool_call", "the CLI ended without a finish call")
     cli["wall_s"] = round(time.perf_counter() - t0, 2)

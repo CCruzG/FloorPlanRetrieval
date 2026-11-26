@@ -387,3 +387,33 @@ def test_place_route_unit_ids(plate):
     for uid in slots:
         if uid != "u2":
             assert slots[uid]["status"] == rec["slots"][uid]["status"] and slots[uid]["placement"] is None
+
+
+# -- agent pass on a slot (A4, 2026-11-26) -----------------------------------------------
+
+def test_apply_agent_kept_after_fix_leaves_the_plan():
+    comp = make_composed(("generated",))
+    slot = comp.slots["u1"]
+    plan0, sens0, status0 = copy.deepcopy(slot.plan), copy.deepcopy(slot.sensors), slot.status
+    tr = {"status": "needs_topology", "reason": "r", "steps": [], "model": "m",
+          "transcript_path": "x.json",
+          "agent_pass": {"kept": "after_fix", "sensors_before_fix": {"passed": 2, "total": 7},
+                         "sensors_after_fix": {"passed": 3, "total": 7},
+                         "sensors_final": {"passed": 3, "total": 7}}}
+    PU.apply_agent(slot, {}, tr)
+    assert slot.plan == plan0 and slot.sensors == sens0 and slot.status == status0
+    assert slot.placement["agent"]["kept"] == "after_fix"
+    assert slot.placement["agent"]["sensors_final"]["passed"] == 3
+
+
+def test_agent_routes_reject_bad_bodies():
+    sys.path.insert(0, str(REPO))
+    from apps.api import server
+    c = server.app.test_client()
+    assert c.post("/compose_plate/agent", json={}).status_code == 400
+    assert c.post("/compose_plate/agent", json={"mode": "x"}).status_code == 400
+    assert c.post("/compose_plate/agent", json={"mode": "replay"}).status_code == 400
+    assert c.post("/compose_plate/agent/recordings", json={}).status_code == 400
+    rec = C.to_record(make_composed(("generated",)))
+    r = c.post("/compose_plate/agent", json={"mode": "replay", "record": rec, "unit_id": "nope"})
+    assert r.status_code == 400 and "unknown unit" in r.get_json()["error"]

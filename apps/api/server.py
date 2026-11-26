@@ -2248,6 +2248,147 @@ def compose_plate_place():
     return jsonify({"status": "ok", "record": compose.to_record(composed), **compose._jsonable(report)})
 
 
+# -- /compose_plate/agent (A4, 2026-11-26): "Ask the agent" for one unit after "Fix placement" ---
+# Wiring only. The pass is placement_agent.Session(agent_pass=...) (start from the plan after the
+# fix, no rule, no search, keep the best state); the slot write is place_units.apply_agent.
+
+def _agent_pass_context(body):
+    """-> (composed, slot, base, agent_pass, error response or None)."""
+    from packages.floor_plate_design import compose, place_units
+    if not isinstance(body, dict) or not isinstance(body.get("record"), dict):
+        return None, None, None, None, (jsonify({"error": "record required"}), 400)
+    uid = body.get("unit_id")
+    try:
+        composed = compose.from_record(body["record"])
+    except ValueError as exc:
+        return None, None, None, None, (jsonify({"error": str(exc)}), 400)
+    if not isinstance(uid, str) or uid not in composed.slots:
+        return None, None, None, None, (jsonify({"error": f"unknown unit id: {uid}"}), 400)
+    units = {str(u["id"]): u for u in composed.assembler.get("units", [])}
+    if uid not in units:
+        return None, None, None, None, (jsonify({"error": f"slot {uid} has no assembled unit"}), 400)
+    try:
+        base, ap, _start = place_units.agent_inputs(units[uid], composed.slots[uid])
+    except ValueError as exc:
+        return None, None, None, None, (jsonify({"error": str(exc)}), 400)
+    return composed, composed.slots[uid], base, ap, None
+
+
+def _agent_recordings(base):
+    """Recorded agent-pass runs under data/outputs/agent, best match for `base` first."""
+    import json as _json
+    from packages.floorplan_core import placement_agent
+    h = placement_agent._input_hash(base)
+    fp = base.get("fp") or {}
+    plan_id, rank = fp.get("id", fp.get("plan_id")), base.get("rank")
+    out = []
+    files = sorted(PLACEMENT_AGENT_OUT.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)[:300]
+    for f in files:
+        try:
+            tr = _json.loads(f.read_text())
+        except Exception:
+            continue
+        ap = tr.get("agent_pass") if isinstance(tr, dict) else None
+        if not ap:
+            continue
+        inp = tr.get("inputs") or {}
+        match = ("exact" if inp.get("input_hash") == h
+                 else "unit" if inp.get("plan_id") == plan_id and inp.get("rank") == rank else "other")
+        fin = ap.get("sensors_final") or {}
+        out.append({"file": f.name, "match": match, "status": tr.get("status"), "model": tr.get("model"),
+                    "kept": ap.get("kept"), "plan_id": inp.get("plan_id"), "rank": inp.get("rank"),
+                    "n_steps": len(tr.get("steps") or []) - tr.get("n_rule_steps", 0),
+                    "after_fix": (ap.get("sensors_after_fix") or {}).get("passed"),
+                    "final": fin.get("passed"), "total": fin.get("total"),
+                    "wall_s": tr.get("wall_time_s")})
+    order = {"exact": 0, "unit": 1, "other": 2}
+    out.sort(key=lambda r: (order[r["match"]], -(r["final"] or 0)))  # stable: newest first within a tie
+    return out
+
+
+@app.route("/compose_plate/agent/recordings", methods=["POST"])
+def compose_plate_agent_recordings():
+    """Body: {record, unit_id}. -> {recordings: [{file, match: exact | unit | other, status, kept,
+    n_steps, after_fix, final, total, wall_s, ...}]}, best match first."""
+    body = request.get_json(silent=True)
+    composed, slot, base, ap, err = _agent_pass_context(body)
+    if err:
+        return err
+    return jsonify({"recordings": _agent_recordings(base)})
+
+
+@app.route("/compose_plate/agent", methods=["POST"])
+def compose_plate_agent():
+    """Body: {record, unit_id, mode: "cli" | "local" | "replay", transcript?: file name under
+    data/outputs/agent/ (replay)}. The unit's slot must hold a plan (after "fix placement"). The agent
+    pass starts from that plan, keeps the best state (more checks pass, none newly failing, no room
+    size worse; else the plan stays) and writes it into the slot. cli and local write a transcript
+    (case "app"); replay reads one and makes no model call. -> {status:"ok", record, run: {status,
+    reason, kept, turns [{tool, params, why, accepted, summary}], n_steps, sensors_before_fix,
+    sensors_after_fix, final_sensors, checks_fixed, checks_broken, transcript_path, stages {...},
+    wall_s}}. A CLI or Ollama failure gives 200 with run.status "model_error"; the record is unchanged."""
+    import json as _json
+    import time as _time
+    from packages.floor_plate_design import compose, place_units
+    from packages.floorplan_core import graph_tools, placement_agent
+    t0 = _time.perf_counter()
+    body = request.get_json(silent=True)
+    mode = (body or {}).get("mode")
+    if mode not in PLACEMENT_AGENT_MODES:
+        return jsonify({"error": f"mode must be one of {list(PLACEMENT_AGENT_MODES)}"}), 400
+    composed, slot, base, ap, err = _agent_pass_context(body)
+    if err:
+        return err
+    t_ctx = _time.perf_counter() - t0
+    if mode == "replay":
+        name = body.get("transcript")
+        f = PLACEMENT_AGENT_OUT / Path(str(name or "")).name  # a name only: no path components
+        if f.suffix != ".json" or not f.is_file():
+            return jsonify({"error": f"recording not found: {Path(str(name or '')).name}"}), 400
+        tr = _json.loads(f.read_text())
+        if not isinstance(tr.get("agent_pass"), dict) or not isinstance(tr.get("steps"), list):
+            return jsonify({"error": "not an agent-pass recording"}), 400
+        st = graph_tools.run_steps(base, tr["steps"])
+        if st["stopped_at"] is not None:
+            return jsonify({"error": "the recording does not rebuild on this unit (a different plan)"}), 400
+        tr["transcript_path"] = str(f)
+    else:
+        try:
+            R = _placement_tools_module()
+            if mode == "cli":
+                from types import SimpleNamespace
+                a = SimpleNamespace(model=PLACEMENT_CLI_MODEL, no_image=False, no_rule=False, no_search=True)
+                tr = R.run_cli("app", base, a, PLACEMENT_AGENT_OUT, timeout_s=PLACEMENT_CLI_TIMEOUT_S,
+                               agent_pass=ap)["tr"]
+            else:
+                import anthropic
+                client = anthropic.Anthropic(base_url=PLACEMENT_LOCAL_URL, api_key="local", timeout=900)
+                model = R.AnthropicModel(PLACEMENT_LOCAL_MODEL, 16000, client=client)
+                tr = placement_agent.run(base, model, case="app", out_dir=PLACEMENT_AGENT_OUT,
+                                         model_name=PLACEMENT_LOCAL_MODEL, agent_pass=ap)
+        except Exception as exc:  # noqa: BLE001 - CLI or Ollama failure: status, not a 500
+            logger.exception("compose_plate/agent failed (%s)", mode)
+            return jsonify({"status": "ok", "record": compose.to_record(composed), "run": {
+                "status": "model_error", "reason": f"{type(exc).__name__}: {exc}", "turns": [],
+                "kept": None, "wall_s": round(_time.perf_counter() - t0, 2)}})
+    try:
+        place_units.apply_agent(slot, base, tr)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    run = _placement_response(tr, base, _time.perf_counter() - t0)
+    apx = tr.get("agent_pass") or {}
+    cli = tr.get("cli") or {}
+    run.update(kept=apx.get("kept"), sensors_before_fix=apx.get("sensors_before_fix"),
+               sensors_after_fix=apx.get("sensors_after_fix"), model=tr.get("model"),
+               n_steps=len(tr.get("steps") or []) - tr.get("n_rule_steps", 0),
+               finish=tr.get("finish"), replayed=(mode == "replay"),
+               recorded_wall_s=tr.get("wall_time_s"),
+               stages={"context_s": round(t_ctx, 2), "start_s": apx.get("start_s"),
+                       "cli_total_s": cli.get("wall_s"),
+                       "cli_model_s": round((cli.get("result") or {}).get("duration_ms", 0) / 1000, 2) or None})
+    return jsonify({"status": "ok", "record": compose.to_record(composed), "run": compose._jsonable(run)})
+
+
 @app.route("/compose_plate/massing", methods=["POST"])
 def compose_plate_massing():
     """Body: {record, storeys, floor_to_floor_m, ground_floor_to_floor_m?, max_height_m?,
