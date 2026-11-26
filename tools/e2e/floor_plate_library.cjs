@@ -135,7 +135,7 @@ function fitSimilarity(M, A) {
     check('section hidden again in the Unit tab', !(await page.isVisible('#fpl-section')));
     await openFpTab();
     // The dev panel (left) and the readouts HUD (right) sit over the canvas and take mouse events.
-    await page.click('#hud-head');
+    if (await page.isVisible('#hud-head')) await page.click('#hud-head'); // the floating HUD is hidden since the UI style pass
     await sleep(200);
 
     // ── 2. zoom out, calibrate metres -> page pixels ───────────────────────

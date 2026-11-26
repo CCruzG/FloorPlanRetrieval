@@ -2124,8 +2124,11 @@ def _assemble_from_body(body):
         return None, (jsonify({"error": "street_edges must be a list of integers"}), 400)
     if north is not None and (isinstance(north, bool) or not isinstance(north, (int, float))):
         return None, (jsonify({"error": "north_deg must be a number"}), 400)
+    layout = body.get("layout", "rows")
+    if layout not in ("rows", "circulation_first"):
+        return None, (jsonify({"error": "layout must be 'rows' or 'circulation_first'"}), 400)
     try:
-        return assemble_plate(boundary, mix, street, north or 0.0), None
+        return assemble_plate(boundary, mix, street, north or 0.0, layout=layout), None
     except ValueError as exc:
         return None, (jsonify({"error": str(exc)}), 400)
 

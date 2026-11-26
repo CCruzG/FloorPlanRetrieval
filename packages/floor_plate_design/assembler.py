@@ -1124,12 +1124,18 @@ def _empty(status, reason, boundary, props, extra_metrics=None, rejects=None):
             "rejects": rejects if rejects is not None else {k: 0 for k in REJECT_KEYS}}
 
 
-def assemble_plate(boundary_m, mix, street_edges=(), north_deg=0.0):
+def assemble_plate(boundary_m, mix, street_edges=(), north_deg=0.0, layout="rows"):
     """Assemble core block, halls and units on an orthogonal outline (metres).
 
     north_deg: bearing of north, degrees clockwise from canvas up (plate library convention).
     Returns a dict with status "ok", "infeasible" or "unsupported". Raises ValueError for a
-    malformed mix. Same input gives the same output."""
+    malformed mix or layout. Same input gives the same output.
+    layout: "rows" (default, this module) or "circulation_first" (`circulation_first.py`)."""
+    if layout == "circulation_first":
+        from .circulation_first import assemble_circulation_first
+        return assemble_circulation_first(boundary_m, mix, street_edges, north_deg)
+    if layout != "rows":
+        raise ValueError("layout must be 'rows' or 'circulation_first'")
     props = _proportions(mix)
     streets = sorted({int(e) for e in (street_edges or ())})
     north = 0.0 if north_deg is None else float(north_deg)

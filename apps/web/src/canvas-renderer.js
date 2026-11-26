@@ -1296,6 +1296,37 @@ export function createCanvasRenderer({
 
     if(showCores){
       (floorPlate.cores||[]).forEach((core)=>{
+        if(core.stair_polygon||core.lift_polygon){
+          // Circulation-first layout: the stair as a dark fill with tread lines, the lift as a tint with a cross.
+          if(core.stair_polygon){
+            drawPoly(core.stair_polygon,{fill:PAL.ink,stroke:PAL.ink,lineWidth:0.75});
+            const sx=core.stair_polygon.map(([x])=>x),sy=core.stair_polygon.map(([,y])=>y);
+            const x0=Math.min(...sx),x1=Math.max(...sx),y0=Math.min(...sy),y1=Math.max(...sy);
+            const alongX=(x1-x0)>=(y1-y0);
+            const n=Math.max(2,Math.round((alongX?x1-x0:y1-y0)/280)); // assembled plates are in mm; one tread per 280 mm
+            c.save();c.strokeStyle=PAL.ground;c.globalAlpha=0.45;c.lineWidth=0.5;
+            for(let i=1;i<n;i++){
+              const f=i/n;
+              const [ax,ay]=t(alongX?[x0+(x1-x0)*f,y0]:[x0,y0+(y1-y0)*f]);
+              const [bx,by]=t(alongX?[x0+(x1-x0)*f,y1]:[x1,y0+(y1-y0)*f]);
+              c.beginPath();c.moveTo(ax,ay);c.lineTo(bx,by);c.stroke();
+            }
+            c.restore();
+            const [cx,cy]=t(polyCentre(core.stair_polygon));
+            drawLabel(c,'STAIR',cx,cy+4/curZoom,{fill:PAL.ground,halo:false});
+          }
+          if(core.lift_polygon){
+            drawPoly(core.lift_polygon,{fill:PAL.inkA(0.16),stroke:PAL.ink,lineWidth:1.25});
+            const lx=core.lift_polygon.map(([x])=>x),ly=core.lift_polygon.map(([,y])=>y);
+            const [a0,b0]=t([Math.min(...lx),Math.min(...ly)]),[a1,b1]=t([Math.max(...lx),Math.max(...ly)]);
+            c.save();c.strokeStyle=PAL.ink;c.lineWidth=0.75;
+            c.beginPath();c.moveTo(a0,b0);c.lineTo(a1,b1);c.moveTo(a0,b1);c.lineTo(a1,b0);c.stroke();
+            c.restore();
+            const [cx,cy]=t(polyCentre(core.lift_polygon));
+            drawLabel(c,'LIFT',cx,cy+(b1-b0)/2+7/curZoom);
+          }
+          return;
+        }
         if(core.service_polygon&&core.lobby_polygon){
           // Core block = stair + lift zone (solid ink, no doors) and lobby (hatch, doors open off it).
           drawPoly(core.lobby_polygon,{fill:FILL_HATCH(c),stroke:PAL.ink,lineWidth:0.75});
@@ -1312,11 +1343,13 @@ export function createCanvasRenderer({
       });
       // Corridor labels sit above the hatch, after the cores so a core never covers one.
       if(showCommonAreas)(floorPlate.corridors||[]).forEach((corridor)=>{
+        if(corridor.role==='landing')return;
         const [cx,cy]=t(polyCentre(corridor.polygon));
         drawLabel(c,'CORRIDOR',cx,cy+4/curZoom);
       });
     }else if(showCommonAreas){
       (floorPlate.corridors||[]).forEach((corridor)=>{
+        if(corridor.role==='landing')return;
         const [cx,cy]=t(polyCentre(corridor.polygon));
         drawLabel(c,'CORRIDOR',cx,cy+4/curZoom);
       });

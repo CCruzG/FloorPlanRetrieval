@@ -515,6 +515,11 @@ body[data-tab="2d"] #right-panel { width:300px; }
           <label>2B2b<input type="number" id="fpl-mix-2B2b" min="0" step="1" value="1"></label>
           <label>3B2b<input type="number" id="fpl-mix-3B2b" min="0" step="1" value="0"></label>
         </div>
+        <div class="sl" style="margin-top:6px">layout</div>
+        <div id="fpl-layout" role="radiogroup" aria-label="plate layout">
+          <label class="chk"><input type="radio" name="fpl-layout" id="fpl-layout-rows" value="rows"> Rows</label>
+          <label class="chk"><input type="radio" name="fpl-layout" id="fpl-layout-circ" value="circulation_first" checked> Circulation first</label>
+        </div>
         <label class="chk"><input id="fpl-chk-balcony" type="checkbox"> balconies</label>
         <label class="chk dev-only" title="relative: procedural realiser. grid: the generator's own solve.">realiser
           <select id="fpl-sel-realiser"><option value="relative">relative</option><option value="grid">grid</option></select></label>

@@ -127,7 +127,7 @@ async function portFree(port) {
     await sleep(1500);
     await page.click('#tab-fp');
     await page.waitForSelector('#fpl-section', { state: 'visible', timeout: 5000 });
-    await page.click('#hud-head');
+    if (await page.isVisible('#hud-head')) await page.click('#hud-head'); // the floating HUD is hidden since the UI style pass
     await sleep(200);
     await page.waitForSelector('.fpl-row', { timeout: 5000 });
     await page.click(`.fpl-row[data-id="${PLATE}"] .fpl-load`);

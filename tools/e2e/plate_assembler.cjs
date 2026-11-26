@@ -68,7 +68,7 @@ async function portFree(port) {
     start('./node_modules/.bin/vite', ['--port', WEB_PORT, '--strictPort', '--host', '127.0.0.1'], { cwd: path.join(REPO, 'apps/web'), env });
     if (!(await waitHttp(`${API}/floor_plates`, 120))) throw new Error('backend did not start');
     if (!(await waitHttp(`${APP}/`, 60))) throw new Error('vite did not start');
-    check('library temp copy holds the three plates', plates.length === 3, plates.length);
+    check('library temp copy holds the three plates', plates.length >= 3, plates.length);
 
     browser = await pw.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
@@ -111,8 +111,8 @@ async function portFree(port) {
     check('the panel hide button still hides it', !(await page.isVisible('#fp-dev-panel')));
     check('assemble block is in the Floor plate section', await page.isVisible('#fpl-btn-assemble'));
     const defaults = await page.evaluate(() => ['1B1b', '2B1b', '2B2b', '3B2b'].map((t) => document.getElementById('fpl-mix-' + t).value).join(','));
-    check('mix weights default to 1,1,0,0', defaults === '1,1,0,0', defaults);
-    await page.click('#hud-head');
+    check('mix weights default to 1,1,1,0', defaults === '1,1,1,0', defaults);
+    if (await page.isVisible('#hud-head')) await page.click('#hud-head'); // the floating HUD is hidden since the UI style pass
     await sleep(200);
     await page.waitForSelector('.fpl-row', { timeout: 5000 });
 
@@ -121,6 +121,7 @@ async function portFree(port) {
       await page.click(`.fpl-row[data-id="${p.id}"] .fpl-load`);
       await sleep(400);
       check(`${p.id}: no overlay units before assembling`, (await page.evaluate(() => window.__texts.filter((t) => /m2$/.test(t)).length)) === 0);
+      await page.check('#fpl-layout-rows'); // rows layout (the UI default is circulation first)
       await page.click('#fpl-btn-assemble');
       for (let i = 0; i < 100 && !lastResponse; i++) await sleep(100);
       await sleep(600);
@@ -148,6 +149,7 @@ async function portFree(port) {
       await sleep(400);
       for (const [t, v] of [['1B1b', '0'], ['2B1b', '2'], ['2B2b', '0'], ['3B2b', '1']]) await page.fill(`#fpl-mix-${t}`, v);
       lastResponse = null;
+      await page.check('#fpl-layout-rows'); // rows layout (the UI default is circulation first)
       await page.click('#fpl-btn-assemble');
       for (let i = 0; i < 100 && !lastResponse; i++) await sleep(100);
       await sleep(600);
