@@ -1412,7 +1412,7 @@ WALK_WALL_MM = 100.0        # drawn wall thickness
 WALK_MIN_AREA_M2 = 0.02     # a room is reached when the disc's free space covers this much of it
 
 
-def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM):
+def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=None):
     """Rooms (not balconies) that an 800 mm disc cannot reach from the entrance door through the
     drawn plan. Polygons are in plan units, `mm` = mm per unit. A shared edge with connection 2
     (open) is an opening along its whole length; a door is an opening over its width.
@@ -1459,6 +1459,9 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM):
         return None
     comps = list(getattr(core, "geoms", [core]))
     start = min(comps, key=lambda g: g.distance(ent))
+    if geometry is not None:      # drawing aid: walls, openings, free floor, the disc's reachable core
+        geometry.update(walls=walls, cuts=unary_union(cuts) if cuts else None, free=free,
+                        start=start, ent=ent, rooms=rooms)
     return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony"
             and start.intersection(p).area * mm * mm / 1e6 < WALK_MIN_AREA_M2]
 
