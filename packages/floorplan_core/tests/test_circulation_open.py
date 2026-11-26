@@ -34,10 +34,13 @@ def test_hallway_bedroom_stays_wall():
 
 
 def test_spec_set_pair_unchanged():
-    rooms = [{"id": "A", "type": "hallway"}, {"id": "B", "type": "hallway"}]
+    rooms = [{"id": "A", "type": "hallway"}, {"id": "B", "type": "dining"}]
     door = [{"u": "A", "v": "B", "connection": 1}]
     edges, _ = reconcile_edges({P(("A", "B"))}, door, rooms)
-    assert _edge(edges, "A", "B")["connection"] == 1
+    assert _edge(edges, "A", "B")["connection"] == 1       # hall-dining: a Spec door is kept
+    rooms = [{"id": "A", "type": "hallway"}, {"id": "B", "type": "hallway"}]
+    edges, _ = reconcile_edges({P(("A", "B"))}, door, rooms)
+    assert _edge(edges, "A", "B")["connection"] == 2       # hall-hall: a door opens (2026-11-26)
     # an explicit wall between two halls opens since 2026-11-26 (test_hall_hall_explicit_wall_opens)
 
 
@@ -92,16 +95,16 @@ def test_hall_dining_touch_opens():
     assert _edge(edges, "H", "D")["connection"] == 2
 
 
-def test_hall_living_door_is_kept():
+def test_hall_living_door_opens():
     rooms = [{"id": "H", "type": "hallway"}, {"id": "L", "type": "living"}]
     edges, _ = reconcile_edges({P(("H", "L"))}, [{"u": "H", "v": "L", "connection": 1}], rooms)
-    assert _edge(edges, "H", "L")["connection"] == 1
+    assert _edge(edges, "H", "L")["connection"] == 2       # open plan: no door between hall and living (2026-11-26)
 
 
-def test_hall_living_explicit_wall_kept_by_f3():
+def test_hall_living_explicit_wall_opens():
     rooms = [{"id": "H", "type": "hallway"}, {"id": "L", "type": "living"}]
     edges, _ = reconcile_edges({P(("H", "L"))}, [{"u": "H", "v": "L", "connection": 0, "separation": "wall"}], rooms)
-    assert _edge(edges, "H", "L")["connection"] == 0
+    assert _edge(edges, "H", "L")["connection"] == 2       # the Spec wall opens too (2026-11-26)
 
 
 def test_absorbed_hall_arm_opens_to_remaining_hall():

@@ -417,3 +417,29 @@ def test_agent_routes_reject_bad_bodies():
     rec = C.to_record(make_composed(("generated",)))
     r = c.post("/compose_plate/agent", json={"mode": "replay", "record": rec, "unit_id": "nope"})
     assert r.status_code == 400 and "unknown unit" in r.get_json()["error"]
+
+
+# -- agent start (2026-11-26, dev/rules) -------------------------------------------------
+
+def test_agent_starts_from_the_plan_after_fix_placement(plate):
+    """The agent pass of a slot starts from the plan the slot shows after Fix placement (label-swap tier
+    and hall cleanup included), never from an older fix: replaying agent_inputs' start steps gives
+    the slot's plan and its check counts."""
+    from packages.floorplan_core import graph_tools as G
+    S, rec = plate
+    comp = C.from_record(copy.deepcopy(rec))
+    comp, _ = PU.place_units(comp, workers=1)
+    units = {str(u["id"]): u for u in comp.assembler["units"]}
+    checked = 0
+    for uid, slot in comp.slots.items():
+        if uid not in units or slot.status not in (C.PLACED, C.GENERATED) or not (slot.plan or {}).get("rooms"):
+            continue
+        base, ap, start = PU.agent_inputs(units[uid], slot)
+        st = G.run_steps(base, ap["start_steps"])
+        assert st["stopped_at"] is None
+        assert PU._same_geometry(PU._plan_sig(st["plan"]), PU._plan_sig(slot.plan)), uid
+        assert st["sensors"]["summary"]["passed"] == slot.sensors["summary"]["passed"], uid
+        if slot.status == C.PLACED:
+            assert ap["start_steps"] == slot.placement["steps"]
+        checked += 1
+    assert checked >= 1
