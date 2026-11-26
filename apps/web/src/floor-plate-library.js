@@ -469,6 +469,9 @@ export function createFloorPlateLibrary({
       $('canvas-hint').textContent=`unit ${u.id} from the plate · pick a rank, generate, then back to plate`;
     }
     syncReturn();
+    renderAgentRun(null);
+    const ags=$('agent-status');if(ags)ags.textContent='';
+    refreshAgentBlock();
   }
 
   // ── plate composition: generate all, drill-down return, export ────────────
@@ -661,6 +664,94 @@ export function createFloorPlateLibrary({
     }catch(err){setComposeStatus(err.message,true);setStep(3,err.message,true);}
     finally{if(fixBtn)fixBtn.disabled=false;syncSteps();}
   }
+  // ── Agent pass (A4, 2026-11-26) ───────────────────────────────────────────
+  // After "fix placement", when a hard check still fails the Unit tab offers "Ask the agent". The agent
+  // starts from the plan after the fix and the best state is kept (server: /compose_plate/agent). Recorded
+  // runs replay with no model call (the demo fallback); the select lists the recordings for this unit.
+  const esc=(x)=>String(x??'').replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  function failNames(sum){return (sum?.failing||[]).map((f)=>f.sensor);}
+  function checksLine(label,sum,prev){
+    if(!sum)return '';
+    const names=failNames(sum);
+    const failing=names.length?names.map((n)=>`<span class="ag-fail">${esc(n)}</span>`).join(', '):'none';
+    return `<div>${esc(label)} ${esc(sum.passed)}/${esc(sum.total)} · failing: ${failing}</div>`;
+  }
+  function renderAgentRun(run){
+    const box=$('agent-run');
+    if(!box)return;
+    if(!run||!run.turns){box.innerHTML='';return;}
+    const fin=run.finish||{};
+    const finTurn=(run.turns||[]).filter((t)=>t.tool==='finish').pop();
+    const steps=(run.turns||[]).filter((t)=>t.tool!=='finish');
+    const li=steps.map((t,i)=>`<li class="${t.accepted?'':'ag-rej'}"><span class="ag-tool">${i+1} ${esc(t.tool)}</span>${t.accepted?'':' <span class="ag-fail">not accepted</span>'}
+      <div class="ag-args">${esc(JSON.stringify(t.params||{}))}</div><div class="ag-why">${esc(t.why||'')}</div></li>`).join('');
+    const kept=run.kept==='agent'?'kept: the agent state'
+      :run.kept==='after_fix'?'kept: the plan after the fix (no agent state was better)':'';
+    const st=run.stages||{};
+    const timing=[`${run.replayed?'replay of a recorded run (no model call), recorded '+(run.recorded_wall_s??'?')+' s':'wall '+run.wall_s+' s'}`,
+      st.start_s!=null&&!run.replayed?`start ${st.start_s} s`:'',st.cli_model_s&&!run.replayed?`CLI ${st.cli_model_s} s`:''].filter(Boolean).join(' · ');
+    box.innerHTML=`<div class="ag-head">${esc(run.model||'')} · ${steps.length} step(s) · ${esc(timing)}</div>
+      <ol>${li||'<li>no step tried</li>'}</ol>
+      <div class="ag-fin"><span class="ag-tool">finish ${esc(fin.status||run.status)}</span>
+        <div class="ag-why">${esc(fin.reason||run.reason||'')}</div>
+        ${finTurn&&finTurn.why?`<div class="ag-args">${esc(finTurn.why)}</div>`:''}</div>
+      <div class="ag-checks">${checksLine('before fix',run.sensors_before_fix)}${checksLine('after fix',run.sensors_after_fix)}${checksLine('after agent',run.final_sensors)}
+        <div>${esc(kept)}</div></div>`;
+  }
+  let agentRecs=[];
+  async function refreshAgentBlock(){
+    const box=$('unit-agent');
+    if(!box)return;
+    const uid=activeUnit;
+    const slot=uid?composed?.slots?.[uid]:null;
+    const ok=!!(slot&&slot.plan&&SLOT_DONE.includes(slot.status)&&slot.status!=='failed');
+    box.style.display=ok?'block':'none';
+    if(!ok)return;
+    const hardFail=slot.sensors?.summary?.gates_pass===false;
+    $('btn-ask-agent').style.display=hardFail?'block':'none';
+    try{
+      const r=await api('POST','/compose_plate/agent/recordings',{record:composed,unit_id:uid});
+      agentRecs=(r.recordings||[]).filter((x)=>x.match!=='other');
+    }catch{agentRecs=[];}
+    if(activeUnit!==uid)return;
+    const sel=$('agent-recording');
+    sel.innerHTML=agentRecs.map((x)=>`<option value="${esc(x.file)}">${esc(x.file.replace(/\.json$/,''))} · ${x.match==='exact'?'this unit':'same plan'} · ${esc(x.status)} · ${esc(x.after_fix)}→${esc(x.final)}/${esc(x.total)}</option>`).join('');
+    $('agent-replay-row').style.display=agentRecs.length?'block':'none';
+  }
+  async function runAgent(mode){
+    const uid=activeUnit;
+    const st=$('agent-status');
+    const askBtn=$('btn-ask-agent'),repBtn=$('btn-agent-replay');
+    try{
+      if(!uid||!composed?.slots?.[uid])throw new Error('open a unit from the plate first');
+      const body={record:composed,unit_id:uid,mode};
+      if(mode==='replay'){body.transcript=$('agent-recording').value;if(!body.transcript)throw new Error('no recorded run for this unit');}
+      askBtn.disabled=repBtn.disabled=true;
+      st.style.color='var(--muted)';
+      $('agent-run').innerHTML='';
+      const t0=Date.now();
+      const tick=()=>{const s=((Date.now()-t0)/1000).toFixed(0);
+        st.textContent=mode==='replay'?`replaying… ${s} s`:`agent running… ${s} s (starts from the plan after the fix; no search; model through the Claude Code CLI)`;};
+      tick();
+      const timer=setInterval(tick,500);
+      let res;
+      try{res=await api('POST','/compose_plate/agent',body);}finally{clearInterval(timer);}
+      const run=res.run||{};
+      if(run.status==='model_error'){st.style.color='var(--red)';st.textContent=`model error: ${run.reason}`;return;}
+      composed=res.record;
+      showBuilding?.(null);
+      pushView();
+      const slot=composed.slots[uid];
+      if(slot)enterSlot?.(slot);
+      const fin=run.final_sensors;
+      st.textContent=`${run.replayed?'replayed':'agent done'} in ${((Date.now()-t0)/1000).toFixed(1)} s · ${run.kept==='agent'?`state kept: ${fin?.passed}/${fin?.total}`:'plan after the fix kept'}`;
+      renderAgentRun(run);
+      setStep(4,'not run (plans changed)');
+      refreshAgentBlock();
+    }catch(err){st.style.color='var(--red)';st.textContent=err.message;}
+    finally{askBtn.disabled=repBtn.disabled=false;}
+  }
+
   // "fix placement" in the Unit tab: write the tab's work into the slot (as "back to plate" does),
   // fix that unit, show the fixed plan in the tab. The sensors before and after and the seconds show
   // under the button.
@@ -681,6 +772,8 @@ export function createFloorPlateLibrary({
       const slot=composed.slots[uid];
       if(slot)enterSlot?.(slot);   // the tab shows the fixed plan (and, when not fixed, the plan it had)
       setStep(4,'not run (plans changed)');
+      renderAgentRun(null);const ags=$('agent-status');if(ags)ags.textContent='';
+      refreshAgentBlock();
     }catch(err){
       if(st){st.style.color='var(--red)';st.textContent=err.message;}
     }finally{if(btn)btn.disabled=false;}
@@ -1002,6 +1095,8 @@ export function createFloorPlateLibrary({
     $('fpl-north')?.addEventListener('input',()=>render());
     $('btn-back-to-plate')?.addEventListener('click',backToPlate);
     $('btn-fix-placement')?.addEventListener('click',fixInUnit);
+    $('btn-ask-agent')?.addEventListener('click',()=>runAgent('cli'));
+    $('btn-agent-replay')?.addEventListener('click',()=>runAgent('replay'));
     $('fpl-btn-open-unit')?.addEventListener('click',openSelected);
     $('fpl-name')?.addEventListener('input',()=>{if(visible)sync();render();});
   }

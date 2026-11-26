@@ -358,6 +358,21 @@ details.ss[open] > summary { margin-bottom:8px; }
 .num-in { width:64px !important; text-align:right; }
 .note { font-size:12px; color:var(--muted); line-height:1.4; }
 .note:empty { display:none; }
+/* Agent pass: step list in the Unit tab (failing = magenta) */
+#unit-agent select { width:100%; margin-top:6px; font:11px var(--ds-font-mono); }
+#agent-run { font-size:11px; line-height:1.4; }
+#agent-run:empty { display:none; }
+#agent-run .ag-head { font-family:var(--mono); margin-top:6px; }
+#agent-run .ag-checks { font-family:var(--mono); margin-top:6px; border-top:1px solid var(--border); padding-top:4px; }
+#agent-run .ag-checks div { padding:1px 0; }
+#agent-run .ag-fail { color:var(--red); }
+#agent-run ol { margin:6px 0 0; padding:0; list-style:none; }
+#agent-run li { border-top:1px solid var(--border); padding:4px 0; }
+#agent-run li.ag-rej .ag-tool { color:var(--red); }
+#agent-run .ag-tool { font-family:var(--mono); font-weight:var(--ds-weight-strong); }
+#agent-run .ag-args { font-family:var(--mono); color:var(--muted); word-break:break-all; }
+#agent-run .ag-why { color:var(--ds-ink); }
+#agent-run .ag-fin { border-top:1px solid var(--ds-ink); padding-top:4px; margin-top:2px; }
 .mix { display:grid; grid-template-columns:repeat(4, 1fr); gap:4px; }
 .mix label { display:grid; gap:2px; font:10.5px var(--ds-font-mono); color:var(--muted); }
 .mix input { width:100%; }
@@ -544,6 +559,16 @@ body[data-tab="2d"] #right-panel { width:300px; }
       <button class="btn-primary" id="btn-fix-placement" title="rule and search on this unit (no model); starts from the plan in this tab, edits included">Fix placement<span class="hint">rule, then search</span></button>
       <button class="clear-btn" id="btn-back-to-plate">Back to plate</button>
       <div id="unit-fix-status" class="note" style="white-space:pre-wrap"></div>
+      <!-- Agent pass (2026-11-26): after "fix placement", a hard check still fails -> "Ask the agent"; recorded runs replay with no model call -->
+      <div id="unit-agent" style="display:none">
+        <button class="btn-primary" id="btn-ask-agent" style="display:none" title="the placement agent starts from the plan after the fix (Claude Code CLI, Sonnet 5.5); the best state is kept">Ask the agent<span class="hint">model, about 1 min</span></button>
+        <div id="agent-replay-row" style="display:none">
+          <select id="agent-recording" title="recorded agent runs for this unit"></select>
+          <button class="clear-btn" id="btn-agent-replay" title="show a recorded run and apply its result; no model call">Replay recorded run</button>
+        </div>
+        <div id="agent-status" class="note" style="white-space:pre-wrap"></div>
+        <div id="agent-run"></div>
+      </div>
     </div>
 
     <div class="ss unit-only" id="requirements-section">
