@@ -162,6 +162,10 @@ def test_margin_does_not_beat_more_passes(fake_session):
     assert len(S.steps) == 2 and S.steps[-1] == {"i": 1}
 
 
+def _diag():
+    return resp(use("diagnose", {"essential": ["a check fails"], "improvements": [], "plan": ["try a swap"]}))
+
+
 def _results(call):
     return call["messages"][-1]["content"]
 
@@ -174,23 +178,23 @@ def test_needs_topology_is_refused_until_two_sequences_with_a_swap_and_line(afte
     sw = {"a": "r_2", "b": "r_3"}
     st = G.run_steps(inp, steps + [{"tool": "swap_rooms", "params": sw}])
     ln = _line_moves(st)[0]["params"]
-    m = Scripted([finish("needs_topology", "x"),                      # refused 1: nothing tried
+    m = Scripted([_diag(), finish("needs_topology", "x"),             # refused 1: nothing tried
                   resp(use("set_line", ln)), finish("needs_topology", "x"),   # refused 2: one sequence, no swap
                   resp(use("undo_last", {})), resp(use("swap_rooms", sw)), resp(use("set_line", ln)),
                   finish("needs_topology", "x")])                      # two sequences, swap then line: accepted
     tr = A.run(inp, m, with_image=False, agent_pass={"start_steps": steps})
     assert tr["status"] == "needs_topology"
     assert [r["kind"] for r in tr["refusals"]] == ["depth", "depth"]
-    first = _results(m.calls[1])[0]
+    first = _results(m.calls[2])[0]
     assert first["is_error"] and "Untried" in str(first["content"]) and "second" in str(first["content"])
-    assert "move_node_to_cell followed by set_line" in str(_results(m.calls[3])[0]["content"])
+    assert "move_node_to_cell followed by set_line" in str(_results(m.calls[4])[0]["content"])
     assert tr["turns"][-1]["results"][0]["accepted"] is True
 
 
 def test_at_most_two_refusals(after_fix, monkeypatch):
     _no_search(monkeypatch)
     inp, steps = after_fix
-    m = Scripted([finish("stuck", "x"), finish("stuck", "x"), finish("stuck", "x")])
+    m = Scripted([_diag(), finish("stuck", "x"), finish("stuck", "x"), finish("stuck", "x")])
     tr = A.run(inp, m, with_image=False, agent_pass={"start_steps": steps})
     assert tr["status"] == "stuck" and len(tr["refusals"]) == 2
     assert tr["agent_pass"]["kept"] == "after_fix"
@@ -217,7 +221,7 @@ def test_solved_with_a_room_under_margin_gets_one_refusal(after_fix, monkeypatch
     _no_search(monkeypatch)
     inp, steps = after_fix
     monkeypatch.setattr(A, "_tight_rooms", lambda *a, **k: {"r_1": {"side_margin_m": 0.05}})
-    m = Scripted([finish("solved", "x"), finish("solved", "x")])
+    m = Scripted([_diag(), finish("solved", "x"), finish("solved", "x")])
     tr = A.run(inp, m, with_image=False, agent_pass={"start_steps": steps})
     assert [r["kind"] for r in tr["refusals"]] == ["margin"] and "r_1" in tr["refusals"][0]["text"]
     assert tr["status"] == "solved" and tr["claimed_solved_false"] is True
@@ -236,3 +240,48 @@ def test_rooms_under_margin_note_in_the_transcript(after_fix, monkeypatch):
     tr = A.run(inp, Scripted([finish("stuck", "x")]), with_image=False,
                agent_pass={"start_steps": steps, "enforce_depth": False})
     assert isinstance(tr["agent_pass"]["rooms_under_margin"], dict)
+
+
+# -- C (2026-11-26, dev/diag): diagnose first ----------------------------------------------------
+
+def test_edit_tools_and_finish_are_refused_before_diagnose(after_fix, monkeypatch):
+    _no_search(monkeypatch)
+    inp, steps = after_fix
+    sw = {"a": "r_2", "b": "r_3"}
+    m = Scripted([resp(use("swap_rooms", sw)), finish("stuck", "x"), _diag(), resp(use("swap_rooms", sw)),
+                  finish("needs_topology", "x"), finish("needs_topology", "x"), finish("needs_topology", "x")])
+    tr = A.run(inp, m, with_image=False, agent_pass={"start_steps": steps})
+    kinds = [r["kind"] for r in tr["refusals"]]
+    assert kinds[:2] == ["diagnose", "diagnose"]
+    first = _results(m.calls[1])[0]
+    assert first["is_error"] and "diagnose" in str(first["content"])
+    res = [t["results"][0] for t in tr["turns"]]
+    assert [r["accepted"] for r in res[:4]] == [False, False, True, True]   # swap, finish, diagnose, swap
+    assert tr["diagnosis"]["plan"] == ["try a swap"] and len(tr["diagnoses"]) == 1
+
+
+def test_diagnose_needs_essential_and_plan(after_fix, monkeypatch):
+    _no_search(monkeypatch)
+    inp, steps = after_fix
+    m = Scripted([resp(use("diagnose", {"essential": [], "improvements": [], "plan": []})), finish("stuck", "x")])
+    tr = A.run(inp, m, with_image=False, agent_pass={"start_steps": steps})
+    assert "diagnosis" not in tr and tr["turns"][0]["results"][0]["accepted"] is False
+
+
+def test_first_message_opens_with_the_audit(after_fix, monkeypatch):
+    _no_search(monkeypatch)
+    inp, steps = after_fix
+    m = Scripted([_diag(), finish("stuck", "x")])
+    tr = A.run(inp, m, with_image=False, agent_pass={"start_steps": steps})
+    first = m.calls[0]["messages"][0]["content"][0]["text"]
+    assert first.startswith("PROGRAMME AUDIT") and first.index("PROGRAMME AUDIT") < first.index("Fix placement")
+    assert tr["audit"]["start"]["rooms"] and tr["initial"]["digest"].startswith("PROGRAMME AUDIT")
+    assert "final" in tr["audit"]
+
+
+def test_diagnose_is_free_without_an_agent_pass(after_fix, monkeypatch):
+    _no_search(monkeypatch)
+    inp, _ = after_fix
+    m = Scripted([resp(use("diagnose", {"essential": ["a"], "improvements": [], "plan": ["b"]})), finish("stuck", "x")])
+    tr = A.run(inp, m, with_image=False, use_rule=False)
+    assert tr["diagnosis"]["essential"] == ["a"] and "refusals" not in tr

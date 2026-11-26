@@ -684,7 +684,10 @@ export function createFloorPlateLibrary({
     if(!run||!run.turns){box.innerHTML='';return;}
     const fin=run.finish||{};
     const finTurn=(run.turns||[]).filter((t)=>t.tool==='finish').pop();
-    const steps=(run.turns||[]).filter((t)=>t.tool!=='finish');
+    const steps=(run.turns||[]).filter((t)=>t.tool!=='finish'&&t.tool!=='diagnose');
+    const dg=run.diagnosis||(((run.turns||[]).filter((t)=>t.tool==='diagnose').pop()||{}).params)||null;
+    const dgList=(a)=>(a&&a.length)?'<ul>'+a.map((x)=>`<li>${esc(x)}</li>`).join('')+'</ul>':' none';
+    const dgHtml=dg?`<div class="ag-diag"><span class="ag-tool">diagnosis</span><div class="ag-why"><b>essential</b>${dgList(dg.essential)}<b>improvements</b>${dgList(dg.improvements)}<b>plan</b>${dgList(dg.plan)}</div></div>`:'';
     const li=steps.map((t,i)=>`<li class="${t.accepted?'':'ag-rej'}"><span class="ag-tool">${i+1} ${esc(t.tool)}</span>${t.accepted?'':' <span class="ag-fail">not accepted</span>'}
       <div class="ag-args">${esc(JSON.stringify(t.params||{}))}</div><div class="ag-why">${esc(t.why||'')}</div></li>`).join('');
     const kept=run.kept==='agent'?'kept: the agent state'
@@ -695,7 +698,7 @@ export function createFloorPlateLibrary({
     const timing=[`${run.replayed?'replay of a recorded run (no model call), recorded '+(run.recorded_wall_s??'?')+' s':'wall '+run.wall_s+' s'}`,
       st.start_s!=null&&!run.replayed?`start ${st.start_s} s`:'',st.cli_model_s&&!run.replayed?`CLI ${st.cli_model_s} s`:''].filter(Boolean).join(' · ');
     box.innerHTML=`<div class="ag-head">${esc(run.model||'')} · ${steps.length} step(s) · ${esc(timing)}</div>
-      <ol>${li||'<li>no step tried</li>'}</ol>
+      ${dgHtml}<ol>${li||'<li>no step tried</li>'}</ol>
       <div class="ag-fin"><span class="ag-tool">finish ${esc(fin.status||run.status)}</span>
         <div class="ag-why">${esc(fin.reason||run.reason||'')}</div>
         ${finTurn&&finTurn.why?`<div class="ag-args">${esc(finTurn.why)}</div>`:''}</div>

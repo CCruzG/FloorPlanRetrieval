@@ -2385,6 +2385,7 @@ def compose_plate_agent():
                sensors_after_fix=apx.get("sensors_after_fix"), model=tr.get("model"),
                n_steps=len(tr.get("steps") or []) - tr.get("n_rule_steps", 0),
                finish=tr.get("finish"), replayed=(mode == "replay"), refusals=tr.get("refusals") or [],
+               diagnosis=tr.get("diagnosis"), audit=tr.get("audit"),
                rooms_under_margin=placement_agent.margin_note(graph_tools.run_steps(base, tr["steps"])),
                recorded_wall_s=tr.get("wall_time_s"),
                stages={"context_s": round(t_ctx, 2), "start_s": apx.get("start_s"),

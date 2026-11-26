@@ -115,8 +115,8 @@ CLI_FLAGS = ["--strict-mcp-config", "--tools", "", "--allowedTools", MCP_PREFIX 
              # --bare is not used: it never reads OAuth or the keychain (subscription login).
              "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
              "--no-session-persistence"]
-START_PROMPT = ("Call get_start once to receive the unit state, the rule handover and the plan "
-                "image. Then repair the placement with the tools and end with finish.")
+START_PROMPT = ("Call get_start once to receive the programme audit, the unit state, the rule handover and the "
+                "plan image. Then call diagnose, repair the placement with the tools and end with finish.")
 
 
 def check_init(init):

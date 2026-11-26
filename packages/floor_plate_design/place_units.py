@@ -167,8 +167,10 @@ def run_unit(job: Dict[str, Any]) -> Dict[str, Any]:
         "steps": tr["steps"], "n_rule_steps": tr["n_rule_steps"],
         "sensors_before": (tr.get("rule") or {}).get("sensors_before") or PA._summary(state["sensors"]),
         "sensors_after": tr["final_sensors"],
-        "search": {"evaluated": sr.get("evaluated"), "exhausted": sr.get("exhausted")} if sr else None,
+        "search": {"evaluated": sr.get("evaluated"), "exhausted": sr.get("exhausted"), "wall_s": sr.get("wall_s")} if sr else None,
         "hall_cleanup": tr.get("hall_cleanup"),
+        "label_swap": sr.get("label_swap"),
+        "audit": PA.audit_of(state, job["base_inputs"]),
         "plan": plan, "sensors": state["sensors"], "start": job.get("start"),
     })
 
@@ -204,7 +206,8 @@ def apply_result(slot: C.Slot, result: Dict[str, Any]) -> C.Slot:
         slot.placement = {"status": ERROR, "error": result["error"]}
         return slot
     rec = {k: result.get(k) for k in ("agent_status", "reason", "steps", "n_rule_steps",
-                                      "sensors_before", "sensors_after", "search", "start")}
+                                      "sensors_before", "sensors_after", "search", "start",
+                                      "label_swap", "audit")}
     better = result["status"] != PLACED and improved(result.get("sensors_before"), result.get("sensors_after"))
     if result["status"] == PLACED or better:
         prev = slot.placement if _wrote_plan(slot.placement) else None
