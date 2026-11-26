@@ -104,3 +104,50 @@ def test_balcony_without_contact_or_boundary_is_not_failed_and_registry_has_it()
     assert TS.check_balcony_frontage(_ctx(rooms))["skipped"]
     assert ("balcony_frontage", TS.check_balcony_frontage, "hard") in TS.REGISTRY
     assert "balcony_frontage" in TS.GEOMETRIC_SENSORS
+
+
+# -- stray hall counts a door as well as a shared wall (Camilo 2026-11-26, later) ------------
+
+def test_private_room_with_a_door_to_the_hall_counts_for_it():
+    plan = _hall_plan([])
+    for i, t in enumerate(("bedroom", "bathroom")):                  # rooms away from the hall, door edge only
+        plan["rooms"].append({"id": f"D{i}", "type": t, "label": t, "polygon": _rect(20 + 3 * i, 10, 23 + 3 * i, 13)})
+        plan["edges"].append({"u": "H", "v": f"D{i}", "connection": 1})
+    assert not any(w.startswith("stray") for w in TS.hall_measures(plan, MM)[0]["excess"])
+
+
+# -- item C: the door of a private room moves from living to hall -----------------------------
+
+def _fake_state(conn_hall=0, conn_liv=1):
+    nodes = [{"id": "B", "label": "bedroom"}, {"id": "L", "label": "living"}, {"id": "H", "label": "hallway"}]
+    adj = [{"u": "B", "v": "L", "connection": conn_liv}, {"u": "B", "v": "H", "connection": conn_hall},
+           {"u": "H", "v": "L", "connection": 2}]
+    return {"spec": {"nodes": nodes, "adjacencies": adj}, "plan": {},
+            "sensors": {"checks": [{"sensor": "walk", "ok": True}]}, "stopped_at": None}
+
+
+def test_hall_door_pass_moves_the_door_to_the_hall(monkeypatch):
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_rule as R
+    calls = []
+    monkeypatch.setattr(G, "connection_wall_problem", lambda spec, plan, p: None)
+    monkeypatch.setattr(G, "run_steps", lambda base, steps: calls.append(steps) or _fake_state())
+    steps, cur, moved = R.hall_door_pass({}, [], _fake_state())
+    assert moved == ["B"]
+    assert [(s["params"]["u"], s["params"]["v"], s["params"]["type"]) for s in steps] == [("B", "H", "door"), ("B", "L", "wall")]
+
+
+def test_hall_door_pass_waits_for_a_wall_that_takes_a_door_and_for_the_guard(monkeypatch):
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_rule as R
+    monkeypatch.setattr(G, "run_steps", lambda base, steps: _fake_state())
+    monkeypatch.setattr(G, "connection_wall_problem", lambda spec, plan, p: "wall under 1.0 m")
+    assert R.hall_door_pass({}, [], _fake_state())[2] == []                    # hall wall too short
+    monkeypatch.setattr(G, "connection_wall_problem", lambda spec, plan, p: None)
+    broken = dict(_fake_state(), sensors={"checks": [{"sensor": "walk", "ok": False}]})
+    monkeypatch.setattr(G, "run_steps", lambda base, steps: broken)
+    assert R.hall_door_pass({}, [], _fake_state())[2] == []                    # a passing check would fail
+    monkeypatch.setattr(G, "run_steps", lambda base, steps: dict(_fake_state(), stopped_at=1))
+    assert R.hall_door_pass({}, [], _fake_state())[2] == []                    # runner / access guard rejects
+    assert R.hall_door_pass({}, [], _fake_state(conn_hall=1))[2] == []         # already a door to the hall
+    assert R.hall_door_pass({}, [], _fake_state(conn_liv=0))[2] == []          # no living door to move
