@@ -1,4 +1,4 @@
-// E2E for the agent pass (A4, 2026-11-26), no model call: on test-plate-002 (mix 1/1/1/0, balconies) generate all
+// E2E for the agent pass (A4, 2026-11-26), no model call: on test-plate-002 (mix 1/1/1/0, balconies, Rows layout) generate all
 // units, fix placement, open u3 (a hard check still fails after the fix): "Ask the agent" is visible, the picker
 // lists the recorded run for the unit (data/outputs/agent/2026-11-26_app_2.json, Sonnet 5.5, 8 steps, 13/14 to 14/14),
 // "Replay recorded run" sends mode replay (never cli), shows each step with tool, arguments and why, the finish
@@ -94,6 +94,7 @@ async function portFree(port) {
     await sleep(500);
     for (const [t, v] of [['1B1b', '1'], ['2B1b', '1'], ['2B2b', '1'], ['3B2b', '0']]) await page.fill(`#fpl-mix-${t}`, v);
     if (!(await page.isChecked('#fpl-chk-balcony'))) await page.check('#fpl-chk-balcony');
+    await page.check('#fpl-layout-rows');   // the recorded run is on the rows layout; the UI default is circulation first since dev/circulation
     await page.click('#fpl-btn-assemble');
     await page.waitForFunction(() => !/^(not run|assembling)/.test(document.getElementById('fpl-step-status-1').textContent), null, { timeout: 60000 });
     const s1 = await page.textContent('#fpl-step-status-1');
