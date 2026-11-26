@@ -169,7 +169,9 @@ def test_swap_rooms_living_with_bedroom_001b(S, capsys):
     base = graph_tools.run_steps(inp, [])
     out = graph_tools.run_steps(inp, [{"tool": "swap_rooms", "params": {"a": "r_0/circ0a", "b": "r_3"}}])
     lg = out["log"][0]
-    assert lg["rejected"] is None or "wall" in lg["rejected"] or "touching" in lg["rejected"]
+    # rejected for a short wall, or (access guard, 2026-11-26) because the swap cuts a room off
+    assert (lg["rejected"] is None or "wall" in lg["rejected"] or "touching" in lg["rejected"]
+            or "before the step and fails after it" in lg["rejected"])
     before = {n["id"]: n["label"] for n in base["spec"]["nodes"]}
     after = {n["id"]: n["label"] for n in out["spec"]["nodes"]}
     kinds = {n["id"]: n["kind"] for n in base["spec"]["nodes"]}
