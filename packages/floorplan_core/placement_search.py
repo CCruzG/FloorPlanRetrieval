@@ -459,6 +459,35 @@ def _cell_moves(state):
 ENTRANCE_SWAP_BUDGET = 0.35   # share of the time budget the entrance swap may use
 
 
+def _balcony_door_prefix(state, involved):
+    """Doors that give a balcony whose door goes to a node of the swap (`involved`: node ids; the
+    swap may turn that partner into a bathroom and wall the door) another access (living, dining, hallway or
+    bedroom, as `_balcony_moves` ranks them), to put before the swap_rooms:
+    the access guard (graph_tools.access_regression) rejects a swap that leaves the balcony
+    unreachable, and the guard is kept (2026-11-26, dev/demo). -> [step] (first ranked door per balcony)."""
+    spec, plan = state["spec"], state["plan"]
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    room_of = _room_of(spec)
+    conn = _conn_map(spec)
+    out = []
+    for b, nb in sorted(nodes.items()):
+        if _label(nb) != "balcony":
+            continue
+        if not any(c and n in involved for n, c in conn.get(b, {}).items()):
+            continue
+        cands = []
+        for n, c in conn.get(b, {}).items():
+            if n not in nodes or room_of[n] == room_of[b] or c or n in involved:
+                continue
+            rank = BALCONY_DOOR_RANK.get(_label(nodes[n]))
+            if rank is None or G.connection_wall_problem(spec, plan, {"u": b, "v": n, "type": "door"}):
+                continue
+            cands.append((rank, n))
+        if cands:
+            out.append(_step(b, sorted(cands)[0][1], "door"))
+    return out
+
+
 def _entrance_swaps(base_inputs, steps, start, deadline):
     """Entrance swap (2026-11-26): when entrance_valid fails, swap the entry room with each other
     room that is not a balcony (hallway and storage nodes keep their labels), or with it plus the
@@ -489,10 +518,18 @@ def _entrance_swaps(base_inputs, steps, start, deadline):
                 break
             sw = {"tool": "swap_rooms", "params": {"a": min(str(a["id"]), str(x["id"])),
                                                    "b": max(str(a["id"]), str(x["id"]))}}
-            variants = [[sw]]
+            pre = []
+            sstate = G.run_steps(base_inputs, steps + [sw])
+            if sstate["stopped_at"] is not None:      # the access guard: give the balcony a door first
+                pre = _balcony_door_prefix(start, {str(a["id"]), str(x["id"])})
+                if not pre:
+                    continue
+                sstate = G.run_steps(base_inputs, steps + pre + [sw])
+                if sstate["stopped_at"] is not None:
+                    continue
+            variants = [pre + [sw]]
             if _label(x) == "kitchen":     # the kitchen lands on the entry room: open it to living or dining
-                sstate = G.run_steps(base_inputs, steps + [sw])
-                if sstate["stopped_at"] is None:
+                if True:
                     sspec = sstate["spec"]
                     snodes = {str(n["id"]): n for n in sspec.get("nodes") or []}
                     kit = str(a["id"])      # the node id that now carries the kitchen label (ids stay)
@@ -502,7 +539,7 @@ def _entrance_swaps(base_inputs, steps, start, deadline):
                             continue
                         o = v if u == kit else u
                         if _label(snodes[o]) in JOIN_PARTNERS and (snodes[o].get("kind") or "whole") in ("whole", "primary"):
-                            variants.append([sw, _step(kit, o, "open")])
+                            variants.append(pre + [sw, _step(kit, o, "open")])
             for v in variants:
                 if time.perf_counter() >= deadline:
                     break

@@ -35,7 +35,7 @@ def test_search_swaps_the_entry_room(base):
     info = res["entrance_swap"]
     assert info["tried"] >= 1 and info["kept"]
     tools = [s["tool"] for s in info["kept"]]
-    assert tools[0] == "swap_rooms"
+    assert "swap_rooms" in tools   # a door for the balcony may come first (access guard)
     st = G.run_steps(base, rp["steps"] + res["best"]["steps"])
     ok = {c["sensor"]: c["ok"] for c in st["sensors"]["checks"]}
     assert ok["entrance_valid"]
@@ -54,8 +54,12 @@ def test_no_swap_when_the_entrance_is_valid(base):
     from packages.floorplan_core import graph_tools as G
     from packages.floorplan_core.placement_search import _entrance_swaps
     import time
-    st = G.run_steps(base, [{"tool": "swap_rooms", "params": {"a": "r_1", "b": "r_4"}}])
+    # the access guard rejects the bare swap (the balcony's door goes to the kitchen node): give the
+    # balcony a door to the living room first, as _entrance_swaps does
+    steps = [{"tool": "set_connection", "params": {"u": "r_0", "v": "r_5", "type": "door"}},
+             {"tool": "swap_rooms", "params": {"a": "r_1", "b": "r_4"}}]
+    st = G.run_steps(base, steps)
+    assert st["stopped_at"] is None
     ok = {c["sensor"]: c["ok"] for c in st["sensors"]["checks"]}
     assert ok["entrance_valid"]
-    assert _entrance_swaps(base, [{"tool": "swap_rooms", "params": {"a": "r_1", "b": "r_4"}}], st,
-                           time.perf_counter() + 5) is None
+    assert _entrance_swaps(base, steps, st, time.perf_counter() + 5) is None
