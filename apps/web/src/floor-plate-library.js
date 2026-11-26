@@ -540,6 +540,7 @@ export function createFloorPlateLibrary({
     });
   }
 
+  const readLayout=()=>(document.querySelector('input[name="fpl-layout"]:checked')?.value)||'circulation_first';
   function readMix(){
     const mix={};
     MIX_TYPES.forEach((t)=>{
@@ -576,6 +577,7 @@ export function createFloorPlateLibrary({
         mix:readMix(),
         street_edges:streetEdges.filter((e)=>e<n),
         north_deg:northDeg(),
+        layout:readLayout(),
         main_entrance_m:getState().entrance?[getState().entrance.x*k,getState().entrance.y*k]:null,
         balcony:!!$('fpl-chk-balcony')?.checked,
         options:{realiser:$('fpl-sel-realiser')?.value||'relative'},
@@ -930,6 +932,7 @@ export function createFloorPlateLibrary({
         mix,
         street_edges:streetEdges.filter((e)=>e<n),
         north_deg:northDeg(),
+        layout:readLayout(),
       });
       const m=res.metrics||{};
       const mset=(id,v)=>{const e=$(id);if(e)e.textContent=(v===undefined||v===null)?'—':String(v);};
