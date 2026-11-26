@@ -479,6 +479,7 @@ export function createCanvasRenderer({
       measureB,
       measureHover,
       fpLibOverlay,
+      mode,
     }=getState();
 
     const vpZoom=viewport?.zoom??1;
@@ -991,8 +992,8 @@ export function createCanvasRenderer({
       }
     }
 
-    // Vertex handles: hollow squares, the first one filled. Hit testing is unchanged.
-    boundary.forEach(({x,y},i)=>{
+    // Vertex handles: hollow squares, the first one filled. Drawn only while the boundary is edited (draw mode) or open.
+    if(mode==='draw'||!closed)boundary.forEach(({x,y},i)=>{
       const [cx,cy]=n2c(x,y);
       if(i===0&&snapFirst&&!closed){
         ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);
@@ -1037,9 +1038,11 @@ export function createCanvasRenderer({
           if(sx2+wS>cW-4)la='right',lx=shaft[0]-10/vpZoom;
         }
         drawLabel(ctx,'ENTRANCE',lx,ly,{align:la});
-        // Entrance handle: hollow square on the wall.
-        ctx.beginPath();ctx.rect(ex-3,ey-3,6,6);
-        ctx.fillStyle=PAL.ground;ctx.fill();ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.stroke();
+        // Entrance handle: hollow square on the wall, only while the entrance is placed or moved.
+        if(mode==='entrance'){
+          ctx.beginPath();ctx.rect(ex-3,ey-3,6,6);
+          ctx.fillStyle=PAL.ground;ctx.fill();ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -1667,7 +1670,7 @@ export function createCanvasRenderer({
   }
 
   function drawBoundaryOverlay(prominent=false){
-    const { boundary, closed }=getState();
+    const { boundary, closed, mode }=getState();
     if(!boundary.length)return;
     if(boundary.length>=3&&closed){
       ctx.beginPath();
@@ -1692,7 +1695,7 @@ export function createCanvasRenderer({
       ctx.setLineDash(prominent?[]:[6,4]);
       ctx.stroke();ctx.setLineDash([]);
     }
-    boundary.forEach(({x,y},i)=>{
+    if(mode==='draw'||!closed)boundary.forEach(({x,y},i)=>{
       const [cx,cy]=n2c(x,y);
       ctx.beginPath();ctx.rect(cx-3,cy-3,6,6);
       ctx.fillStyle=i===0?PAL.ink:PAL.ground;ctx.fill();
