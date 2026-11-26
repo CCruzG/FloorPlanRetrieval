@@ -59,6 +59,12 @@ def draw(plan, mm, title, out):
             t = f"{rid}\n{lab[rid]}" + ("\nnot reached" if rid in bad else "")
             ax.text(c.x, c.y, t, ha="center", va="center", fontsize=8, zorder=5,
                     color="#d6006e" if rid in bad else "black", fontweight="bold" if rid in bad else None)
+        from packages.floorplan_core.topo_sensors import _walk_pole
+        for rid in sorted(bad):   # pole of each unreached room (x) and its distance from the reached core
+            pt = _walk_pole(geo["rooms"][rid])
+            dist = geo["start"].distance(pt) * mm
+            ax.plot([pt.x], [pt.y], marker="x", ms=9, mew=2, color="#6a00b8", zorder=7)
+            ax.text(pt.x, pt.y, f"\n\n pole {dist:.0f} mm from core", fontsize=7, color="#6a00b8", ha="center", va="top", zorder=7)
         for d in plan.get("doors") or []:
             (ax_, ay), (bx, by) = d["segment"]
             cx, cy = d["centre"]
