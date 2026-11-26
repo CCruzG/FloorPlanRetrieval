@@ -98,7 +98,7 @@ class Handler:
 
 
 def build(case, out_dir, no_image=False, no_rule=False, model_name=None, inputs_file=None,
-          no_search=False):
+          no_search=False, pass_file=None):
     import run_placement_agent as R
     with contextlib.redirect_stdout(sys.stderr):  # stdout carries the protocol
         # inputs_file: base inputs from the app request (JSON), instead of a named case
@@ -106,7 +106,8 @@ def build(case, out_dir, no_image=False, no_rule=False, model_name=None, inputs_
                   else R.build_cases([case])[case])
         S = A.Session(inputs, with_image=not no_image, use_rule=not no_rule, case=case,
                       out_dir=out_dir, model_name=model_name,
-                      use_search=not no_search)
+                      use_search=not no_search,
+                      agent_pass=json.loads(Path(pass_file).read_text()) if pass_file else None)
         first = S.start()
     return S, first
 
@@ -148,6 +149,8 @@ def main(argv=None):
     p.add_argument("--no-image", action="store_true")
     p.add_argument("--no-rule", action="store_true")
     p.add_argument("--no-search", action="store_true")
+    p.add_argument("--pass-file", default=None,
+                   help="JSON {start_steps, before_sensors}: agent pass from the plan after the fix")
     p.add_argument("--inputs", default=None, help="JSON file with the base inputs (app route)")
     a = p.parse_args(argv)
 
@@ -159,7 +162,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     h = Handler(None, None, on_close,
                 factory=lambda: build(a.case, a.out, a.no_image, a.no_rule, a.model_name,
-                                       a.inputs, a.no_search))
+                                       a.inputs, a.no_search, a.pass_file))
     try:
         asyncio.run(serve(h))
     finally:  # CLI gone without finish: close the run

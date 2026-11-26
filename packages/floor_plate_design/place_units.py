@@ -227,6 +227,69 @@ def apply_result(slot: C.Slot, result: Dict[str, Any]) -> C.Slot:
     return slot
 
 
+# -- the agent pass on one slot (A1/A4, 2026-11-26) --------------------------------------
+
+def agent_inputs(unit: Dict[str, Any], slot: C.Slot):
+    """-> (base_inputs, agent_pass, start). The agent pass of one slot starts from the slot's plan
+    as it is (after the fix), with the sensors before the fix for the brief. Raises ValueError when
+    the slot's plan cannot be rebuilt from its steps (the agent needs steps to build on)."""
+    base, start_steps, start = start_for_slot(unit, slot)
+    if not start.get("carried", True):
+        raise ValueError("the plan has an edit the agent cannot build on; run fix placement first")
+    pl = slot.placement or {}
+    before = pl.get("sensors_before") if _wrote_plan(pl) else None
+    return base, {"start_steps": start_steps, "before_sensors": before}, start
+
+
+def apply_agent(slot: C.Slot, base: Dict[str, Any], tr: Dict[str, Any]) -> C.Slot:
+    """Write the state an agent pass kept into the slot. `tr`: transcript of the pass (steps are the
+    full list, the plan after the fix first; `agent_pass.kept` is "agent" or "after_fix"). Kept
+    after_fix: the plan stays, only `placement.agent` is set. Kept agent: the plan and sensors are
+    the agent's state; `pre_plan` and `pre_sensors` stay the state before the fix; `placement.steps`
+    are all steps, so a later fix or pass rebuilds the plan from them. The slot is `placed` when the
+    state passes every check, else it keeps `needs_model` with `improved` true."""
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_agent as PA
+    ap = tr.get("agent_pass") or {}
+    info = {"status": tr.get("status"), "reason": tr.get("reason"), "kept": ap.get("kept"),
+            "transcript_path": tr.get("transcript_path"), "model": tr.get("model"),
+            "sensors_before_fix": ap.get("sensors_before_fix"),
+            "sensors_after_fix": ap.get("sensors_after_fix"),
+            "sensors_final": ap.get("sensors_final"), "n_steps": len(tr.get("steps") or [])}
+    pl = dict(slot.placement or {})
+    if ap.get("kept") != "agent":
+        pl["agent"] = C._jsonable(info)
+        slot.placement = pl
+        return slot
+    state = G.run_steps(base, tr["steps"])
+    if state["stopped_at"] is not None:
+        raise ValueError("the agent's steps do not rebuild on this unit")
+    plan = dict(state["plan"])
+    report = dict(plan.get("report") or {})
+    report["connections_applied"] = state["connections_applied"]
+    report["realiser"] = "relative"
+    plan["report"] = report
+    plan["room_edges"] = state["room_edges"]
+    final = PA._summary(state["sensors"])
+    passed = final["passed"] == final["total"]
+    prev = pl if _wrote_plan(pl) else None
+    rank = int((slot.chosen or {}).get("rank") or 1)
+    source = next((c.get("plan") for c in slot.candidates if c.get("rank") == rank), None) or {}
+    pre_plan = prev["pre_plan"] if prev and prev.get("pre_plan") else slot.plan
+    pre_sensors = prev["pre_sensors"] if prev and prev.get("pre_sensors") else slot.sensors
+    pl.update(status=PLACED if passed else NEEDS_MODEL, improved=not passed, agent_status=tr.get("status"),
+              reason=tr.get("reason"), steps=tr["steps"], n_rule_steps=tr.get("n_rule_steps", 0),
+              sensors_after=final, pre_plan=pre_plan, pre_sensors=pre_sensors, agent=C._jsonable(info))
+    pl.setdefault("sensors_before", ap.get("sensors_before_fix"))
+    if slot.status != C.PLACED:
+        C._move(slot, C.PLACED)
+    slot.plan = C.plan_record(plan, source)
+    slot.sensors = C.sensors_record(state["sensors"])
+    slot.error = None
+    slot.placement = C._jsonable(pl)
+    return slot
+
+
 # -- running the units ------------------------------------------------------------------
 
 def _timed(runner: Callable, job: Dict[str, Any]):

@@ -227,7 +227,13 @@ class Session:
 
     def __init__(self, base_inputs, budget=None, with_image=True, use_rule=True, case=None,
                  out_dir=None, model_name=None, use_search=True, search_opts=None,
-                 start_steps=None):
+                 start_steps=None, agent_pass=None):
+        # agent_pass (2026-11-26, A1): {"start_steps": steps of the plan after the fix,
+        # "before_sensors": sensor summary before the fix}. The run starts from the after-fix
+        # plan with no rule and no search (the fix already ran both), and at the end keeps the
+        # best state (`keep_best`) instead of reverting.
+        self.agent_pass = dict(agent_pass) if agent_pass else None
+        self.cands = []  # (steps, sensors summary) after each accepted step
         self.t0 = time.perf_counter()
         self.start_steps = [dict(s) for s in (start_steps or [])]  # edits the run builds on
         self.search_opts = dict(search_opts or {})
@@ -271,6 +277,8 @@ class Session:
         """Rule pass. -> first message content (text + PNG), or None when the run ended with
         no model call (status no_handover or solved_by_search); the transcript is then in `self.tr`."""
         tr = self.tr
+        if self.agent_pass:
+            return self._start_agent_pass()
         if self.use_rule:
             rp = rule_pass(self.base_inputs, steps=self.start_steps or None)
             self.steps, self.handover = [dict(s) for s in rp["steps"]], rp["handover"]
@@ -316,6 +324,64 @@ class Session:
             first.append(_png_block(png))
         tr["initial"] = {"digest": digest, "image": img_name}
         return first
+
+    def _start_agent_pass(self):
+        """A1: start from the plan after the fix (no rule, no search). -> first message content,
+        or None when nothing fails (status no_handover)."""
+        tr, ap = self.tr, self.agent_pass
+        steps0 = [dict(s) for s in ap.get("start_steps") or []]
+        rp = rule_pass(self.base_inputs, steps=steps0, max_rounds=0)  # handover only: no step added
+        self.steps, self.handover = steps0, rp["handover"]
+        before_sum = ap.get("before_sensors") or rp["sensors_before"]
+        tr["rule"] = {"steps": steps0, "handover": self.handover, "sensors_before": before_sum,
+                      "sensors_after": rp["sensors_after"]}
+        self.n_rule = tr["n_rule_steps"] = len(steps0)
+        self.state = self.start_state = G.run_steps(self.base_inputs, self.steps)
+        self.start_sensors = self.state["sensors"]
+        self.start_circ = circulation_m2(self.state["observation"])
+        tr["steps"] = self.steps
+        tr["agent_pass"] = {"sensors_before_fix": before_sum,
+                            "sensors_after_fix": _summary(self.start_sensors),
+                            "kept": None, "sensors_final": None}
+        if self.handover is None:
+            self.finish_run("no_handover", "the plan after the fix has no failing check")
+            return None
+        digest = _state_text(self.state, self.handover, self.start_circ)
+        first = [{"type": "text", "text": _first_text_pass(
+            self.handover, digest, steps0, before_sum, tr["agent_pass"]["sensors_after_fix"])}]
+        before_img = after_img = None
+        if self.with_image:
+            before_state = G.run_steps(self.base_inputs, [])
+            png0 = _image(before_state, self.case)
+            before_img = self.add_image(png0, "before_fix")
+            png1 = _image(self.state, self.case)
+            after_img = self.add_image(png1, "start")
+            first += [_png_block(png0), _png_block(png1)]
+        tr["initial"] = {"digest": digest, "image": after_img, "before_image": before_img}
+        tr["agent_pass"]["start_s"] = round(time.perf_counter() - self.t0, 3)
+        return first
+
+    def _keep_best(self):
+        """A1: the state to return. Among the states after each accepted step, the one with the
+        most checks passing that is better than the plan after the fix: more checks pass, none
+        that passed now fails, no room size worse (graph_tools.size_worse). Ties go to fewer steps.
+        None improves: the plan after the fix. -> "agent" | "after_fix"."""
+        base = _summary(self.start_sensors)
+        names = lambda s: {f["sensor"] for f in s["failing"]}  # noqa: E731
+        best = None
+        for steps, s in self.cands:
+            if (s["passed"] > base["passed"] and names(s) <= names(base)
+                    and not G.size_worse(base.get("shortfalls"), s.get("shortfalls"))):
+                if best is None or s["passed"] > best[1]["passed"] or (
+                        s["passed"] == best[1]["passed"] and len(steps) < len(best[0])):
+                    best = (steps, s)
+        if best is None:
+            del self.steps[self.n_rule:]
+            self.state = self.start_state
+            return "after_fix"
+        self.steps = [dict(x) for x in best[0]]
+        self.state = G.run_steps(self.base_inputs, self.steps)
+        return "agent"
 
     def new_turn(self, text="", stop_reason=None, tool_calls=None):
         turn = {"n": len(self.tr["turns"]), "text": text, "stop_reason": stop_reason,
@@ -381,6 +447,7 @@ class Session:
                 entry = new["log"][-1]
                 self.state = new
                 self.steps.append(step)
+                self.cands.append(([dict(x) for x in self.steps], _summary(new["sensors"])))
                 res.update(accepted=True, summary=f"{name} accepted; fixed {fx}; broken {bk}")
                 block.update(content=self._ok("Step accepted.", fx, bk, res,
                                               entry.get("changes"), entry.get("warnings")))
@@ -415,8 +482,16 @@ class Session:
         steps, n_rule = self.steps, self.n_rule
         tr["status"], tr["reason"] = status, reason
         tr["model_steps_attempted"] = [dict(x) for x in steps[n_rule:]]
+        if self.agent_pass and status != "no_handover":
+            # A1: the best state replaces the revert.
+            attempted = len(steps) > n_rule
+            kept = self._keep_best()
+            steps = self.steps
+            tr["reverted"] = bool(attempted and kept == "after_fix")
+            tr["agent_pass"]["kept"] = kept
+            tr["agent_pass"]["sensors_final"] = _summary(self.state["sensors"])
         # Only a solved finish keeps the model's state; any other stop returns the rule's state.
-        if status != "solved" and len(steps) > n_rule:
+        elif status != "solved" and len(steps) > n_rule:
             tr["reverted"] = True
             del steps[n_rule:]
             self.state = self.start_state
@@ -499,12 +574,14 @@ def _hall_cleanup(S, base_inputs):
 
 
 def run(base_inputs, model, budget=None, with_image=True, use_rule=True, case=None,
-        out_dir=None, model_name=None, use_search=True, search_opts=None):
-    """`model=None`: rule and search only (status needs_model when the search does not pass)."""
+        out_dir=None, model_name=None, use_search=True, search_opts=None, agent_pass=None):
+    """`model=None`: rule and search only (status needs_model when the search does not pass).
+    `agent_pass`: see Session (start from the plan after the fix, keep the best state)."""
     if model is None:
         return run_no_model(base_inputs, case, search_opts, with_image)[0]
     S = Session(base_inputs, budget, with_image, use_rule, case, out_dir,
-                model_name or getattr(model, "name", None), use_search, search_opts)
+                model_name or getattr(model, "name", None), use_search, search_opts,
+                agent_pass=agent_pass)
     tr, bud = S.tr, S.bud
     first = S.start()
     if first is None:
@@ -556,6 +633,22 @@ def _first_text(handover, digest, n_rule, search_text=""):
     ho = "Handover: none." if handover is None else "Handover: " + _compact(handover, 2500)
     extra = f"\n\n{search_text}" if search_text else ""
     return f"{head}\n{ho}{extra}\n\nCurrent state:\n{digest}"
+
+
+def _first_text_pass(handover, digest, fix_steps, before, after):
+    def fails(x):
+        return "; ".join(f"{f['sensor']} ({', '.join(f.get('failing_rooms') or [])})"
+                         for f in x.get("failing") or []) or "none"
+    head = (f"Fix placement (rule and search, no model) ran before you and applied {len(fix_steps)} "
+            f"step(s). Plan before the fix: {before['passed']}/{before['total']} checks pass; "
+            f"failing: {fails(before)}. Plan after the fix: {after['passed']}/{after['total']} pass; "
+            f"failing: {fails(after)}. You start from the plan after the fix; the search already "
+            f"ran, so do not expect a quick fix from it. The harness keeps the best state at the "
+            f"end: more checks pass than after the fix, no check that passed now fails, no room "
+            f"size worse. If none of your states qualifies, the plan after the fix stays. "
+            f"Image 1 is the plan before the fix, image 2 the plan after it.")
+    ho = "Handover: " + _compact(handover, 2500)
+    return f"{head}\n{ho}\n\nCurrent state (after the fix):\n{digest}"
 
 
 def _search_text(res):
