@@ -1,0 +1,412 @@
+{
+"note": "Rebuilt from img07 geometry of data/outputs/agent/2026-11-26_app_6 (plan 73079, steps applied): three living nodes of r_1 with walls between them. The app inputs were not stored, so this is a drawing of the result, in metres.",
+"mm": 1000.0,
+"plan": {
+"rooms": [
+{
+"id": "r_1/nook0",
+"type": "living",
+"label": "living",
+"polygon": [
+[
+3.0,
+1.22
+],
+[
+4.0,
+1.22
+],
+[
+4.0,
+0.0
+],
+[
+6.17,
+0.0
+],
+[
+6.17,
+1.73
+],
+[
+3.0,
+1.73
+]
+]
+},
+{
+"id": "r_4",
+"type": "kitchen",
+"label": "kitchen",
+"polygon": [
+[
+6.17,
+0.0
+],
+[
+10.0,
+0.0
+],
+[
+10.0,
+1.73
+],
+[
+6.17,
+1.73
+]
+]
+},
+{
+"id": "r_1/primary",
+"type": "living",
+"label": "living",
+"polygon": [
+[
+4.0,
+1.73
+],
+[
+10.0,
+1.73
+],
+[
+10.0,
+5.02
+],
+[
+6.17,
+5.02
+],
+[
+6.17,
+3.97
+],
+[
+4.0,
+3.97
+]
+]
+},
+{
+"id": "r_1/circ2",
+"type": "hallway",
+"label": "hallway",
+"polygon": [
+[
+3.0,
+1.73
+],
+[
+4.0,
+1.73
+],
+[
+4.0,
+3.97
+],
+[
+3.84,
+3.97
+],
+[
+3.84,
+5.02
+],
+[
+3.0,
+5.02
+]
+]
+},
+{
+"id": "r_1/nook1",
+"type": "living",
+"label": "living",
+"polygon": [
+[
+3.84,
+3.97
+],
+[
+6.17,
+3.97
+],
+[
+6.17,
+5.88
+],
+[
+3.0,
+5.88
+],
+[
+3.0,
+5.02
+],
+[
+3.84,
+5.02
+]
+]
+},
+{
+"id": "r_0",
+"type": "master_bedroom",
+"label": "master_bedroom",
+"polygon": [
+[
+0.0,
+3.97
+],
+[
+3.0,
+3.97
+],
+[
+3.0,
+8.0
+],
+[
+0.0,
+8.0
+]
+]
+},
+{
+"id": "r_2",
+"type": "bathroom",
+"label": "bathroom",
+"polygon": [
+[
+3.0,
+5.88
+],
+[
+6.17,
+5.88
+],
+[
+6.17,
+8.0
+],
+[
+3.0,
+8.0
+]
+]
+},
+{
+"id": "r_3",
+"type": "bedroom",
+"label": "bedroom",
+"polygon": [
+[
+6.17,
+5.02
+],
+[
+10.0,
+5.02
+],
+[
+10.0,
+8.0
+],
+[
+6.17,
+8.0
+]
+]
+}
+],
+"edges": [
+{
+"u": "r_1/nook0",
+"v": "r_4",
+"connection": 1
+},
+{
+"u": "r_1/nook0",
+"v": "r_1/primary",
+"connection": 0
+},
+{
+"u": "r_1/nook0",
+"v": "r_1/circ2",
+"connection": 2
+},
+{
+"u": "r_4",
+"v": "r_1/primary",
+"connection": 1
+},
+{
+"u": "r_1/primary",
+"v": "r_1/circ2",
+"connection": 2
+},
+{
+"u": "r_1/primary",
+"v": "r_1/nook1",
+"connection": 0
+},
+{
+"u": "r_1/primary",
+"v": "r_3",
+"connection": 1
+},
+{
+"u": "r_1/circ2",
+"v": "r_1/nook1",
+"connection": 2
+},
+{
+"u": "r_1/circ2",
+"v": "r_0",
+"connection": 1
+},
+{
+"u": "r_1/nook1",
+"v": "r_0",
+"connection": 0
+},
+{
+"u": "r_1/nook1",
+"v": "r_2",
+"connection": 1
+},
+{
+"u": "r_1/nook1",
+"v": "r_3",
+"connection": 0
+},
+{
+"u": "r_0",
+"v": "r_2",
+"connection": 0
+},
+{
+"u": "r_2",
+"v": "r_3",
+"connection": 0
+}
+],
+"doors": [
+{
+"segment": [
+[
+6.17,
+0.415
+],
+[
+6.17,
+1.315
+]
+],
+"centre": [
+6.17,
+0.865
+],
+"width": 0.9,
+"kind": "door"
+},
+{
+"segment": [
+[
+7.635000000000001,
+1.73
+],
+[
+8.535,
+1.73
+]
+],
+"centre": [
+8.085,
+1.73
+],
+"width": 0.9,
+"kind": "door"
+},
+{
+"segment": [
+[
+7.635000000000001,
+5.02
+],
+[
+8.535,
+5.02
+]
+],
+"centre": [
+8.085,
+5.02
+],
+"width": 0.9,
+"kind": "door"
+},
+{
+"segment": [
+[
+3.0,
+4.045
+],
+[
+3.0,
+4.945
+]
+],
+"centre": [
+3.0,
+4.495
+],
+"width": 0.9,
+"kind": "door"
+},
+{
+"segment": [
+[
+4.135,
+5.88
+],
+[
+5.035,
+5.88
+]
+],
+"centre": [
+4.585,
+5.88
+],
+"width": 0.9,
+"kind": "door"
+},
+{
+"segment": [
+[
+4.0,
+0.14999999999999997
+],
+[
+4.0,
+1.05
+]
+],
+"centre": [
+4.0,
+0.6
+],
+"width": 0.9,
+"kind": "entrance"
+}
+],
+"entrance": [
+4.0,
+0.14999999999999997,
+4.0,
+1.05
+]
+}
+}

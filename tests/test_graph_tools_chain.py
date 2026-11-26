@@ -119,7 +119,7 @@ def test_set_connection_open_kitchen_001b(S):
     assert d["kitchen_rules"]["r_2"]["rule"] == "open" and d["kitchen_rules"]["r_2"]["min_edge_mm"] == 1200
     assert d["kitchen_rules"]["r_2"]["component"] == "r_0/primary"
     assert d["failing_rooms"] == ["r_3"]
-    assert out["sensors"]["summary"]["passed"] == base["sensors"]["summary"]["passed"] == 13
+    assert out["sensors"]["summary"]["passed"] == base["sensors"]["summary"]["passed"] == 14
     # the realiser carries the connection through (reconcile_edges keeps connection 2)
     edge = next(e for e in out["plan"]["edges"] if {e["u"], e["v"]} == {"r_0/primary", "r_2"})
     assert edge["connection"] == 2

@@ -66,12 +66,16 @@ def test_walk_in_registry_as_hard_geometric():
     assert "walk" in TS.GEOMETRIC_SENSORS
 
 
-def test_walk_fail3_living_arm_does_not_count_as_reached():
-    """test-plate-002 mix 0/0/1/0 u1 rank 5 fix1 (2026-11-26): the disc reaches a thin arm of r_5/primary
-    (4 m2 of core) but cannot enter its living body; the room must count as unreached."""
+def test_walk_fail3_still_fails_a_hard_check():
+    """test-plate-002 mix 0/0/1/0 u1 rank 5 fix1 (2026-11-26): the living body is joined to its arm by a neck
+    under 800 mm. walk judges door access only: the disc cannot pass the neck, so the rooms behind it
+    (r_2, r_4) stay unreached; the neck itself is min_room_size's shape rule."""
     import json
     import pathlib
     d = json.loads((pathlib.Path(__file__).parent / "data" / "walk_fail3_plan.json").read_text())
     un = TS.walk_unreached(d["plan"], d["mm"])
-    assert "r_5/primary" in un
-    assert {"r_2", "r_4", "r_5/stor0"} <= set(un)
+    assert {"r_2", "r_4"} <= set(un)
+    ctx = TS._build_ctx(d["plan"], {}, None, None, None)
+    mrs = TS.check_min_room_size(ctx)
+    assert not mrs["ok"] and "r_5/primary" in mrs["shape_rooms"]
+    assert "neck 0.76 m" in mrs["detail"]
