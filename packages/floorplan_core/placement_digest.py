@@ -8,7 +8,7 @@ ordered by id. Open components use the id-prefix groups the sensors use (nodes `
 """
 from . import graph_tools as G  # noqa: F401  (observation shape owner)
 
-DIGEST_VERSION = "d3"
+DIGEST_VERSION = "d4"
 EPS = 1e-6
 MARGIN_M = 0.10  # limit margin over the min edge (m): where another room falls to the check margin
 TARGET_M = 0.11  # target margin (m): 0.01 m over the check, since the bbox estimate can land ~2 mm short (2026-11-20)
@@ -211,6 +211,22 @@ def observe_digest(obs, handover=None, spec=None, start_circ_m2=None):
             for cid, c in near:
                 L.append(f"    {cid} {_n(c['size_m'][0])} x {_n(c['size_m'][1])} m, {_n(c['area_m2'])} m2, "
                          f"from {c['owner']} ({rooms[c['owner']]['label']})")
+    cells = obs.get("cells") or {}
+    if cells:
+        L.append("")
+        free = [(k, c) for k, c in sorted(cells.items()) if not c["has_node"]]
+        L.append("CELLS WITHOUT A NODE (move_node_to_cell targets; assign_cell and split_cell take cell ids)"
+                 + ("" if free else ": none"))
+        for k, c in free:
+            L.append(f"  {k} {_n(c['size_m'][0])} x {_n(c['size_m'][1])} m, {_n(c['area_m2'])} m2, "
+                     f"owner {c['owner']}")
+        L.append("CELLS BY ROOM")
+        owned = {}
+        for k, c in sorted(cells.items()):
+            owned.setdefault(c["owner"], []).append(k + ("*" if c["has_node"] else ""))
+        for rid in sorted(owned, key=str):
+            L.append(f"  {rid}: {', '.join(owned[rid])}")
+        L.append("  (* = holds the room's node)")
     comps = _components(obs, spec)
     L.append("")
     L.append("OPEN COMPONENTS" + ("" if comps else ": none"))

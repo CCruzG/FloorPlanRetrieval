@@ -277,6 +277,9 @@ def _set_line(spec, p):
     coord_m = _num(p.get("coord_m"), "coord_m")
     out = copy.deepcopy(spec)
     all_on_line = [(e, w) for e, w in _all_walls(out) if w.get("line") == line]
+    free = next((l for l in out.get("extra_lines") or [] if str(l["id"]) == str(line)), None)
+    if not all_on_line and free is not None:
+        return _set_free_line(spec, out, free, coord_m)
     if not all_on_line:
         raise GraphToolRejected(f"unknown line {line!r}")
     if any(w.get("fixed") for _e, w in all_on_line):
@@ -307,6 +310,40 @@ def _set_line(spec, p):
     if not changes:
         raise GraphToolRejected("no-op: line is already at this coordinate")
     return _finish(spec, out, changes)
+
+
+def free_line_ranges(spec):
+    """{line id: {axis, coord, lo, hi}} of the free lines (spec["extra_lines"]), Spec units. lo..hi
+    = between the neighbouring lines of the grid, less FREE_LINE_MARGIN_M, so cell names and
+    ownership stay valid."""
+    from packages.floorplan_core.realise_relative import line_coordinates
+    m = FREE_LINE_MARGIN_M / (_mm_per_unit(spec) / 1000.0)
+    ext = _extent(spec)
+    lc = line_coordinates(spec)
+    out = {}
+    for l in spec.get("extra_lines") or []:
+        a = l["axis"]
+        cs = sorted(set(lc[a]) | set(ext[a]))
+        c = float(l["coord"])
+        below = max([v for v in cs if v < c - 1e-9] or [ext[a][0]])
+        above = min([v for v in cs if v > c + 1e-9] or [ext[a][1]])
+        out[str(l["id"])] = {"axis": a, "coord": c, "lo": below + m, "hi": above - m}
+    return out
+
+
+def _set_free_line(spec, out, free, coord_m):
+    coord = coord_m / (_mm_per_unit(out) / 1000.0)
+    rg = free_line_ranges(out)[str(free["id"])]
+    if not (rg["lo"] - 1e-9 <= coord <= rg["hi"] + 1e-9):
+        k = _mm_per_unit(out) / 1000.0
+        raise GraphToolRejected(f"free line {free['id']} at {coord_m:.4g} m is outside "
+                                f"{rg['lo'] * k:.3f} to {rg['hi'] * k:.3f} m (it stays {FREE_LINE_MARGIN_M} m "
+                                f"from the neighbouring lines)")
+    old = float(free["coord"])
+    if abs(old - coord) < 1e-9:
+        raise GraphToolRejected("no-op: line is already at this coordinate")
+    free["coord"] = coord
+    return _finish(spec, out, [{"kind": "free_line_coord", "line": free["id"], "from": old, "to": coord}])
 
 
 def _room_members(spec, node):
@@ -552,6 +589,325 @@ def _assign_cell(spec, p):
     ovs = [o for o in out.get("cell_overrides") or [] if o["cell"] != cid]
     out["cell_overrides"] = ovs + [{"cell": cid, "to": to}]
     return _finish(spec, out, [{"kind": "cell", "cell": cid, "from": donor, "to": to}])
+
+
+# ── move_node_to_cell, split_cell (T2-T4, 2026-11-26) ────────────────────────
+
+FREE_LINE_MARGIN_M = 0.3      # a free line stays this far from its neighbouring lines (set_line)
+SPLIT_MIN_SIDE_M = 0.9        # split_cell: distance of the new line from both sides of the cell
+
+
+def _grid_owner(cells):
+    """{(i, j): owner} from a cell table."""
+    return {(c["i"], c["j"]): c["owner"] for c in cells.values()}
+
+
+def _connected(owner, who, drop=()):
+    """True when the cells of `who` (less `drop`) form one edge-connected set."""
+    left = {k for k, o in owner.items() if o == who} - set(drop)
+    if not left:
+        return True
+    todo, seen = [next(iter(left))], set()
+    while todo:
+        i, j = todo.pop()
+        if (i, j) in seen:
+            continue
+        seen.add((i, j))
+        todo += [q for q in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)) if q in left]
+    return seen == left
+
+
+def _contacts(owner):
+    """{frozenset(owner a, owner b)} of rooms with an edge-adjacent pair of cells."""
+    out = set()
+    for (i, j), o in owner.items():
+        if o is None:
+            continue
+        for q in ((i + 1, j), (i, j + 1)):
+            p = owner.get(q)
+            if p is not None and p != o:
+                out.add(frozenset((str(o), str(p))))
+    return out
+
+
+def _rebuild_after_cells(before, out, owner_of_box, changes):
+    """Common tail of move_node_to_cell and split_cell. `out` carries the new node positions and
+    extra_lines; `owner_of_box(cx, cy)` -> owner of the point under the new ownership.
+    1. Every line that has a wall keeps its coordinate: each wall gets coord = the line's
+       coordinate and its t is recomputed for the new node positions (t null when the node gap is
+       degenerate). A line left without a wall becomes a free line (extra_lines).
+    2. Adjacencies are rebuilt from contact: existing ones that still touch stay as they are, the
+       others go, new contacts start as walls.
+    3. Ownership is pinned: spec["cell_overrides"] names every cell."""
+    from packages.floorplan_core.realise_relative import grid_cells, tagged_lines
+    m_old = tagged_lines(before)
+    tmp = copy.deepcopy(before)                      # the grid the lines had before: contacts from it
+    tmp["extra_lines"] = copy.deepcopy(out.get("extra_lines") or [])
+    owner = {}
+    for c in grid_cells(tmp).values():
+        x0, y0, x1, y1 = c["box"]
+        owner[(c["i"], c["j"])] = owner_of_box((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    # adjacencies
+    touch = _contacts(owner)
+    keep, seen = [], set()
+    for e in out.get("adjacencies") or []:
+        pair = frozenset((str(e["u"]), str(e["v"])))
+        if pair in touch:
+            keep.append(e)
+            seen.add(pair)
+        else:
+            changes.append({"kind": "adjacency_removed", "u": e["u"], "v": e["v"]})
+    ids = {str(n["id"]): n["id"] for n in out["nodes"]}
+    for pair in sorted(tuple(sorted(p)) for p in touch - seen):
+        u, v = ids.get(pair[0]), ids.get(pair[1])
+        if u is None or v is None:
+            continue
+        keep.append({"u": u, "v": v, "connection": 0, "walls": []})
+        changes.append({"kind": "adjacency_added", "u": u, "v": v, "connection": "wall"})
+    out["adjacencies"] = keep
+    # lines
+    pos = _pos_map(out)
+    ext = _extent(out)
+    have_walls = {(w["axis"], str(w["line"])) for _e, w in _all_walls(out)}
+    free_ids = {(l["axis"], str(l["id"])) for l in out.get("extra_lines") or []}
+    for axis, lines in m_old.items():
+        for coord, lid in lines:
+            if (axis, lid) in free_ids:
+                continue
+            if (axis, lid) not in have_walls:
+                out.setdefault("extra_lines", []).append({"id": lid, "axis": axis, "coord": float(coord)})
+                changes.append({"kind": "free_line", "line": lid, "axis": axis, "coord": float(coord)})
+    keepl = {(a, lid): c for a, ls in m_old.items() for c, lid in ls}
+    for e, w in _all_walls(out):
+        key = (w["axis"], str(w["line"]))
+        if key not in keepl or key in free_ids:
+            continue
+        coord = keepl[key]
+        w["coord"] = float(coord)
+        if w.get("t") is None:
+            continue
+        a = _ai(w["axis"])
+        pu, pv = pos[str(e["u"])][a], pos[str(e["v"])][a]
+        lo, hi = ext[w["axis"]]
+        if abs(pv - pu) < DEGENERATE_FRAC * max(hi - lo, 1e-9):
+            w["t"] = None
+        else:
+            w["t"] = (coord - pu) / (pv - pu)
+    pins = []                                        # ownership pinned on the final grid
+    for cid, c in grid_cells(out).items():
+        x0, y0, x1, y1 = c["box"]
+        o = owner_of_box((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        holds = any(x0 <= q[0] < x1 and y0 <= q[1] < y1 for q in pos.values())
+        if o is not None and not holds:              # a cell with a node keeps its node's owner
+            pins.append({"cell": cid, "to": o})
+    out["cell_overrides"] = pins
+    return owner
+
+
+def _move_node_to_cell(spec, p):
+    """Move a node to a grid cell that holds no node (T3, 2026-11-26). The node goes to the
+    cell centre and its room owns that cell and nothing else; its other cells (the freed cells) go
+    to an edge-adjacent room: `freed_to` (node id), else the smallest room under its minimum area,
+    else the room with the longest shared edge. Lines keep their coordinates (a line left without a
+    wall becomes a free line, spec["extra_lines"]); adjacencies are rebuilt from contact (kept when
+    still touching, new contacts are walls); ownership is pinned. A cell the node's room already
+    owns is allowed: the room keeps that cell and frees the rest. Rejected: unknown node or cell,
+    the entry room, a room of several nodes, a cell that holds a node, a donor that would be split, a freed_to room that touches no freed cell."""
+    from packages.floorplan_core.realise_relative import cell_table
+    nid, cid, freed_to = p.get("node"), p.get("cell"), p.get("freed_to")
+    out = copy.deepcopy(spec)
+    node = _node(out, nid)
+    me = str(node["id"])
+    entry = out.get("entry_room")
+    if entry is not None:
+        en = _node(out, entry)
+        if en.get("room_id", en["id"]) == node.get("room_id", node["id"]):
+            raise GraphToolRejected(f"{me} is in the entry room; not movable")
+    if len(_room_members(out, node)) > 1:
+        raise GraphToolRejected(f"{me} is in a room of several nodes; not movable")
+    cells = cell_table(out)
+    if cid not in cells:
+        raise GraphToolRejected(f"unknown cell {cid!r}")
+    c = cells[cid]
+    donor = c["owner"]
+    if c["has_node"]:
+        raise GraphToolRejected(f"{cid} holds a node")
+    owner = _grid_owner(cells)
+    tij = (c["i"], c["j"])
+    if donor is not None and not _connected(owner, donor, drop=[tij]):
+        raise GraphToolRejected(f"{donor} would be split")
+    freed = {k for k, o in owner.items() if o == me}
+    owner[tij] = me
+    freed.discard(tij)
+    for k in freed:
+        owner[k] = None                                   # open until given away
+    nbrs = lambda k: [q for q in ((k[0] + 1, k[1]), (k[0] - 1, k[1]), (k[0], k[1] + 1), (k[0], k[1] - 1))
+                      if q in owner]
+    by_ij = {(d["i"], d["j"]): d for d in cells.values()}
+
+    def edge_len(a, b):
+        da, db = by_ij[a], by_ij[b]
+        return da["size"][1] if a[0] != b[0] else da["size"][0]
+
+    def shared(who):                                        # shared edge of the freed cells with `who`
+        return sum(edge_len(k, q) for k in freed for q in nbrs(k) if owner[q] == who)
+    cands = sorted({owner[q] for k in freed for q in nbrs(k) if owner[q] not in (None, me)})
+    if freed and not cands:
+        raise GraphToolRejected("the freed cells touch no other room")
+    if freed:
+        if freed_to is not None:
+            freed_to = str(_node(out, freed_to)["id"])
+            if freed_to not in cands:
+                raise GraphToolRejected(f"{freed_to} touches no freed cell of {me}")
+            recv = freed_to
+        else:
+            m_per = _mm_per_unit(out) / 1000.0
+            dem = out.get("demands") or {}
+            failing = []
+            for r in cands:
+                md = (dem.get(r) or dem.get(next((n["id"] for n in out["nodes"] if str(n["id"]) == r), r)) or {}).get("min_area")
+                a = sum(d["size"][0] * d["size"][1] for k, d in by_ij.items() if owner.get(k) == r) * m_per * m_per
+                if md is not None and a < md / 1e6 - 1e-9:
+                    failing.append((a, r))
+            recv = min(failing)[1] if failing else max(cands, key=lambda r: (shared(r), r))
+        todo = set(freed)
+        grew = True
+        while todo and grew:                               # grow from the receiver through the freed cells
+            grew = False
+            for k in sorted(todo):
+                if any(owner[q] == recv for q in nbrs(k)):
+                    owner[k] = recv
+                    todo.discard(k)
+                    grew = True
+        for k in sorted(todo):                             # cells cut off from the receiver
+            best = max((o for o in {owner[q] for q in nbrs(k)} if o not in (None, me)),
+                       key=lambda o: (sum(edge_len(k, q) for q in nbrs(k) if owner[q] == o), o), default=me)
+            owner[k] = best
+    for k in [k for k, o in owner.items() if o is None]:
+        owner[k] = me
+    box = c["box"]
+    new_pos = [(box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0]
+    old = list(node["pos"])
+    node["pos"] = new_pos
+    changes = [{"kind": "node_pos", "id": node["id"], "from": old, "to": new_pos},
+               {"kind": "cell", "cell": cid, "from": donor, "to": me}]
+    id_of_ij = {(d["i"], d["j"]): k for k, d in cells.items()}
+    was = _grid_owner(cells)
+    for k, o in sorted(owner.items()):
+        if k != tij and was.get(k) != o:
+            changes.append({"kind": "cell", "cell": id_of_ij[k], "from": was.get(k), "to": o})
+    owner_of = _owner_lookup(cells, owner)
+    _rebuild_after_cells(spec, out, owner_of, changes)
+    return _finish(spec, out, changes)
+
+
+def _owner_lookup(cells, owner):
+    boxes = [(c["box"], owner[(c["i"], c["j"])]) for c in cells.values()]
+
+    def f(x, y):
+        for (x0, y0, x1, y1), o in boxes:
+            if x0 < x < x1 and y0 < y < y1:
+                return o
+        return None
+    return f
+
+
+def _split_cell(spec, p):
+    """Cut the plan with a new free line through a cell (T4, 2026-11-26): axis "x" is a vertical
+    line at x = at_m metres, "y" a horizontal one at y = at_m. The line must stay SPLIT_MIN_SIDE_M
+    (0.9 m) from both sides of the cell and crosses the whole plan; every cell it crosses splits in
+    two and each half keeps its owner. `to` (node id) gives the half of the named cell that holds no
+    node to a room that touches it. Lines, nodes stay; ownership is pinned. Rejected: unknown cell,
+    bad axis, a line closer than 0.9 m to a side, `to` on a cell without a node, `to` that touches
+    no half or is the owner, an owner that would be split."""
+    from packages.floorplan_core.realise_relative import cell_table
+    axis, cid, to = p.get("axis"), p.get("cell"), p.get("to")
+    if axis not in ("x", "y"):
+        raise GraphToolRejected(f"axis must be 'x' or 'y', got {axis!r}")
+    at_m = _num(p.get("at_m"), "at_m")
+    out = copy.deepcopy(spec)
+    cells = cell_table(out)
+    if cid not in cells:
+        raise GraphToolRejected(f"unknown cell {cid!r}")
+    c = cells[cid]
+    m_per = _mm_per_unit(out) / 1000.0
+    ai = _ai(axis)
+    lo, hi = c["box"][ai] * m_per, c["box"][ai + 2] * m_per
+    if at_m < lo + SPLIT_MIN_SIDE_M - 1e-9 or at_m > hi - SPLIT_MIN_SIDE_M + 1e-9:
+        raise GraphToolRejected(f"at_m {at_m:g} is closer than {SPLIT_MIN_SIDE_M} m to a side of {cid} "
+                                f"({lo:.2f} to {hi:.2f} m on {axis})")
+    coord = at_m / m_per
+    owner_c = c["owner"]
+    pos = _pos_map(out)
+    holder = next((nid for nid, q in pos.items()
+                   if c["box"][0] <= q[0] < c["box"][2] and c["box"][1] <= q[1] < c["box"][3]), None)
+    if to is not None:
+        to = str(_node(out, to)["id"])
+        if holder is None:
+            raise GraphToolRejected(f"{cid} holds no node: split it, then give a half with assign_cell")
+        if to == owner_c:
+            raise GraphToolRejected(f"no-op: {cid} already belongs to {to}")
+    out.setdefault("extra_lines", []).append({"id": _new_free_line_id(out, axis), "axis": axis, "coord": coord})
+    new_id = out["extra_lines"][-1]["id"]
+    boxes = [(d["box"], d["owner"]) for d in cells.values()]
+
+    def pre_owner(x, y):
+        for (x0, y0, x1, y1), o in boxes:
+            if x0 < x < x1 and y0 < y < y1:
+                return o
+        return None
+    half = {}
+    if to is not None:
+        px = pos[holder][ai]
+        c0, c1 = c["box"][ai], c["box"][ai + 2]
+        node_low = px < coord
+        free_half = (coord, c1) if node_low else (c0, coord)       # span of the half without the node
+
+        def is_free_half(x, y):
+            b = c["box"]
+            v = (x, y)[ai]
+            return b[0] < x < b[2] and b[1] < y < b[3] and free_half[0] < v < free_half[1]
+        # receiver must touch the free half
+        bx = list(c["box"])
+        bx[ai], bx[ai + 2] = free_half
+        touching = set()
+        for (x0, y0, x1, y1), o in boxes:
+            if o in (None, owner_c):
+                continue
+            ox = min(bx[2], x1) - max(bx[0], x0)
+            oy = min(bx[3], y1) - max(bx[1], y0)
+            if (abs(ox) < 1e-9 and oy > 1e-9) or (abs(oy) < 1e-9 and ox > 1e-9) or (ox > 1e-9 and oy > 1e-9):
+                touching.add(o)
+        if to not in touching:
+            raise GraphToolRejected(f"{to} does not touch the half of {cid} without a node")
+        # the owner keeps one connected region: its cells less the free half, with the node half kept
+        node_half_box = list(c["box"])
+        node_half_box[ai], node_half_box[ai + 2] = (c0, coord) if node_low else (coord, c1)
+        left = [b for b, o in boxes if o == owner_c and b != c["box"]] + [tuple(node_half_box)]
+        from shapely.geometry import box as _sbox
+        from shapely.ops import unary_union
+        if unary_union([_sbox(*b) for b in left]).geom_type != "Polygon":
+            raise GraphToolRejected(f"{owner_c} would be split")
+
+    def owner_of(x, y):
+        if to is not None and is_free_half(x, y):
+            return to
+        return pre_owner(x, y)
+    changes = [{"kind": "free_line", "line": new_id, "axis": axis, "coord": coord}]
+    if to is not None:
+        changes.append({"kind": "cell_half", "cell": cid, "from": owner_c, "to": to})
+    _rebuild_after_cells(spec, out, owner_of, changes)
+    return _finish(spec, out, changes)
+
+
+def _new_free_line_id(spec, axis):
+    hi = -1
+    used = [str(w.get("line")) for _e, w in _all_walls(spec)] + [str(l["id"]) for l in spec.get("extra_lines") or []]
+    for lid in used:
+        m = re.match(rf"^{axis}(\d+)$", lid)
+        if m:
+            hi = max(hi, int(m.group(1)))
+    return f"{axis}{hi + 1}"
 
 
 def _entrance_edge(spec):
@@ -815,6 +1171,38 @@ TOOLS = {
                         "a donor that would be split."),
         "params": {"cell": {"type": "string", "required": True, "description": "cell id from the digest"},
                    "to": {"type": "string", "required": True, "description": "receiving node id"}}},
+    "move_node_to_cell": {
+        "fn": _move_node_to_cell,
+        "description": ("Move a node to a grid cell that holds no node. The node goes to the cell "
+                        "centre; its room owns that cell and nothing else, so its other cells (freed) "
+                        "go to an edge-adjacent room: freed_to, else the smallest room under its "
+                        "minimum area, else the room sharing the longest edge. Lines keep their "
+                        "coordinates (a line left without a wall becomes a free line, which set_line "
+                        "moves). Adjacencies are rebuilt from contact: kept when the rooms still "
+                        "touch, new contacts are walls (set_connection afterwards). Use it for a room "
+                        "that sits in the wrong place (a kitchen that cannot reach the balcony, a "
+                        "bathroom in the entrance); the digest lists cells without a node. A cell the "
+                        "room already owns is allowed (it keeps that cell and frees the rest). "
+                        "Rejected: the entry room, a room of several nodes, a cell with a node, a "
+                        "donor that would be split. walk and reachability must not newly fail."),
+        "params": {"node": {"type": "string", "required": True, "description": "node id to move"},
+                   "cell": {"type": "string", "required": True, "description": "target cell id, no node in it"},
+                   "freed_to": {"type": "string", "description": "node id that takes the freed cells"}}},
+    "split_cell": {
+        "fn": _split_cell,
+        "description": ("Cut the plan with a new free line through one cell: axis x = vertical line "
+                        "at x = at_m metres, axis y = horizontal line at y = at_m. The line stays at "
+                        "least 0.9 m from both sides of the cell and crosses the whole plan; every "
+                        "cell it crosses splits in two and each half keeps its owner. to = a node that "
+                        "touches the half without a node, which it takes (only for a cell that holds a "
+                        "node). Use it to give a room a narrower strip. Rejected: a line closer than "
+                        "0.9 m to a side, to on a cell without a node, to that does not touch the half, "
+                        "an owner that would be split."),
+        "params": {"cell": {"type": "string", "required": True, "description": "cell id"},
+                   "axis": {"type": "string", "required": True, "enum": ["x", "y"],
+                            "description": "x = vertical line, y = horizontal line"},
+                   "at_m": {"type": "number", "required": True, "description": "coordinate in metres"},
+                   "to": {"type": "string", "description": "node id that takes the half without a node"}}},
     "slide_entrance": {
         "fn": _slide_entrance,
         "description": ("Slide the entrance door along its facing_corridor edge. at_m = distance in "
@@ -1082,7 +1470,12 @@ def observe(spec, plan, sensors):
                       "coord_m": None if d["coord"] is None else round(d["coord"] * m_per, 4),
                       "range_m": [round(d["lo"] * m_per, 4), round(d["hi"] * m_per, 4)],
                       "range_empty": d["lo"] > d["hi"]}
-                  for k, d in sorted(line_ranges(spec).items())},
+                  for k, d in sorted(line_ranges(spec).items())} | {
+            k: {"axis": d["axis"], "fixed": False, "walls": [], "free": True,
+                "coord_m": round(d["coord"] * m_per, 4),
+                "range_m": [round(d["lo"] * m_per, 4), round(d["hi"] * m_per, 4)],
+                "range_empty": d["lo"] > d["hi"]}
+            for k, d in sorted(free_line_ranges(spec).items())},
         "cells": _cells_m(spec, m_per),
         "entrance": _entrance_obs(spec, plan, m_per),
         "sensors": {"passed": summary.get("passed"), "total": summary.get("total"),

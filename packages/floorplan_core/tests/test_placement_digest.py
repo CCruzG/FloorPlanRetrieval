@@ -73,7 +73,7 @@ def test_deterministic(inp001b):
     from packages.floorplan_core.placement_digest import observe_digest, DIGEST_VERSION
     st = _state(inp001b)
     assert observe_digest(st["observation"]) == observe_digest(_state(inp001b)["observation"])
-    assert DIGEST_VERSION == "d3"
+    assert DIGEST_VERSION == "d4"
 
 
 def test_d2_001b_shows_target_limit_range_and_circulation(inp001b):

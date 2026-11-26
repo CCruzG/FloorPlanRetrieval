@@ -70,7 +70,9 @@ def line_coordinates(spec, boundary=None):
 
 def tagged_lines(spec, boundary=None):
     """Step a. -> {"x": [(coordinate, line id)], "y": ...}: free lines only, sorted, with the boundary-merged lines
-    removed.
+    removed. spec["extra_lines"] ([{id, axis, coord}], Spec units) adds lines that carry no wall
+    (T2, 2026-11-26): the tools move_node_to_cell and split_cell write them; without the key
+    nothing changes.
 
     Rule, as the grid test tab (relative_grid.place_lines, grid-test.js placeLines):
       group with `coord` on every wall (Spec from attach_walls):
@@ -121,6 +123,8 @@ def tagged_lines(spec, boundary=None):
             if near(c):
                 continue
         out[axis].append((c, str(line)))
+    for l in spec.get("extra_lines") or []:             # free lines: no wall, a fixed coordinate
+        out[l["axis"]].append((float(l["coord"]), str(l["id"])))
     return {a: sorted(v) for a, v in out.items()}
 
 
@@ -237,7 +241,24 @@ def cell_table(spec):
             "has_node": any(xs[i] <= p[0] < xs[i + 1] and ys[j] <= p[1] < ys[j + 1]
                             for p in node_pos.values()),
             "size": (xs[i + 1] - xs[i], ys[j + 1] - ys[j]),
+            "box": (xs[i], ys[j], xs[i + 1], ys[j + 1]),
             "touches": sorted(n for n in near if n is not None and n != own)}
+    return out
+
+
+def grid_cells(spec):
+    """The grid cells of a Spec with no owner -> {cell id: {i, j, box}}. Spec units."""
+    boundary = [[float(p[0]), float(p[1])] for p in spec["boundary"]]
+    free = line_coordinates(spec, boundary)
+    xs = _dedupe_sorted(free["x"] + [p[0] for p in boundary])
+    ys = _dedupe_sorted(free["y"] + [p[1] for p in boundary])
+    tags = grid_tags(spec, boundary)
+    out = {}
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            if _point_in_poly(boundary, (xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0):
+                out[cell_id(tags, xs[i], xs[i + 1], ys[j], ys[j + 1])] = {
+                    "i": i, "j": j, "box": (xs[i], ys[j], xs[i + 1], ys[j + 1])}
     return out
 
 
