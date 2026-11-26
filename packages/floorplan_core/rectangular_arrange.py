@@ -591,8 +591,10 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
 
     CIRCULATION RULE: two circulation spaces (id "…/circN[a-z]", or room type
     hallway/entrance, from `rooms` [{id, type}]) that touch and have no connection
-    become one open space: connection 2, separation "open". A pair the Spec sets
-    explicitly as a wall is left alone. Other pairs are unchanged.
+    become one open space: connection 2, separation "open". HALL RULE (2026-11-26): a
+    hall (circulation space that is not typed living or dining) that touches a living or
+    dining room, typed in `rooms`, is open to it the same way. A pair the Spec sets
+    explicitly as a wall is left alone (F3). Other pairs are unchanged.
 
     Returns (edges, report). report = {dropped_connections, preserved_connections,
     wall_edges}; edges is the reconciled [{u, v, connection, ...}, ...].
@@ -647,6 +649,17 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
     def _is_circ(x):
         return bool(circ_id.search(str(x))) or type_by_id.get(str(x)) in ("hallway", "entrance")
 
+    def _is_hall(x):
+        return _is_circ(x) and type_by_id.get(str(x)) not in ("living", "dining")
+
+    def _hall_open_pair(x, y):
+        """Hall rule (Camilo 2026-11-26): a hall never has a wall to a living area or to another
+        hall. Two circulation spaces, or a hall and a living or dining room, that touch are open."""
+        if _is_circ(x) and _is_circ(y):
+            return True
+        return ((_is_hall(x) and type_by_id.get(str(y)) in ("living", "dining"))
+                or (_is_hall(y) and type_by_id.get(str(x)) in ("living", "dining")))
+
     explicit_wall = set()
     for e in source_edges or []:
         if (e.get("separation") or e.get("wall_type")) == "wall" and e.get("u") is not None:
@@ -661,7 +674,7 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
         if src is not None:
             edges.append(dict(src))                           # connection survived — carry verbatim
             preserved += 1
-        elif _is_circ(u) and _is_circ(v) and pair not in explicit_wall:
+        elif _hall_open_pair(u, v) and pair not in explicit_wall:
             edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
         else:
             edges.append({"u": u, "v": v, "connection": 0})   # realised adjacency → re-derived wall
