@@ -49,15 +49,15 @@ def test_001b_reproduces_demonstration(inp001b):
     from packages.floorplan_core.placement_rule import rule_pass
     r = rule_pass(inp001b, margin_m=0.02, choose="first_by_id")
     assert r["steps"] == DEMO_STEPS
-    assert (r["sensors_before"]["passed"], r["sensors_after"]["passed"]) == (13, 14)
-    assert r["sensors_after"]["total"] == 15
+    assert (r["sensors_before"]["passed"], r["sensors_after"]["passed"]) == (14, 15)   # +1: balcony_frontage (2026-11-27); 001b has no balcony
+    assert r["sensors_after"]["total"] == 16   # +1: balcony_frontage
     assert not any(c["sensor"] == "min_room_size" for c in r["sensors_after"]["failing"])
 
 
 def test_001b_default(inp001b):
     from packages.floorplan_core.placement_rule import rule_pass
     r = rule_pass(inp001b)
-    assert r["sensors_after"]["passed"] == 14
+    assert r["sensors_after"]["passed"] == 15   # +1: balcony_frontage
     assert not any(c["sensor"] == "min_room_size" for c in r["sensors_after"]["failing"])
     assert len(r["steps"]) == 4
     # daylight fails and the rule never acts on it
