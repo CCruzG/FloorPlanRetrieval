@@ -48,6 +48,12 @@ export function createFloorPlateLibrary({
   let selectedUnit=null;   // id of the unit selected on the plate (cyan halo); kept across tab switches
   let activeUnit=null;
   let plateStash=null;
+  // Project file (2026-11-26): units whose replay check differs from the saved check ("saved with an
+  // older version"), and the last agent run per unit (shown again when the unit is opened).
+  const staleUnits=new Set();
+  let agentRuns={};
+  let openSeq=0;
+  let openedPlateId=null;   // library id of the plate a project file was saved from (kept so a save after open writes it back)
 
   // ── helpers ───────────────────────────────────────────────────────────────
   const plateName=()=>{
@@ -472,7 +478,7 @@ export function createFloorPlateLibrary({
       $('canvas-hint').textContent=`unit ${u.id} from the plate · pick a rank, generate, then back to plate`;
     }
     syncReturn();
-    renderAgentRun(null);
+    renderAgentRun(agentRuns[u.id]||null);
     const ags=$('agent-status');if(ags)ags.textContent='';
     refreshAgentBlock();
   }
@@ -500,6 +506,7 @@ export function createFloorPlateLibrary({
 
   function resetComposition(){
     composed=null;assembledRes=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
+    staleUnits.clear();agentRuns={};
     setComposedView?.(null);
     showBuilding?.(null);
     [2,3,4].forEach((n)=>setStep(n,'not run'));
@@ -542,9 +549,10 @@ export function createFloorPlateLibrary({
       // Rooms that fail a sensor (base ids: a node id r_2/primary belongs to room r_2).
       const failing=[...new Set((slot.sensors?.failing||[]).flatMap((c)=>c.failing_rooms||c.rooms||[]).map((r)=>String(r).split('/')[0]))];
       view[idx]={rooms,walls,failing,badge:{
-        text:`${u.id} ${u.type}${score}${slot.status==='edited'?' edited':''}`,
+        text:`${u.id} ${u.type}${score}${slot.status==='edited'?' edited':''}${staleUnits.has(u.id)?' · older version':''}`,
         tag:`${String(u.id).toUpperCase()} ${u.type}`,
         score:score.trim()?score.trim()+(slot.status==='edited'?' edited':''):'',
+        stale:staleUnits.has(u.id),
         fail:s.gates_pass===false,
       }};
     });
@@ -613,6 +621,7 @@ export function createFloorPlateLibrary({
       }
       composed=res.record;
       activeUnit=null;
+      staleUnits.clear();agentRuns={};
       showBuilding?.(null);
       pushView();
       const slots=Object.values(composed.slots);
@@ -651,6 +660,7 @@ export function createFloorPlateLibrary({
       const res=await api('POST','/compose_plate/place',body);
       if(res.status!=='ok'||!res.record)throw new Error(res.error||'no result');
       composed=res.record;
+      (ids||Object.keys(composed.slots)).forEach((x)=>{staleUnits.delete(x);delete agentRuns[x];});
       showBuilding?.(null);
       pushView();
       return {res,seconds:(Date.now()-t0)/1000};
@@ -767,6 +777,7 @@ export function createFloorPlateLibrary({
       const run=res.run||{};
       if(run.status==='model_error'){st.style.color='var(--red)';st.textContent=`model error: ${run.reason}`;return;}
       composed=res.record;
+      staleUnits.delete(uid);agentRuns[uid]=run;
       showBuilding?.(null);
       pushView();
       const slot=composed.slots[uid];
@@ -852,6 +863,170 @@ export function createFloorPlateLibrary({
     }catch(err){setComposeStatus(err.message,true);}
   }
 
+  // ── project file (2026-11-26): save and open one floor plate with everything derived from it ──────
+  // The file is built by POST /project/save (project_file.to_project), downloaded by the browser, and
+  // read back through POST /project/validate. Open redraws the saved state with no regeneration; then
+  // POST /project/replay_check replays each unit's steps in the background and marks a unit whose
+  // check summary differs ("saved with an older version"). The saved result is never overwritten.
+  function setProjectStatus(msg,isErr=false){
+    const el=$('project-status');
+    if(el){el.textContent=msg||'';el.style.color=isErr?'var(--red)':'var(--muted)';}
+    if(msg)console.log('[project] '+msg);
+  }
+  const pad2=(n)=>String(n).padStart(2,'0');
+  function projectFileName(name){
+    const d=new Date();
+    const stamp=`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+    const slug=String(name||'plate').trim().replace(/[^A-Za-z0-9._-]+/g,'-').replace(/^-+|-+$/g,'')||'plate';
+    return `${slug}-${stamp}.p44.json`;
+  }
+  function projectPlate(){
+    const k=METRES_PER_UNIT;
+    const st=getState();
+    // while a unit is open the plate outline sits in the stash; the boundary is the unit's
+    const src=plateStash?{boundary:plateStash.boundary,entrance:plateStash.entrance,edgeTypes:plateStash.edgeTypes,closed:true}:st;
+    if(!src.closed||src.boundary.length<3)throw new Error('nothing to save: draw and close a plate outline first');
+    const n=src.boundary.length;
+    const anyType=Array.isArray(src.edgeTypes)&&src.edgeTypes.slice(0,n).some(Boolean);
+    return {
+      name:plateName()||'plate',plate_id:loadedId??openedPlateId,notes:$('fpl-notes')?.value||'',
+      boundary_m:src.boundary.map(({x,y})=>[x*k,y*k]),
+      main_entrance_m:src.entrance?[src.entrance.x*k,src.entrance.y*k]:null,
+      edge_types:anyType?Array.from({length:n},(_,i)=>src.edgeTypes[i]||null):[],
+      north_deg:northDeg(),street_edges:streetEdges.filter((e)=>e<n),
+      mix:readMix(),layout:readLayout(),balcony:!!$('fpl-chk-balcony')?.checked,
+      realiser:$('fpl-sel-realiser')?.value||'relative',
+      assembler:composed?undefined:(assembledRes||undefined),
+    };
+  }
+  async function saveProject(){
+    try{
+      const plate=projectPlate();
+      const maxRaw=($('fpl-maxh')?.value||'').trim();
+      const steps={};
+      [1,2,3,4].forEach((n)=>{steps[n]={text:$(`fpl-step-status-${n}`)?.textContent||'',state:stepState[n]};});
+      const proj=await api('POST','/project/save',{
+        plate,record:composed||undefined,
+        building:{storeys:parseInt($('fpl-storeys')?.value,10)||4,floor_to_floor_m:parseFloat($('fpl-f2f')?.value)||3.1,
+          max_height_m:maxRaw===''?null:parseFloat(maxRaw)},
+        steps,agent_runs:agentRuns,
+      });
+      const fname=projectFileName(plate.name);
+      const blob=new Blob([JSON.stringify(proj,null,1)],{type:'application/json'});
+      const a=doc.createElement('a');
+      a.href=URL.createObjectURL(blob);a.download=fname;
+      doc.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+      const n=Object.keys(proj.slots||{}).length;
+      setProjectStatus(`saved ${fname}`+(n?` · ${n} unit slot${n>1?'s':''}`:(proj.assembler?' · assembled, no unit generated':' · plate only'))
+        +(activeUnit?` · unit ${activeUnit} is open: its Unit tab work is not included until you go back to the plate`:''));
+    }catch(err){setProjectStatus(`save failed: ${err.message}`,true);}
+  }
+  async function openProjectFile(file){
+    const seq=++openSeq;
+    try{
+      if(!file)return;
+      let parsed;
+      try{parsed=JSON.parse(await file.text());}
+      catch{throw new Error(`${file.name} is not a project file (it is not valid JSON)`);}
+      setProjectStatus(`opening ${file.name}…`);
+      const d=await api('POST','/project/validate',{project:parsed});
+      applyProject(d,file.name);
+      replayChecks(d,seq,file.name);
+    }catch(err){setProjectStatus(`open failed: ${err.message}`,true);}
+    finally{const fi=$('project-file');if(fi)fi.value='';}
+  }
+  function applyProject(d,fileName){
+    const k=METRES_PER_UNIT;
+    const p=d.plate;
+    showPlateTab?.();
+    clearAssembled?.();
+    resetComposition();
+    applyState(createLoadedBoundaryState({
+      vertices:p.boundary_m.map(([x,y])=>({x:x/k,y:y/k})),
+      entrance:p.main_entrance_m?{x:p.main_entrance_m[0]/k,y:p.main_entrance_m[1]/k}:null,
+      edgeTypes:(p.edge_types||[]).map((t)=>t||undefined),
+    }));
+    loadedId=null;openedPlateId=p.plate_id??null;
+    streetEdges=Array.isArray(p.street_edges)?p.street_edges.slice():[];
+    $('fpl-name').value=p.name||'';
+    $('fpl-notes').value=p.notes||'';
+    $('fpl-north').value=String(p.north_deg??0);
+    MIX_TYPES.forEach((t)=>{const e=$(`fpl-mix-${t}`);if(e&&p.mix)e.value=String(p.mix[t]??0);});
+    const lay=doc.querySelector(`input[name="fpl-layout"][value="${p.layout||'circulation_first'}"]`);
+    if(lay)lay.checked=true;
+    const bal=$('fpl-chk-balcony');if(bal)bal.checked=!!p.balcony;
+    const rl=$('fpl-sel-realiser');if(rl&&p.realiser)rl.value=p.realiser;
+    const b=d.building||{};
+    if(b.storeys!=null)$('fpl-storeys').value=String(b.storeys);
+    if(b.floor_to_floor_m!=null)$('fpl-f2f').value=String(b.floor_to_floor_m);
+    $('fpl-maxh').value=b.max_height_m==null?'':String(b.max_height_m);
+    $('entrance-controls').style.display='block';
+    $('btn-entrance-mode').classList.remove('active');
+    if(getState().entrance){updateEntranceInfo();}
+    else{
+      $('btn-clear-entrance').style.display='none';
+      $('entrance-info').style.display='none';
+      $('s-ent').textContent='—';
+    }
+    $('canvas-hint').textContent='floor plate loaded';
+    $('s-bv').textContent=getState().boundary.length;
+    $('result-count').textContent='';
+    syncModeButton();
+    fitViewport();
+    checkReady();
+    const asm=d.assembler;
+    if(asm){
+      loadAssembled(asm);
+      assembledUnits=asm.units||[];
+      assembledRes=asm;
+      const m=asm.metrics||{};
+      const mset=(id,v)=>{const e=$(id);if(e)e.textContent=(v===undefined||v===null)?'—':String(v);};
+      mset('fpl-m-tried',m.candidates_tried);mset('fpl-m-surv',m.candidates_survived);
+      mset('fpl-m-walk',m.max_walk_m!==undefined?`${m.max_walk_m} m`:undefined);
+    }
+    composed=d.record||null;
+    agentRuns=d.agent_runs&&typeof d.agent_runs==='object'?{...d.agent_runs}:{};
+    // step chips as saved (step 4 is not: the building is rebuilt with "Generate 3D")
+    [1,2,3].forEach((n)=>{
+      const s=(d.steps||{})[n];
+      if(s&&s.text&&s.state!=='running')setStep(n,s.text,s.state==='failed');
+      else if(n===1&&asm)setStep(1,'ok · opened from a project file');
+    });
+    const s4=(d.steps||{})[4];
+    setStep(4,s4&&s4.state==='not run'&&s4.text?s4.text:'not run');
+    pushView();
+    renderUnits();
+    sync();
+    render();
+    const nSlots=Object.keys(composed?.slots||{}).length;
+    setProjectStatus(`opened ${fileName} · ${p.name||'plate'}`+(asm?` · ${assembledUnits.length} units`+(nSlots?'':' · no unit generated'):' · plate only')
+      +(d.app_commit?` · saved by ${d.app_commit}${d.same_commit?'':' (this app is another version)'}`:''));
+    return nSlots;
+  }
+  // Background replay: one request per unit with steps; a unit whose check summary differs gets the badge.
+  async function replayChecks(d,seq,fileName){
+    if(!composed)return;
+    const uids=Object.keys(composed.slots).filter((u)=>['placed','edited'].includes(composed.slots[u].status));
+    if(!uids.length)return;
+    const rec=composed;
+    let checked=0;const differs=[];
+    for(const uid of uids){
+      if(seq!==openSeq||composed!==rec)return;   // another project opened, or the unit was changed since
+      try{
+        const r=await api('POST','/project/replay_check',{record:rec,unit_id:uid});
+        if(seq!==openSeq||composed!==rec)return;
+        const res=r.result||{};
+        if(res.status!=='skipped')checked++;
+        if(res.status==='differs'){differs.push(uid);staleUnits.add(uid);pushView();renderUnits();}
+      }catch(err){console.warn('replay check failed',uid,err);}
+    }
+    if(seq!==openSeq)return;
+    setProjectStatus(`opened ${fileName} · replay check: `+(differs.length
+      ?`${differs.length} unit${differs.length>1?'s':''} saved with an older version (${differs.join(', ')}); the saved result is kept`
+      :`${checked} unit${checked===1?'':'s'} replayed, all the same`));
+  }
+
   // Show or hide the "back to plate" block (Unit tab, while a unit from the plate is open).
   function syncReturn(){
     const box=$('unit-return');
@@ -869,7 +1044,7 @@ export function createFloorPlateLibrary({
     const put=(id,v)=>{const e=$(id);if(e&&e.textContent!==v)e.textContent=v;};
     put('uc-id',activeUnit||'—');
     put('uc-type',u?u.type:'—');
-    put('uc-status',slot?slot.status:'—');
+    put('uc-status',slot?slot.status+(staleUnits.has(activeUnit)?' · saved with an older version':''):'—');
   }
 
   // Everything the chrome shows that follows the plate or the open unit. Runs on every render.
@@ -903,6 +1078,7 @@ export function createFloorPlateLibrary({
     slot.sensors=sensorsRecord(work.sensors);
     slot.status='edited';
     slot.error=null;
+    staleUnits.delete(slot.unit_id);delete agentRuns[slot.unit_id];
   }
 
   // Write the unit's current selection, generated plan, sensors and options into its slot
@@ -976,7 +1152,7 @@ export function createFloorPlateLibrary({
       const has=sm&&typeof sm.passed==='number'&&typeof sm.total==='number';
       return {
         id:u.id,type:u.type,
-        meta:slot?`${slot.status}${failing.length?' · fails '+failing.join(', '):''}`:`${Math.round(u.area)} m² · not generated`,
+        meta:slot?`${slot.status}${failing.length?' · fails '+failing.join(', '):''}${staleUnits.has(u.id)?' · saved with an older version':''}`:`${Math.round(u.area)} m² · not generated`,
         score:slot&&slot.status==='failed'?'failed':(has?`${sm.passed}/${sm.total}`:''),
         bad:slot&&slot.status==='failed'?true:!!(has&&sm.passed<sm.total),
       };
@@ -1128,6 +1304,12 @@ export function createFloorPlateLibrary({
     $('btn-ask-agent')?.addEventListener('click',()=>runAgent('cli'));
     $('btn-agent-replay')?.addEventListener('click',()=>runAgent('replay'));
     $('fpl-btn-open-unit')?.addEventListener('click',openSelected);
+    $('btn-save-project')?.addEventListener('click',saveProject);
+    $('btn-open-project')?.addEventListener('click',()=>$('project-file')?.click());
+    $('project-file')?.addEventListener('change',(e)=>openProjectFile(e.target.files&&e.target.files[0]));
+    doc.addEventListener('keydown',(e)=>{
+      if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&String(e.key).toLowerCase()==='s'){e.preventDefault();saveProject();}
+    });
     $('fpl-name')?.addEventListener('input',()=>{if(visible)sync();render();});
   }
   buildAssembleBlock();

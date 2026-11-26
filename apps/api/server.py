@@ -100,6 +100,18 @@ logger = logging.getLogger(__name__)
 
 # ── static routes ─────────────────────────────────────────────────────────────
 
+def _git_short_hash():
+    import subprocess
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(Path(__file__).resolve().parents[2]),
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+APP_COMMIT = _git_short_hash()  # read once at server start; written into project files
+
+
 @app.route("/config")
 def client_config():
     """Return non-secret runtime config consumed by the browser app."""
@@ -129,6 +141,7 @@ def client_config():
             "security": {
                 "allow_remote_comfy": ALLOW_REMOTE_COMFY,
             },
+            "app_commit": APP_COMMIT,
         },
     })
 
@@ -2412,6 +2425,61 @@ def compose_plate_massing():
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(compose._jsonable(building))
+
+
+# -- project file (2026-11-26): save and open as a downloaded JSON file. Wiring only; the
+# brain is packages/floor_plate_design/project_file.py. ---------------------------------------
+
+@app.route("/project/save", methods=["POST"])
+def project_save():
+    """Body: {plate, record?, building?, steps?, agent_runs?}. Response: the project dict
+    (project_file.to_project) with app_commit and saved_at. The browser downloads it as a file."""
+    from packages.floor_plate_design import project_file
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("plate"), dict):
+        return jsonify({"error": "plate required"}), 400
+    rec = body.get("record")
+    if rec is not None and not isinstance(rec, dict):
+        return jsonify({"error": "record must be an object"}), 400
+    return jsonify(project_file.to_project(body["plate"], rec, body.get("building"), body.get("steps"),
+                                           body.get("agent_runs"), app_commit=APP_COMMIT))
+
+
+@app.route("/project/validate", methods=["POST"])
+def project_validate():
+    """Body: {project} (the parsed file). Response: {status:"ok", plate, assembler, building, steps,
+    record, agent_runs, index, app_commit, saved_at, version, same_commit}, or 400 {error} with a
+    message for the user (wrong schema, newer version, damaged data)."""
+    from packages.floor_plate_design import project_file
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or "project" not in body:
+        return jsonify({"error": "project required"}), 400
+    try:
+        out = project_file.from_project(body["project"])
+    except project_file.ProjectError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"status": "ok", **out, "same_commit": bool(APP_COMMIT) and out.get("app_commit") == APP_COMMIT})
+
+
+@app.route("/project/replay_check", methods=["POST"])
+def project_replay_check():
+    """Body: {record, unit_id}. Replays the unit's steps and compares the check summary with the
+    saved one. Response: {status:"ok", unit_id, result:{status: same|differs|skipped, reason?, saved, now}}."""
+    from packages.floor_plate_design import compose, project_file
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("record"), dict):
+        return jsonify({"error": "record required"}), 400
+    uid = body.get("unit_id")
+    rec = body["record"]
+    slot = (rec.get("slots") or {}).get(uid) if isinstance(uid, str) else None
+    unit = next((u for u in (rec.get("assembler") or {}).get("units", []) if str(u.get("id")) == uid), None)
+    if not slot or not unit:
+        return jsonify({"error": f"unknown unit id: {uid}"}), 400
+    try:
+        result = project_file.replay_slot(unit, slot)
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"status": "ok", "unit_id": uid, "result": compose._jsonable(result)})
 
 
 @app.route("/decompose", methods=["POST"])
