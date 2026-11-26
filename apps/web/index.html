@@ -143,6 +143,10 @@ body[data-tab="fp"] .tb-unit-only, body[data-tab="2d"] .tb-fp-only { display:non
 #render-result { margin-top:8px; border:1px solid var(--border); overflow:hidden; background:var(--ds-ground); display:none; }
 #render-result.show { display:block; }
 #render-result img { width:100%; height:auto; object-fit:contain; display:block; }
+#render-modal { display:none; position:fixed; inset:0; background:color-mix(in srgb, var(--ds-ink) 72%, transparent); z-index:60; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; }
+#render-modal.show { display:flex; }
+#render-modal-img { max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain; background:var(--ds-ground); border:1px solid var(--ds-ink); cursor:default; }
+#render-modal-close { position:absolute; top:12px; right:12px; border:1px solid var(--ds-ink); background:var(--ds-ground); color:var(--ds-ink); padding:4px 10px; font-family:var(--mono); font-size:11px; cursor:pointer; }
 #render-result-meta { border-top:1px solid var(--border); background:var(--ds-ground); color:var(--muted); font-size:10px; padding:6px; line-height:1.4; }
 
 #sidebar { width:264px; min-width:150px; max-width:560px; flex-shrink:0; border-right:1px solid var(--border); display:flex; flex-direction:column; overflow-y:auto; }
@@ -1033,7 +1037,7 @@ body[data-tab="2d"] #right-panel { width:300px; }
         <button id="btn-generate-render">Generate Render</button>
         <div id="render-demo-msg"></div>
         <div id="render-result">
-          <img id="render-result-img" alt="Generated render output">
+          <img id="render-result-img" alt="Generated render output" style="cursor:zoom-in">
           <div id="render-result-meta"></div>
         </div>
         </div>
@@ -1264,5 +1268,6 @@ body[data-tab="2d"] #right-panel { width:300px; }
   document.getElementById('theme-dark').addEventListener('click', function () { set('dark', true); });
 })();
 </script>
+<div id="render-modal" role="dialog" aria-label="Render, enlarged"><button id="render-modal-close" type="button">close (Esc)</button><img id="render-modal-img" alt="Generated render, enlarged"></div>
 </body>
 </html>

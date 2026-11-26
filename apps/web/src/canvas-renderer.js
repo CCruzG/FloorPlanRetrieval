@@ -479,6 +479,7 @@ export function createCanvasRenderer({
       measureB,
       measureHover,
       fpLibOverlay,
+      mode,
     }=getState();
 
     const vpZoom=viewport?.zoom??1;
@@ -991,8 +992,8 @@ export function createCanvasRenderer({
       }
     }
 
-    // Vertex handles: hollow squares, the first one filled. Hit testing is unchanged.
-    boundary.forEach(({x,y},i)=>{
+    // Vertex handles: hollow squares, the first one filled. Drawn only while the boundary is edited (draw mode) or open.
+    if(mode==='draw'||!closed)boundary.forEach(({x,y},i)=>{
       const [cx,cy]=n2c(x,y);
       if(i===0&&snapFirst&&!closed){
         ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.setLineDash([]);
@@ -1037,9 +1038,11 @@ export function createCanvasRenderer({
           if(sx2+wS>cW-4)la='right',lx=shaft[0]-10/vpZoom;
         }
         drawLabel(ctx,'ENTRANCE',lx,ly,{align:la});
-        // Entrance handle: hollow square on the wall.
-        ctx.beginPath();ctx.rect(ex-3,ey-3,6,6);
-        ctx.fillStyle=PAL.ground;ctx.fill();ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.stroke();
+        // Entrance handle: hollow square on the wall, only while the entrance is placed or moved.
+        if(mode==='entrance'){
+          ctx.beginPath();ctx.rect(ex-3,ey-3,6,6);
+          ctx.fillStyle=PAL.ground;ctx.fill();ctx.strokeStyle=PAL.ink;ctx.lineWidth=1.25;ctx.stroke();
+        }
         ctx.restore();
       }
     }
@@ -1288,6 +1291,82 @@ export function createCanvasRenderer({
       const xs=poly.map(([x])=>x),ys=poly.map(([,y])=>y);
       return [(Math.min(...xs)+Math.max(...xs))/2,(Math.min(...ys)+Math.max(...ys))/2];
     };
+    // --- Vertical core boxes (metres in the local frame; plate units may be mm or normalised) ---
+    const unitM=Math.max(spanX,spanY)>1000?0.001:METRES_PER_UNIT; // metres per plate unit
+    const inPoly=(pt,poly)=>{let ins=false;for(let a=0,b=poly.length-1;a<poly.length;b=a++){const [xi,yi]=poly[a],[xj,yj]=poly[b];if((yi>pt[1])!==(yj>pt[1])&&pt[0]<(xj-xi)*(pt[1]-yi)/(yj-yi)+xi)ins=!ins;}return ins;};
+    // Local frame of a box: origin O at the door-side corner at the door end; eu along the long side away from that end; ev inward from the door side.
+    const boxFrame=(poly,awayFrom)=>{
+      const xs=poly.map(([x])=>x),ys=poly.map(([,y])=>y);
+      const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+      const alongX=(x1-x0)>=(y1-y0);
+      const probe=0.15/unitM,corr=(floorPlate.corridors||[]).map((k)=>k.polygon).filter(Boolean);
+      const cx=(x0+x1)/2,cy=(y0+y1)/2;
+      // Candidate door sides: the two long sides (square boxes: all four). Choose the side that touches a corridor.
+      const sides=[];
+      if(alongX||Math.abs((x1-x0)-(y1-y0))<1e-6){sides.push({n:[0,-1],mid:[cx,y0]},{n:[0,1],mid:[cx,y1]});}
+      if(!alongX||Math.abs((x1-x0)-(y1-y0))<1e-6){sides.push({n:[-1,0],mid:[x0,cy]},{n:[1,0],mid:[x1,cy]});}
+      let side=sides.find((sd)=>corr.some((cp)=>inPoly([sd.mid[0]+sd.n[0]*probe,sd.mid[1]+sd.n[1]*probe],cp)));
+      if(!side&&awayFrom)side=sides.slice().sort((a,b)=>Math.hypot(a.mid[0]-awayFrom[0],a.mid[1]-awayFrom[1])-Math.hypot(b.mid[0]-awayFrom[0],b.mid[1]-awayFrom[1]))[0];
+      if(!side)side=sides[0];
+      const ev=[-side.n[0],-side.n[1]];                    // inward
+      const eu0=[-ev[1],ev[0]];                            // a perpendicular, sign fixed below
+      const lo=[x0,y0],hi=[x1,y1];
+      const uAxis=Math.abs(eu0[0])>0?0:1;                  // 0 = u along x
+      // Door end: the end farther from `awayFrom` (the other core), else the low end.
+      let eu=eu0;
+      const endLo=uAxis===0?[x0,side.mid[1]]:[side.mid[0],y0],endHi=uAxis===0?[x1,side.mid[1]]:[side.mid[0],y1];
+      const dLo=awayFrom?Math.hypot(endLo[0]-awayFrom[0],endLo[1]-awayFrom[1]):0,dHi=awayFrom?Math.hypot(endHi[0]-awayFrom[0],endHi[1]-awayFrom[1]):-1;
+      const startHi=dHi>dLo;
+      const O=startHi?endHi:endLo;
+      eu=uAxis===0?[startHi?-1:1,0]:[0,startHi?-1:1];
+      const L=(uAxis===0?x1-x0:y1-y0)*unitM,W=(uAxis===0?y1-y0:x1-x0)*unitM;
+      const P=(u,v)=>t([O[0]+(eu[0]*u+ev[0]*v)/unitM,O[1]+(eu[1]*u+ev[1]*v)/unitM]);
+      return {L,W,P,side,eu,ev};
+    };
+    const fillQuad=(P,u0,v0,u1,v1,color)=>{
+      c.beginPath();[[u0,v0],[u1,v0],[u1,v1],[u0,v1]].forEach(([u,v],i)=>{const [a,b]=P(u,v);i?c.lineTo(a,b):c.moveTo(a,b);});
+      c.closePath();c.fillStyle=color;c.fill();
+    };
+    const seg=(P,u0,v0,u1,v1)=>{const [a,b]=P(u0,v0),[d,e]=P(u1,v1);c.moveTo(a,b);c.lineTo(d,e);};
+    const drawStairBox=(poly,awayFrom)=>{
+      const {L,W,P}=boxFrame(poly,awayFrom);
+      const w=0.2,tread=0.3,doorU0=0.4,doorU1=1.4;
+      c.save();c.lineJoin='miter';
+      fillQuad(P,0,0,L,W,PAL.ink);                          // outer wall, outer size
+      fillQuad(P,w,w,L-w,W-w,PAL.ground);                   // inside
+      fillQuad(P,doorU0,-0.01,doorU1,w+0.01,PAL.ground);    // door opening in the wall
+      const n=Math.max(2,Math.floor((L-2*w-2*1.45)/tread+1e-6)),flight=n*tread,land=(L-2*w-flight)/2;
+      const f0=w+land,f1=f0+flight,vm=W/2,h=(W-2*w)/2;
+      c.strokeStyle=PAL.ink;c.lineWidth=0.75;c.setLineDash([]);
+      c.beginPath();for(let k=0;k<=n;k++){const u=f0+k*tread;seg(P,u,k===0?vm:w,u,k===n?vm:W-w);}c.stroke();
+      c.beginPath();seg(P,f0,vm,f1,vm);c.stroke();          // dividing line between the flights
+      // Walking path with arrowhead on the upper flight (tip at f0).
+      const v1c=w+h/2,v2c=W-w-h/2,uT=f1+0.46;
+      c.beginPath();seg(P,f0,v2c,uT,v2c);seg(P,uT,v2c,uT,v1c);seg(P,uT,v1c,f0,v1c);
+      seg(P,f0,v2c,f0+0.6,W-w);seg(P,f0,v2c,f0+0.6,vm);c.stroke();
+      // Door: jambs, leaf and swing (1.0 m opening, 0.4 m from the end, leaf open to 85 deg inside).
+      c.beginPath();seg(P,doorU0,0,doorU0,w);seg(P,doorU1,0,doorU1,w);c.stroke();
+      const hu=doorU0+0.01,hv=0.14,lenL=0.98;
+      fillQuad(P,hu,hv,hu+0.08,hv+lenL,PAL.ink);
+      c.beginPath();
+      for(let i=0;i<=16;i++){const a=(85.3*Math.PI/180)*i/16;const [x,y]=P(hu+lenL*Math.cos(a),hv+lenL*Math.sin(a));i?c.lineTo(x,y):c.moveTo(x,y);}
+      c.lineWidth=0.5;c.stroke();
+      c.restore();
+    };
+    const drawLiftBox=(poly)=>{
+      const {L,W,P}=boxFrame(poly,null);
+      const w=0.2,doorW=0.9,d0=(L-doorW)/2;
+      c.save();c.lineJoin='miter';
+      fillQuad(P,0,0,L,W,PAL.ink);
+      fillQuad(P,w,w,L-w,W-w,PAL.ground);
+      fillQuad(P,d0,-0.01,d0+doorW,w+0.01,PAL.ground);      // door on the side facing the corridor
+      c.strokeStyle=PAL.ink;c.lineWidth=0.75;c.setLineDash([]);
+      c.beginPath();seg(P,d0,0,d0,w);seg(P,d0+doorW,0,d0+doorW,w);c.stroke();
+      const m=w+0.1;                                          // car outline with its cross
+      c.beginPath();[[m,m],[L-m,m],[L-m,W-m],[m,W-m],[m,m]].forEach(([u,v],i)=>{const [a,b]=P(u,v);i?c.lineTo(a,b):c.moveTo(a,b);});
+      seg(P,m,m,L-m,W-m);seg(P,L-m,m,m,W-m);c.stroke();
+      c.restore();
+    };
     if(showCommonAreas){
       (floorPlate.corridors||[]).forEach((corridor)=>{
         drawPoly(corridor.polygon,{fill:FILL_HATCH(c),stroke:PAL.ink,lineWidth:0.75});
@@ -1297,31 +1376,17 @@ export function createCanvasRenderer({
     if(showCores){
       (floorPlate.cores||[]).forEach((core)=>{
         if(core.stair_polygon||core.lift_polygon){
-          // Circulation-first layout: the stair as a dark fill with tread lines, the lift as a tint with a cross.
+          // Circulation-first layout: stair and lift boxes drawn as the vertical-core reference (ref-docs/vertical-core-refs.dxf).
+          const liftPolyAll=(floorPlate.cores||[]).map((k)=>k.lift_polygon).find(Boolean)||null;
           if(core.stair_polygon){
-            drawPoly(core.stair_polygon,{fill:PAL.ink,stroke:PAL.ink,lineWidth:0.75});
-            const sx=core.stair_polygon.map(([x])=>x),sy=core.stair_polygon.map(([,y])=>y);
-            const x0=Math.min(...sx),x1=Math.max(...sx),y0=Math.min(...sy),y1=Math.max(...sy);
-            const alongX=(x1-x0)>=(y1-y0);
-            const n=Math.max(2,Math.round((alongX?x1-x0:y1-y0)/280)); // assembled plates are in mm; one tread per 280 mm
-            c.save();c.strokeStyle=PAL.ground;c.globalAlpha=0.45;c.lineWidth=0.5;
-            for(let i=1;i<n;i++){
-              const f=i/n;
-              const [ax,ay]=t(alongX?[x0+(x1-x0)*f,y0]:[x0,y0+(y1-y0)*f]);
-              const [bx,by]=t(alongX?[x0+(x1-x0)*f,y1]:[x1,y0+(y1-y0)*f]);
-              c.beginPath();c.moveTo(ax,ay);c.lineTo(bx,by);c.stroke();
-            }
-            c.restore();
-            const [cx,cy]=t(polyCentre(core.stair_polygon));
-            drawLabel(c,'STAIR',cx,cy+4/curZoom,{fill:PAL.ground,halo:false});
+            drawStairBox(core.stair_polygon,liftPolyAll?polyCentre(liftPolyAll):null);
+            const [scx,scy]=t(polyCentre(core.stair_polygon));
+            drawLabel(c,'STAIR',scx,scy+4/curZoom);
           }
           if(core.lift_polygon){
-            drawPoly(core.lift_polygon,{fill:PAL.inkA(0.16),stroke:PAL.ink,lineWidth:1.25});
+            drawLiftBox(core.lift_polygon);
             const lx=core.lift_polygon.map(([x])=>x),ly=core.lift_polygon.map(([,y])=>y);
-            const [a0,b0]=t([Math.min(...lx),Math.min(...ly)]),[a1,b1]=t([Math.max(...lx),Math.max(...ly)]);
-            c.save();c.strokeStyle=PAL.ink;c.lineWidth=0.75;
-            c.beginPath();c.moveTo(a0,b0);c.lineTo(a1,b1);c.moveTo(a0,b1);c.lineTo(a1,b0);c.stroke();
-            c.restore();
+            const [,b0]=t([Math.min(...lx),Math.min(...ly)]),[,b1]=t([Math.max(...lx),Math.max(...ly)]);
             const [cx,cy]=t(polyCentre(core.lift_polygon));
             drawLabel(c,'LIFT',cx,cy+(b1-b0)/2+7/curZoom);
           }
@@ -1667,7 +1732,7 @@ export function createCanvasRenderer({
   }
 
   function drawBoundaryOverlay(prominent=false){
-    const { boundary, closed }=getState();
+    const { boundary, closed, mode }=getState();
     if(!boundary.length)return;
     if(boundary.length>=3&&closed){
       ctx.beginPath();
@@ -1692,7 +1757,7 @@ export function createCanvasRenderer({
       ctx.setLineDash(prominent?[]:[6,4]);
       ctx.stroke();ctx.setLineDash([]);
     }
-    boundary.forEach(({x,y},i)=>{
+    if(mode==='draw'||!closed)boundary.forEach(({x,y},i)=>{
       const [cx,cy]=n2c(x,y);
       ctx.beginPath();ctx.rect(cx-3,cy-3,6,6);
       ctx.fillStyle=i===0?PAL.ink:PAL.ground;ctx.fill();
