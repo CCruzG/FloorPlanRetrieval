@@ -119,7 +119,7 @@ def test_set_connection_open_kitchen_001b(S):
     assert d["kitchen_rules"]["r_2"]["rule"] == "open" and d["kitchen_rules"]["r_2"]["min_edge_mm"] == 1200
     assert d["kitchen_rules"]["r_2"]["component"] == "r_0/primary"
     assert d["failing_rooms"] == ["r_3"]
-    assert out["sensors"]["summary"]["passed"] == base["sensors"]["summary"]["passed"] == 12
+    assert out["sensors"]["summary"]["passed"] == base["sensors"]["summary"]["passed"] == 13
     # the realiser carries the connection through (reconcile_edges keeps connection 2)
     edge = next(e for e in out["plan"]["edges"] if {e["u"], e["v"]} == {"r_0/primary", "r_2"})
     assert edge["connection"] == 2
@@ -169,7 +169,9 @@ def test_swap_rooms_living_with_bedroom_001b(S, capsys):
     base = graph_tools.run_steps(inp, [])
     out = graph_tools.run_steps(inp, [{"tool": "swap_rooms", "params": {"a": "r_0/circ0a", "b": "r_3"}}])
     lg = out["log"][0]
-    assert lg["rejected"] is None or "wall" in lg["rejected"] or "touching" in lg["rejected"]
+    # rejected for a short wall, or (access guard, 2026-11-26) because the swap cuts a room off
+    assert (lg["rejected"] is None or "wall" in lg["rejected"] or "touching" in lg["rejected"]
+            or "before the step and fails after it" in lg["rejected"])
     before = {n["id"]: n["label"] for n in base["spec"]["nodes"]}
     after = {n["id"]: n["label"] for n in out["spec"]["nodes"]}
     kinds = {n["id"]: n["kind"] for n in base["spec"]["nodes"]}

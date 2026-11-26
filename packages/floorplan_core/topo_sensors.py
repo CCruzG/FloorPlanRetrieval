@@ -1403,6 +1403,84 @@ def check_programme(ctx):
     return {"ok": ok, "failing_rooms": [n["id"] for n in missing],
             "margin": -float(max(len(missing), sum(w - g for w, g in lost.values()))), "detail": detail}
 
+# ── walk (2026-11-26) ───────────────────────────────────────────────────────────
+# A disc of WALK_CLEAR_MM walks from the entrance door through the DRAWN walls and door
+# openings. reachability reads the room graph; walk reads what is drawn.
+
+WALK_CLEAR_MM = 800.0       # disc diameter: the clear width a person needs
+WALK_WALL_MM = 100.0        # drawn wall thickness
+WALK_MIN_AREA_M2 = 0.02     # a room is reached when the disc's free space covers this much of it
+
+
+def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=None):
+    """Rooms (not balconies) that an 800 mm disc cannot reach from the entrance door through the
+    drawn plan. Polygons are in plan units, `mm` = mm per unit. A shared edge with connection 2
+    (open) is an opening along its whole length; a door is an opening over its width.
+    -> list of room ids, or None when the plan has no entrance door / no free space (not judged)."""
+    rooms = {}
+    for r in plan.get("rooms") or []:
+        poly = r.get("polygon") or []
+        if len(poly) > 2:
+            rooms[r.get("id")] = SPoly(poly).buffer(0)
+    lab = {r.get("id"): _label(r) for r in plan.get("rooms") or []}
+    if not rooms:
+        return None
+    walls = unary_union([p.exterior.buffer(wall / 2 / mm, cap_style=2, join_style=2) for p in rooms.values()
+                         if p.geom_type == "Polygon"])
+    eps = 2.0 / mm
+    cuts = []
+    for ed in plan.get("edges") or []:
+        u, v = ed.get("u"), ed.get("v")
+        if ed.get("connection") == 2 and u in rooms and v in rooms and "balcony" not in (lab.get(u), lab.get(v)):
+            s = rooms[u].exterior.intersection(rooms[v].exterior.buffer(eps))
+            for g in getattr(s, "geoms", [s]):
+                if g.geom_type == "LineString" and g.length * mm > 60:
+                    cuts.append(g.buffer(wall * 0.75 / mm, cap_style=2))
+    ent = None
+    for d in plan.get("doors") or []:
+        try:
+            (ax, ay), (bx, by) = d["segment"]
+            n = math.hypot(bx - ax, by - ay) or 1.0
+            ux, uy = (bx - ax) / n, (by - ay) / n
+            cx, cy = d["centre"]
+            h = d["width"] / 2
+        except (KeyError, TypeError, ValueError):
+            continue
+        cuts.append(LineString([(cx - ux * h, cy - uy * h), (cx + ux * h, cy + uy * h)])
+                    .buffer(wall * 0.75 / mm, cap_style=2))
+        if d.get("kind") == "entrance":
+            ent = SPoint(cx, cy)
+    if ent is None:
+        return None
+    allr = unary_union([p.buffer(eps) for p in rooms.values()])
+    free = allr.difference(walls.difference(unary_union(cuts)) if cuts else walls).buffer(0)
+    core = free.buffer(-(clear / 2) / mm)
+    if core.is_empty:
+        return None
+    comps = list(getattr(core, "geoms", [core]))
+    start = min(comps, key=lambda g: g.distance(ent))
+    if geometry is not None:      # drawing aid: walls, openings, free floor, the disc's reachable core
+        geometry.update(walls=walls, cuts=unary_union(cuts) if cuts else None, free=free,
+                        start=start, ent=ent, rooms=rooms)
+    return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony"
+            and start.intersection(p).area * mm * mm / 1e6 < WALK_MIN_AREA_M2]
+
+
+def check_walk(ctx):
+    """Every room except balconies can be reached from the entrance door by an 800 mm disc that
+    passes drawn door openings and open edges and is stopped by drawn walls. Balconies are judged
+    by balcony_access. Skipped when the plan has no entrance door. failing_rooms = rooms the disc
+    cannot reach; margin = -(their count)."""
+    unreached = walk_unreached(ctx["plan"], ctx["mm"])
+    if unreached is None:
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
+                "detail": "no entrance door or no free floor — skipped"}
+    ok = not unreached
+    detail = ("every room reachable on the drawn plan" if ok else
+              f"not reachable through the drawn walls and doors: {_nms(ctx, unreached)}")
+    return {"ok": ok, "failing_rooms": unreached, "margin": -float(len(unreached)), "detail": detail}
+
+
 
 # ── registry: (name, fn, kind). Order = report order. ───────────────────────────
 # Order = hierarchy of hardness (most binding first). boundary_capacity leads: it
@@ -1414,6 +1492,7 @@ REGISTRY = [
     ("boundary_capacity", check_boundary_capacity, "hard"),
     ("programme",        check_programme,        "hard"),
     ("reachability",     check_reachability,     "hard"),
+    ("walk",             check_walk,             "hard"),
     ("access_typed",     check_access_typed,     "hard"),
     ("entrance_valid",   check_entrance_valid,   "hard"),
     ("daylight",         check_daylight,         "hard"),
@@ -1436,7 +1515,7 @@ REGISTRY = [
 # kitchen_access reads doors only, but retrieved plans carry RPlan graph edges that record
 # doors between rooms touching at a corner (see tools/curate_corpus.py), so it waits for the
 # realised plan too.
-GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room"}
+GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room", "walk"}
 # Pre-geometry feasibility questions, asked of the retrieved plan only. Once
 # geometry exists the realised result is judged directly (D26 daylight, D24 size):
 # boundary_capacity pins each daylight room's min width to ONE edge, so a room

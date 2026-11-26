@@ -1321,6 +1321,25 @@ def _passes(sensors, name):
     return next((c["ok"] for c in (sensors or {}).get("checks") or [] if c["sensor"] == name), None)
 
 
+ACCESS_GUARD_SENSORS = ("walk", "reachability")
+
+
+def access_regression(before, after):
+    """The access guard (2026-11-26), the one place the search and the agent tools share (both go
+    through run_steps). -> reason string when `walk` or `reachability` fails after a step for a room
+    that was not failing before it, else None. Rooms that already failed are not held against the step."""
+    for name in ACCESS_GUARD_SENSORS:
+        old = next((c for c in (before or {}).get("checks") or [] if c["sensor"] == name), None)
+        new = next((c for c in (after or {}).get("checks") or [] if c["sensor"] == name), None)
+        if new is None or new["ok"]:
+            continue
+        was = set(map(str, (old or {}).get("failing_rooms") or []))
+        cut = [r for r in new.get("failing_rooms") or [] if str(r) not in was]
+        if cut:
+            return f"{name} passed for {', '.join(map(str, cut))} before the step and fails after it"
+    return None
+
+
 def _summary(sensors):
     s = sensors["summary"]
     return {"passed": s["passed"], "total": s["total"], "gates_pass": s["gates_pass"],
@@ -1386,6 +1405,12 @@ def run_steps(base_inputs, steps):
         if tool == "absorb_hall" and _passes(sensors, "access_typed") and _passes(new_sensors, "access_typed") is False:
             log.append({"step": i, "tool": tool, "params": params, "rejected":
                         "access_typed passed before the step and fails after it", "changes": [], "warnings": []})
+            stopped = i
+            break
+        why = access_regression(sensors, new_sensors)
+        if why:
+            log.append({"step": i, "tool": tool, "params": params, "rejected": why,
+                        "changes": [], "warnings": []})
             stopped = i
             break
         new_disp = displaced_nodes(res.spec, new_plan)
