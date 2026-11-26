@@ -243,5 +243,16 @@ def rule_pass(base_inputs, steps=None, margin_m=0.10, max_rounds=6, choose="best
         log.append(entry)
         steps = steps + c["steps"]
         cur = new
+    # Balcony relocation (Camilo 2026-11-27): a balcony on the facade by a short side only moves to
+    # the facade front of another room, or is not placed (programme then flags the unit).
+    from .balcony_relocation import relocate
+    steps, cur, balcony = relocate(base_inputs, steps, cur)
+    if balcony["kept"] or balcony["dropped"]:
+        s = cur["sensors"]["summary"]
+        if s["gates_pass"] and s["passed"] == s["total"]:
+            handover = None
+        elif handover is None:
+            handover = _handover("out_of_scope", [], {"failing": _failing_other(cur["sensors"])})
     return {"steps": steps, "handover": handover, "log": log, "sensors_before": before,
-            "sensors_after": _summary(cur["sensors"]), "out_of_scope": _failing_other(cur["sensors"])}
+            "sensors_after": _summary(cur["sensors"]), "out_of_scope": _failing_other(cur["sensors"]),
+            "balcony": balcony}

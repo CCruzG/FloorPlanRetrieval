@@ -679,6 +679,33 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
         else:
             edges.append({"u": u, "v": v, "connection": 0})   # realised adjacency → re-derived wall
 
+    # Room-group rules (Camilo 2026-11-27), over every realised edge, carried ones included:
+    # (b) a bedroom, master bedroom or bathroom (with its own arms) never opens onto another room:
+    #     open -> door. 005 u4 r1: the master bedroom was open to a living nook and had no door.
+    # (a) living areas and standalone halls are one open area: hall-hall, hall-living and
+    #     living-living (nooks of one room included) are open, never a wall or a door.
+    def _group(x):
+        return str(x).split("/", 1)[0]
+
+    def _group_label(x):
+        g = _group(x)
+        return type_by_id.get(g) or type_by_id.get(g + "/primary") or type_by_id.get(str(x))
+
+    private = {"bedroom", "master_bedroom", "bathroom"}
+
+    def _area(x):
+        gl = _group_label(x)
+        return gl == "living" or (gl in ("hallway", "corridor") and _is_circ(x))
+
+    for e in edges:
+        u, v = e["u"], e["v"]
+        same = _group(u) == _group(v)
+        if not same and (_group_label(u) in private or _group_label(v) in private):
+            if e.get("connection") == 2:
+                e["connection"], e["separation"] = 1, "door"
+        elif _area(u) and _area(v) and e.get("connection") != 2:
+            e["connection"], e["separation"] = 2, "open"
+
     dropped = []
     for pair, e in conn_by_pair.items():
         if pair not in realised_adj:

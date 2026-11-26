@@ -709,6 +709,78 @@ def _absorb_hall(spec, p):
     return _finish(spec, out, changes)
 
 
+def _relocate_balcony(spec, p):
+    """Move a balcony to a host room's facade front, as one step (Camilo 2026-11-27; planned by
+    balcony_relocation.relocate). In order: balcony-host adjacency (wall on `axis`), its wall's t,
+    the balcony node to `pos`, the balcony's other adjacencies removed, a balcony-host door.
+    The order keeps every node in its own cell between the parts. -> Result."""
+    bal, host = str(p.get("balcony")), str(p.get("host"))
+    t = _num(p.get("t"), "t")
+    axis = p.get("axis")
+    if _node_label(_node(spec, bal)) != "balcony":
+        raise GraphToolRejected(f"{bal} is not a balcony node")
+    changes, warnings = [], []
+    cur = spec
+    pair = {bal, host}
+    adj = next((a for a in cur.get("adjacencies") or [] if {str(a["u"]), str(a["v"])} == pair), None)
+    if adj is None:
+        r = _set_adjacency(cur, {"u": bal, "v": host, "present": True, "axis": axis})
+        cur, changes, warnings = r.spec, changes + r.changes, warnings + r.warnings
+        adj = next(a for a in cur["adjacencies"] if {str(a["u"]), str(a["v"])} == pair)
+    wall = adj["walls"][0]
+    tt = t if str(adj["u"]) == bal else 1.0 - t
+    if wall.get("t") is None or abs(float(wall["t"]) - tt) > 1e-9:
+        r = _set_t(cur, {"wall": wall["id"], "t": tt})
+        cur, changes, warnings = r.spec, changes + r.changes, warnings + r.warnings
+    r = _move_node(cur, {"id": bal, "pos": p.get("pos")})
+    cur, changes, warnings = r.spec, changes + r.changes, warnings + r.warnings
+    for a in [a for a in cur.get("adjacencies") or [] if bal in (str(a["u"]), str(a["v"]))
+              and host not in (str(a["u"]), str(a["v"]))]:
+        r = _set_adjacency(cur, {"u": a["u"], "v": a["v"], "present": False})
+        cur, changes, warnings = r.spec, changes + r.changes, warnings + r.warnings
+    adj = next(a for a in cur["adjacencies"] if {str(a["u"]), str(a["v"])} == pair)
+    if adj.get("connection") != 1:
+        r = _set_connection(cur, {"u": bal, "v": host, "type": "door"})
+        cur, changes, warnings = r.spec, changes + r.changes, warnings + r.warnings
+    return Result(cur, changes + [{"kind": "balcony_relocated", "balcony": bal, "host": host}], warnings)
+
+
+def _drop_balcony(spec, p):
+    """No room can take the balcony (Camilo 2026-11-27): it is not placed. The balcony node joins
+    `into` (the room it opens to) as a nook with that room's label, open to it; the programme check
+    then reports the missing balcony and the unit is still drawn. -> Result."""
+    from packages.floorplan_core.spec import label_demands
+    bal, into = str(p.get("balcony")), str(p.get("into"))
+    out = copy.deepcopy(spec)
+    b = _node(out, bal)
+    if _node_label(b) != "balcony":
+        raise GraphToolRejected(f"{bal} is not a balcony node")
+    tgt = _node(out, into)
+    if not any({str(a["u"]), str(a["v"])} == {bal, into} for a in out.get("adjacencies") or []):
+        raise GraphToolRejected(f"{bal} does not touch {into}")
+    room = tgt.get("room_id", tgt["id"])
+    base = str(room).split("/", 1)[0]
+    used = {str(n["id"]) for n in out["nodes"]}
+    k = 0
+    while f"{base}/nook{k}" in used:
+        k += 1
+    new = f"{base}/nook{k}"
+    b["label"], b["kind"], b["room_id"] = tgt.get("label"), "nook", room
+    dem = out.get("demands") or {}
+    d = dem.get(bal)
+    if d is not None:              # as absorb_hall: keep area_frac and the other keys
+        d.pop("max_short", None)
+        nd = label_demands(_node_label({"label": tgt.get("label")}))
+        nd["min_edge"] = nd["min_area"] = 0.0
+        d.update(nd)
+    for a in out.get("adjacencies") or []:
+        if {str(a["u"]), str(a["v"])} == {bal, into}:
+            a["connection"] = 2
+    _rename_node(out, bal, new)
+    out["dropped_balconies"] = list(out.get("dropped_balconies") or []) + [bal]   # balcony_frontage reads it
+    return _finish(spec, out, [{"kind": "balcony_dropped", "balcony": bal, "into": into, "id": new}])
+
+
 def connection_wall_problem(spec, plan, params):
     """Post-realisation check of a set_connection step. -> reason string, or None when the
     realised shared wall is long enough. Open between kitchen/living/dining needs
@@ -835,6 +907,26 @@ TOOLS = {
                         "room. Rejected: not a hallway node, not open to a living or dining room, "
                         "access_typed passed before and fails after."),
         "params": {"hall": {"type": "string", "required": True, "description": "hallway node id"}}},
+    "relocate_balcony": {
+        "fn": _relocate_balcony,
+        "internal": True,
+        "description": ("Move a balcony to the facade front of a host room in one step: a balcony-host "
+                        "wall on `axis` at split t, the balcony node to `pos`, its other links removed, "
+                        "a door to the host. Planned by the rule tier when balcony_frontage fails."),
+        "params": {"balcony": {"type": "string", "required": True, "description": "balcony node id"},
+                   "host": {"type": "string", "required": True, "description": "host node id"},
+                   "axis": {"type": "string", "enum": ["x", "y"], "required": True,
+                            "description": "axis of the balcony-host wall (x = vertical)"},
+                   "t": {"type": "number", "required": True, "description": "split t from the balcony node"},
+                   "pos": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2,
+                           "required": True, "description": "new balcony node position, Spec units"}}},
+    "drop_balcony": {
+        "fn": _drop_balcony,
+        "internal": True,
+        "description": ("No room can take the balcony: it joins the room it opens to as a nook. The "
+                        "programme check then reports the missing balcony."),
+        "params": {"balcony": {"type": "string", "required": True, "description": "balcony node id"},
+                   "into": {"type": "string", "required": True, "description": "the room it opens to"}}},
 }
 
 
@@ -853,6 +945,8 @@ def schemas():
     object {type, properties, required}."""
     out = []
     for name, t in TOOLS.items():
+        if t.get("internal"):      # rule-tier tools (relocate_balcony, drop_balcony): not for the agent
+            continue
         props = {k: {kk: vv for kk, vv in v.items() if kk != "required"}
                  for k, v in t["params"].items()}
         out.append({"name": name, "description": t["description"],
@@ -1108,6 +1202,50 @@ def _expand(fp, expand_nodes):
     return fp, False
 
 
+SHORT_EDGE_FRAC = 2.5e-4   # boundary edges shorter than this share of the extent are removed
+
+
+def clean_boundary(boundary, typed_edges=None):
+    """Remove near-zero boundary edges (Camilo 2026-11-27). A 1 mm step in a unit boundary made a
+    1 mm grid row along the facade: the room that owned it got a spike (its window ran under the
+    next room) and the balcony stopped 1 mm short of the facade (005 u2 r3). Each short edge goes by
+    dropping the corner that leaves its neighbour straight (collinear with the short edge); edge
+    types are renumbered. -> (boundary, typed_edges, removed corner indices of the input)."""
+    pts = [list(p) for p in boundary]
+    n0 = len(pts)
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    tol = SHORT_EDGE_FRAC * max(max(xs) - min(xs), max(ys) - min(ys), 1e-12)
+    types = {e.get("edge_index"): dict(e) for e in typed_edges or [] if e.get("edge_index") is not None}
+    idx = list(range(n0))            # input index of each remaining corner (edge i starts at corner i)
+    removed, changed = [], True
+    while changed and len(pts) > 3:
+        changed = False
+        n = len(pts)
+        for i in range(n):
+            a, b = pts[i], pts[(i + 1) % n]
+            if math.hypot(b[0] - a[0], b[1] - a[1]) >= tol:
+                continue
+            prev, nxt = pts[i - 1], pts[(i + 2) % n]
+            vert = abs(b[0] - a[0]) <= abs(b[1] - a[1])
+            prev_straight = abs(prev[0] - a[0]) < tol if vert else abs(prev[1] - a[1]) < tol
+            drop = i if prev_straight else (i + 1) % n   # drop a: edge i-1 runs on to b
+            removed.append(idx[drop])
+            del pts[drop]
+            del idx[drop]
+            changed = True
+            break
+    if not removed:
+        return boundary, typed_edges, []
+    new_types = []
+    for j, src in enumerate(idx):
+        e = types.get(src)
+        if e is not None:
+            e = dict(e)
+            e["edge_index"] = j
+            new_types.append(e)
+    return pts, (new_types if typed_edges is not None else None), removed
+
+
 def build_spec(base_inputs):
     """The Spec of the relative chain, as server._generate_plan builds it for realiser "relative":
     expand to nodes (default true), topology layer, describe, fit, walls attached
@@ -1125,6 +1263,7 @@ def build_spec(base_inputs):
     boundary = base_inputs["boundary"]
     entrance_point = base_inputs["entrance_point"]
     typed_edges = base_inputs.get("typed_edges")
+    boundary, typed_edges, _removed = clean_boundary(boundary, typed_edges)
     requirements = base_inputs.get("requirements")
     expand = base_inputs.get("expand_nodes")
     expand = True if expand is None else bool(expand)
@@ -1349,7 +1488,7 @@ def _summary(sensors):
 
 
 PIN_TOOLS = ("set_line", "set_t")          # line moves keep every cell with its owner
-UNPIN_TOOLS = ("move_node", "set_adjacency")  # node or topology moves let cells follow nodes again
+UNPIN_TOOLS = ("move_node", "set_adjacency", "relocate_balcony", "drop_balcony")  # cells follow nodes again
 
 
 def pin_cells(spec):
@@ -1373,7 +1512,7 @@ def unpin_cells(spec):
     return out
 
 
-def run_steps(base_inputs, steps):
+def run_steps(base_inputs, steps, access_guard=True):
     """Build the Spec, apply `steps` ([{tool, params}]) in order, realise after each.
     A rejected step stops the run and is logged with its reason. The returned state is the
     last accepted one.
@@ -1433,7 +1572,7 @@ def run_steps(base_inputs, steps):
                         "access_typed passed before the step and fails after it", "changes": [], "warnings": []})
             stopped = i
             break
-        why = access_regression(sensors, new_sensors)
+        why = access_regression(sensors, new_sensors) if access_guard else None
         if why:
             log.append({"step": i, "tool": tool, "params": params, "rejected": why,
                         "changes": [], "warnings": []})

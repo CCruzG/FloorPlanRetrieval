@@ -1045,6 +1045,16 @@ def check_kitchen_ratio(ctx):
         return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
                 "detail": "no kitchen or no living room — skipped"}
     ratio = kitchen / living
+    # An open kitchen (open to a living or dining room along >= 1.2 m, the min_room_size test) and
+    # that room are one space; the ratio does not apply to it (Camilo 2026-11-27).
+    groups = {}
+    for rid in ctx["poly_by_id"]:
+        if isinstance(rid, str) and "/" in rid:
+            groups.setdefault(rid.split("/", 1)[0], []).append(rid)
+    links = _open_kitchen_links(ctx, groups)
+    if links and all(_group_base(k) in links for k in kit_ids):
+        return {"ok": True, "failing_rooms": [], "margin": 0.0, "ratio": round(ratio, 4), "open_kitchen": True,
+                "detail": f"kitchen {kitchen:.1f} m² is open to the living area: one space, ratio not applied"}
     ok = ratio <= KITCHEN_LIVING_MAX_RATIO + 1e-6
     return {"ok": ok, "failing_rooms": [] if ok else kit_ids + liv_ids,
             "margin": round(KITCHEN_LIVING_MAX_RATIO - ratio, 4), "ratio": round(ratio, 4),
@@ -1489,25 +1499,39 @@ def check_balcony_frontage(ctx):
     (daylight and the programme judge it); a square one has no long side. Skipped without a target
     boundary or a balcony. failing_rooms = the balconies; margin = -(their count)."""
     lab = ctx["label_by_id"]
+    spec = ctx.get("spec") or {}
+    # A balcony that no room could take is not placed (drop_balcony): it fails here, so dropping a
+    # balcony never improves a unit (Camilo 2026-11-27).
+    dropped = [str(d) for d in spec.get("dropped_balconies") or []]
     bals = sorted((r for r, l in lab.items() if l == "balcony" and r in ctx["poly_by_id"]), key=str)
     tb = ctx.get("target_boundary")
     if not bals or not tb:
+        if dropped:
+            return {"ok": False, "failing_rooms": [], "margin": -float(len(dropped)), "dropped": dropped,
+                    "detail": f"balcony not placed: no room on the facade can take it ({', '.join(dropped)})"}
         return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
                 "detail": "no balcony or no target boundary — skipped"}
     k = ctx["mm"] / 1000.0
     # External edges from the boundary's own edge types (spec["edge_types"], aligned with the spec
     # boundary). room_edges drops contacts under the window width, so a narrow balcony's short side
     # on the facade was invisible there (005 u2 r3, 2026-11-27). room_edges stays the fallback.
-    spec = ctx.get("spec") or {}
     etypes, sb = spec.get("edge_types"), spec.get("boundary")
     if etypes and sb and len(etypes) == len(sb):
         tb = sb
     tb = [tuple(p) for p in tb]
+    # Zero-length edges (a repeated corner) are dropped with their types: such an edge took the
+    # contact of the real edge after it, and a short side on the facade went unseen (005 u2 r3).
+    keep = [i for i in range(len(tb)) if tb[i] != tb[(i + 1) % len(tb)]]
+    if etypes and len(etypes) == len(tb):
+        etypes = [etypes[i] for i in keep]
+    tb = [tb[i] for i in keep]
     n = len(tb)
     eps = boundary_eps(tb)
     ext_all = ({i for i, t in enumerate(etypes) if t == "external"}
                if etypes and len(etypes) == n else None)
     failing, notes = [], []
+    if dropped:
+        notes.append(f"balcony not placed: no room on the facade can take it ({', '.join(dropped)})")
     for b in bals:
         poly = ctx["poly_by_id"][b]
         xs, ys = [p[0] for p in poly], [p[1] for p in poly]
@@ -1531,7 +1555,7 @@ def check_balcony_frontage(ctx):
         if short_on and not long_on:
             failing.append(b)
             notes.append(f"{_nm(ctx, b)} ({max(w, h):.1f} x {min(w, h):.1f} m) touches the facade by a short side only")
-    ok = not failing
+    ok = not failing and not dropped
     return {"ok": ok, "failing_rooms": failing, "margin": -float(len(failing)),
             "detail": "every balcony has its longest side on the facade or no facade contact" if ok else "; ".join(notes)}
 

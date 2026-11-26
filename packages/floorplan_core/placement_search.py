@@ -292,6 +292,33 @@ def _open_moves(state):
     return out
 
 
+def _kitchen_ratio_open_moves(state):
+    """kitchen_ratio fails (Camilo 2026-11-27): open the kitchen to each living or dining node it is
+    adjacent to by a wall or door; an open kitchen and its living room are one space."""
+    spec = state["spec"]
+    fail, _, _ = _failing(state)
+    if not fail.get("kitchen_ratio"):
+        return []
+    room_of = _room_of(spec)
+    rn = _room_nodes(spec)
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    out, seen = [], set()
+    for e in spec.get("adjacencies") or []:
+        if e.get("connection") == 2:
+            continue
+        u, v = str(e["u"]), str(e["v"])
+        for a, b in ((u, v), (v, u)):
+            na, nb = nodes.get(a), nodes.get(b)
+            ra, rb = rn.get(room_of.get(a)), rn.get(room_of.get(b))
+            if None in (na, nb, ra, rb) or _label(ra) != "kitchen" or _label(rb) not in JOIN_PARTNERS:
+                continue
+            key = (min(u, v), max(u, v))
+            if key not in seen:
+                seen.add(key)
+                out.append({"tool": "set_connection", "params": {"u": key[0], "v": key[1], "type": "open"}})
+    return out
+
+
 def _conn_map(spec):
     conn = {}
     for e in spec.get("adjacencies") or []:
@@ -759,6 +786,7 @@ def _tagged_moves(state):
             + [(m, False) for m in _swap_moves(state)] + [(m, False) for m in _line_moves(state)]
             + [(m, False) for m in _area_line_moves(state)]
             + [(m, False) for m in _open_moves(state)]
+            + [(m, False) for m in _kitchen_ratio_open_moves(state)]
             + [(m, True) for m in _kitchen_open_moves(state)]
             + [(m, False) for m in _hall_width_moves(state)]
             + [(m, False) for m in _cell_moves(state)])

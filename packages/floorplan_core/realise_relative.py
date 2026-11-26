@@ -283,8 +283,23 @@ def realise(spec, options=None):
         if not cells:
             dropped.append(n["id"])
             continue
-        merged = unary_union([sbox(xs[i], ys[j], xs[i + 1], ys[j + 1]) for i, j in sorted(cells)])
+        # Cells that collapsed to (almost) zero width or height are left out: a 0-height cell gave the
+        # room a spike along the facade and its window was drawn under the next room (005 u2 r3,
+        # 2026-11-27). Tolerance: 1e-4 of the plan extent (about 2 mm on a 20 m unit).
+        thin = 1e-4 * max(xs[-1] - xs[0], ys[-1] - ys[0])
+        boxes = [sbox(xs[i], ys[j], xs[i + 1], ys[j + 1]) for i, j in sorted(cells)
+                 if xs[i + 1] - xs[i] > thin and ys[j + 1] - ys[j] > thin]
+        if not boxes:
+            dropped.append(n["id"])
+            continue
+        merged = unary_union(boxes)
         geom = merged.intersection(bpoly) if clip_needed else merged
+        # Zero-width spikes (clipping along a repeated boundary corner) come out by an opening:
+        # shrink by `thin`, grow back with mitred corners. Areas and rectangular corners stay.
+        if not geom.is_empty:
+            opened = geom.buffer(-thin, join_style=2).buffer(thin, join_style=2)
+            if not opened.is_empty and abs(opened.area - geom.area) <= 1e-3 * geom.area:
+                geom = opened
         if geom.is_empty or geom.area < 1e-9 * (bbox_area or 1.0):
             dropped.append(n["id"])
             continue
