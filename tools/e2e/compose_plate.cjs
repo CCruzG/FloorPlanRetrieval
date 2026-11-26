@@ -121,7 +121,7 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       await sleep(1500);
       await page.click('#tab-fp');
       await page.waitForSelector('#fpl-section', { state: 'visible', timeout: 5000 });
-      await page.click('#hud-head');
+      if (await page.isVisible('#hud-head')) await page.click('#hud-head'); // the floating HUD is hidden since the UI style pass
       await sleep(200);
       await page.waitForSelector('.fpl-row', { timeout: 5000 });
       await page.click(`.fpl-row[data-id="${pid}"] .fpl-load`);
@@ -129,6 +129,7 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       for (const [t, v] of [['1B1b', '1'], ['2B1b', '1'], ['2B2b', '1'], ['3B2b', '1']]) await page.fill(`#fpl-mix-${t}`, v);
       const bv0 = await page.textContent('#s-bv');
       asmRes = null;
+      await page.check('#fpl-layout-rows'); // rows layout (the UI default is circulation first)
       await page.click('#fpl-btn-assemble');
       for (let i = 0; i < 100 && !asmRes; i++) await sleep(100);
       await sleep(500);
