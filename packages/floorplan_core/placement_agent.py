@@ -21,7 +21,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p8"
+PROMPT_VERSION = "p9"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -63,11 +63,13 @@ Tools. Each call is one step. A rejected step changes nothing; you may try anoth
 - set_adjacency: adds or removes one adjacency. It sets no connection type. The entry room keeps at least one adjacency.
 - set_connection: changes the type (wall, door, open) of an existing adjacency. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
 - assign_cell: gives one grid cell from a neighbour to a room that is too small or too narrow. Use it when a neighbour has area to spare, or when the room is L-shaped and a cell fills it. The digest lists the cells. Prefer a cell that leaves both rooms rectangular.
+- move_node_to_cell: moves a node to a grid cell that holds no node (the digest lists them). The node goes to the cell centre and its room keeps only that cell; its other cells go to a neighbouring room (freed_to, else the smallest failing room, else the longest shared edge). Lines keep their coordinates. Adjacencies are rebuilt from contact: a kept pair keeps its type, a new contact is a wall, so open it with set_connection. Not for the entry room or a room of several nodes. A move that cuts a room off (walk, reachability) is rejected: set the doors first, and give a room back cells with assign_cell. Use it when a room sits in the wrong place and lines cannot fix it.
+- split_cell: adds a free line through one cell (axis x = vertical at x = at_m metres, y = horizontal), at least 0.9 m from both sides of the cell. It crosses the whole plan; every cell it crosses splits in two and each half keeps its owner. to = a neighbour that takes the half without a node. Use it to give a room a narrower strip, then move the line with set_line.
 - undo_last: drops your last accepted step. It cannot drop the rule's steps.
 - restore: goes back to a saved state: before_fix (the plan before Fix placement), after_fix (the plan you started from) or best (the best state so far: more checks pass than after_fix, none newly failing, no room size worse; else after_fix). Use it to start a different sequence.
 - finish: ends the run with status solved, stuck or needs_topology and a reason. The harness checks a solved claim. A failing check, or a room margin under 0.10 m, marks the claim false.
 
-Depth. The harness refuses finish with needs_topology or stuck until you have tried two different sequences, at least one that swaps rooms or moves a node and then moves a line. The refusal names what is untried. At most two refusals. A solved claim with a room under 0.10 m gets one refusal. At the end the harness keeps the best state; if none beats the plan after the fix, that plan stays.
+Depth. The harness refuses finish with needs_topology or stuck until you have tried two different sequences, at least one that swaps rooms or moves a node (move_node or move_node_to_cell) and then moves a line. The refusal names what is untried. At most two refusals. A solved claim with a room under 0.10 m gets one refusal. At the end the harness keeps the best state; if none beats the plan after the fix, that plan stays.
 
 Every call needs a why: one sentence.
 
@@ -451,8 +453,8 @@ class Session:
             self.terminals.append(seq)
 
     def _depth_problem(self):
-        """None when two different sequences were tried, one with swap_rooms or move_node followed
-        by set_line; else the sentence that names what is untried."""
+        """None when two different sequences were tried, one with swap_rooms, move_node or
+        move_node_to_cell followed by set_line; else the sentence that names what is untried."""
         seqs = list(self.terminals)
         cur = tuple(self._sig(x) for x in self._agent_steps())
         if cur and cur not in seqs:
@@ -461,14 +463,14 @@ class Session:
         for seq in seqs:
             tools = [json.loads(x)["tool"] for x in seq]
             for i, t in enumerate(tools):
-                if t in ("swap_rooms", "move_node") and "set_line" in tools[i + 1:]:
+                if t in ("swap_rooms", "move_node", "move_node_to_cell") and "set_line" in tools[i + 1:]:
                     deep = True
         miss = []
         if len(seqs) < 2:
             miss.append(f"{len(seqs)} sequence(s) tried; a second, different sequence is untried "
                         f"(undo_last or restore, then another set of steps)")
         if not deep:
-            miss.append("no sequence with swap_rooms or move_node followed by set_line")
+            miss.append("no sequence with swap_rooms, move_node or move_node_to_cell followed by set_line")
         return "; ".join(miss) or None
 
     def new_turn(self, text="", stop_reason=None, tool_calls=None):

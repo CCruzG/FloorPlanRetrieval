@@ -183,7 +183,7 @@ def test_needs_topology_is_refused_until_two_sequences_with_a_swap_and_line(afte
     assert [r["kind"] for r in tr["refusals"]] == ["depth", "depth"]
     first = _results(m.calls[1])[0]
     assert first["is_error"] and "Untried" in str(first["content"]) and "second" in str(first["content"])
-    assert "swap_rooms or move_node followed by set_line" in str(_results(m.calls[3])[0]["content"])
+    assert "move_node_to_cell followed by set_line" in str(_results(m.calls[3])[0]["content"])
     assert tr["turns"][-1]["results"][0]["accepted"] is True
 
 

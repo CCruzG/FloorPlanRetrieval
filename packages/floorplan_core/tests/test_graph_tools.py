@@ -403,7 +403,8 @@ def test_unknown_tool_and_bad_params():
 def test_schemas():
     sc = schemas()
     assert {t["name"] for t in sc} == {"move_node", "set_t", "set_line", "swap_rooms", "set_adjacency",
-                                      "set_connection", "assign_cell", "slide_entrance", "absorb_hall"}
+                                      "set_connection", "assign_cell", "move_node_to_cell", "split_cell", "slide_entrance",
+                                      "absorb_hall"}
     for t in sc:
         assert t["description"] and t["params"]["properties"] and t["params"]["required"]
 
