@@ -2430,6 +2430,21 @@ def compose_plate_massing():
 # -- project file (2026-11-26): save and open as a downloaded JSON file. Wiring only; the
 # brain is packages/floor_plate_design/project_file.py. ---------------------------------------
 
+@app.route("/project/save", methods=["POST"])
+def project_save():
+    """Body: {plate, record?, building?, steps?, agent_runs?}. Response: the project dict
+    (project_file.to_project) with app_commit and saved_at. The browser downloads it as a file."""
+    from packages.floor_plate_design import project_file
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("plate"), dict):
+        return jsonify({"error": "plate required"}), 400
+    rec = body.get("record")
+    if rec is not None and not isinstance(rec, dict):
+        return jsonify({"error": "record must be an object"}), 400
+    return jsonify(project_file.to_project(body["plate"], rec, body.get("building"), body.get("steps"),
+                                           body.get("agent_runs"), app_commit=APP_COMMIT))
+
+
 @app.route("/project/validate", methods=["POST"])
 def project_validate():
     """Body: {project} (the parsed file). Response: {status:"ok", plate, assembler, building, steps,

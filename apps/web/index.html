@@ -465,6 +465,10 @@ body[data-tab="2d"] #right-panel { width:300px; }
   </div>
   <div class="spacer"></div>
   <div class="hdr-right">
+    <span id="project-status" style="font:11px var(--mono);color:var(--muted);max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="project file status"></span>
+    <button type="button" class="clear-btn" id="btn-open-project" style="margin:0;width:auto;padding:4px 8px" title="open a saved project file (.p44.json)">Open project</button>
+    <button type="button" class="clear-btn" id="btn-save-project" style="margin:0;width:auto;padding:4px 8px" title="save the plate and everything derived from it as a file (Ctrl/Cmd+S)">Save project</button>
+    <input type="file" id="project-file" accept=".json,application/json" style="display:none">
     <span id="hdr-status">load index to begin</span>
     <span id="theme-seg" class="seg" title="light or dark"><button type="button" id="theme-light" aria-pressed="true">light</button><button type="button" id="theme-dark" aria-pressed="false">dark</button></span>
     <span id="dev-seg" class="seg" title="demo shows the demo path only; dev shows every tool"><button type="button" id="dev-off" aria-pressed="true">demo</button><button type="button" id="dev-on" aria-pressed="false">dev</button></span>

@@ -98,9 +98,8 @@ def test_sample_replay_same_and_older_version_detected():
     d = sample()
     out = PF.from_project(d)
     units = {u["id"]: u for u in out["record"]["assembler"]["units"]}
-    placed = [uid for uid, s in out["record"]["slots"].items() if s["status"] == "placed"]
-    if not placed:
-        pytest.skip("sample has no placed slot")
+    placed = [uid for uid, s in out["record"]["slots"].items() if s["status"] in ("placed", "edited") and (s.get("placement") or {}).get("steps")]
+    assert placed, "sample has no slot with placement steps"
     uid = placed[0]
     slot = out["record"]["slots"][uid]
     assert PF.replay_slot(units[uid], slot)["status"] == "same"

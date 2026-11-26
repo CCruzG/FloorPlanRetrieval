@@ -14,6 +14,7 @@ const API_ROUTES = [
   "/config",
   "/assemble_floor_plate",
   "/compose_plate",
+  "/project",
   "/retrieve",
   "/fit",
   "/fit_schema",
