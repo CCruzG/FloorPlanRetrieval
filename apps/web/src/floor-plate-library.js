@@ -43,6 +43,7 @@ export function createFloorPlateLibrary({
   // packages/floor_plate_design/compose.py), the units of the last assemble, the unit open in
   // the Unit tab, and the plate outline to restore when the Floor plate tab shows again.
   let composed=null;
+  let assembledRes=null;   // the last assembler result: the plate record's `assembler` when a unit is generated alone
   let assembledUnits=[];
   let selectedUnit=null;   // id of the unit selected on the plate (cyan halo); kept across tab switches
   let activeUnit=null;
@@ -380,10 +381,11 @@ export function createFloorPlateLibrary({
     const dis=(n,v)=>set(STEP_BTN[n],(b)=>{if(b.disabled!==v)b.disabled=v;});
     dis(1,stepState[1]==='running');
     dis(2,!assembledUnits.length||stepState[2]==='running');
-    dis(3,!composed||stepState[3]==='running');
-    dis(4,!composed||stepState[4]==='running');
-    set('fpl-build-wrap',(e)=>{const v=composed?'flex':'none';if(e.style.display!==v)e.style.display=v;});
-    set('fpl-btn-export',(e)=>{const v=composed?'':'none';if(e.style.display!==v)e.style.display=v;});
+    const any=!!composed&&Object.values(composed.slots||{}).some((x)=>['generated','edited','placed'].includes(x.status));   // pending slots (units not generated yet) do not count
+    dis(3,!any||stepState[3]==='running');
+    dis(4,!any||stepState[4]==='running');
+    set('fpl-build-wrap',(e)=>{const v=any?'flex':'none';if(e.style.display!==v)e.style.display=v;});
+    set('fpl-btn-export',(e)=>{const v=any?'':'none';if(e.style.display!==v)e.style.display=v;});
     set('fpl-btn-next',(b)=>{
       const label=STEP_NAMES[cur];
       const hint=$('fpl-next-hint');
@@ -463,6 +465,7 @@ export function createFloorPlateLibrary({
     activeUnit=u.id;
     const fxs=$('unit-fix-status');
     if(fxs)fxs.textContent='';
+    ensureComposed();   // a plate that was only assembled gets pending slots, so a unit generated alone has a slot to write to
     const slot=composed?.slots?.[u.id];
     if(slot){
       enterSlot?.(slot);
@@ -477,8 +480,26 @@ export function createFloorPlateLibrary({
   // ── plate composition: generate all, drill-down return, export ────────────
   const SLOT_DONE=['generated','failed','edited','placed'];
 
+  // Plate record with a pending slot per assembled unit (what /compose_plate returns before any unit is
+  // generated). Lets a unit be generated, fixed and returned alone; "generate all units" replaces it.
+  function ensureComposed(){
+    if(composed||!assembledRes||!assembledUnits.length)return;
+    const balcony=!!$('fpl-chk-balcony')?.checked;
+    const slots={};
+    assembledUnits.forEach((u)=>{
+      const t=String(u.type||'');
+      slots[String(u.id)]={unit_id:String(u.id),requirements:{bedrooms:/^\d/.test(t)?parseInt(t[0],10):1,bathrooms:1,balcony},
+        candidates:[],chosen:null,plan:null,options:{},sensors:null,status:'pending',error:null,placement:null};
+    });
+    const ent=getState().entrance;
+    composed={assembler:assembledRes,
+      options:{expand_nodes:true,source_grid:true,realiser:$('fpl-sel-realiser')?.value||'relative',balcony,
+        ...(ent?{main_entrance_m:[ent.x*METRES_PER_UNIT,ent.y*METRES_PER_UNIT]}:{})},
+      created:new Date().toISOString(),slots};
+  }
+
   function resetComposition(){
-    composed=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
+    composed=null;assembledRes=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
     setComposedView?.(null);
     showBuilding?.(null);
     [2,3,4].forEach((n)=>setStep(n,'not run'));
@@ -1043,6 +1064,7 @@ export function createFloorPlateLibrary({
       }
       loadAssembled(res);
       assembledUnits=res.units||[];
+      assembledRes=res;
       if(selectedUnit&&!assembledUnits.some((u)=>u.id===selectedUnit))selectedUnit=null;
       const counts=MIX_TYPES.filter((t)=>(m.achieved_counts||{})[t]).map((t)=>`${m.achieved_counts[t]}×${t}`).join(' ');
       showAssembleResult(
