@@ -8,7 +8,7 @@ ordered by id. Open components use the id-prefix groups the sensors use (nodes `
 """
 from . import graph_tools as G  # noqa: F401  (observation shape owner)
 
-DIGEST_VERSION = "d4"
+DIGEST_VERSION = "d5"
 EPS = 1e-6
 MARGIN_M = 0.10  # limit margin over the min edge (m): where another room falls to the check margin
 TARGET_M = 0.11  # target margin (m): 0.01 m over the check, since the bbox estimate can land ~2 mm short (2026-11-20)
@@ -159,10 +159,15 @@ def donor_cells(obs, rid):
                   key=lambda kc: (kc[1]["area_m2"], kc[0]))
 
 
-def observe_digest(obs, handover=None, spec=None, start_circ_m2=None):
+def observe_digest(obs, handover=None, spec=None, start_circ_m2=None, requirements=None):
+    """`requirements` ({bedrooms, bathrooms, ...}, optional) adds the programme audit
+    (placement_audit) as the first section; needs `spec`."""
     rooms = obs["rooms"]
     sens = obs["sensors"]
     L = []
+    if requirements is not None and spec is not None:
+        from .placement_audit import audit_text, programme_audit
+        L.append(audit_text(programme_audit(obs, spec, requirements)))
     failing_checks = [c["sensor"] for c in sens["failing"]]
     L.append(f"STATE sensors {sens['passed']}/{sens['total']} passed; gates_pass "
              f"{str(bool(sens['gates_pass'])).lower()}; failing: "
