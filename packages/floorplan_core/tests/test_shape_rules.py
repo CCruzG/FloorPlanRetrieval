@@ -119,14 +119,25 @@ def test_hall_arm_and_bedroom_of_one_room_not_opened():
     assert edges[0]["connection"] == 0
 
 
-def test_explicit_living_wall_kept_by_realiser_and_failed_by_sensor():
+def test_explicit_living_wall_and_door_opened_by_realiser():
     rooms = [{"id": "A", "type": "living"}, {"id": "B", "type": "living"}]
-    edges, _ = reconcile_edges({P(("A", "B"))}, [{"u": "A", "v": "B", "connection": 0, "separation": "wall"}], rooms)
-    assert edges[0]["connection"] == 0
-    plan = {"rooms": [{"id": "A", "type": "living", "polygon": _rect(0, 0, 3, 3)},
-                      {"id": "B", "type": "living", "polygon": _rect(3, 0, 6, 3)}], "edges": edges}
-    r = TS.check_common_walls(TS._build_ctx(plan, {}, None, spec={"mm_per_unit": MM}))
-    assert not r["ok"] and sorted(r["pairs"][0]) == ["A", "B"]
+    for src in ({"u": "A", "v": "B", "connection": 0, "separation": "wall"},
+                {"u": "A", "v": "B", "connection": 1, "separation": "door"}):
+        edges, rep = reconcile_edges({P(("A", "B"))}, [src], rooms)
+        assert edges[0]["connection"] == 2 and edges[0]["separation"] == "open"
+        assert rep["dropped_connections"] == []
+
+
+def test_common_walls_fails_wall_and_door_between_living_parts():
+    for e in ({"u": "A", "v": "B", "connection": 0, "separation": "wall"},
+              {"u": "A", "v": "B", "connection": 1, "separation": "door"},
+              {"u": "A", "v": "B", "connection": 1}):
+        plan = {"rooms": [{"id": "A", "type": "living", "polygon": _rect(0, 0, 3, 3)},
+                          {"id": "B", "type": "living", "polygon": _rect(3, 0, 6, 3)}], "edges": [e]}
+        r = TS.check_common_walls(TS._build_ctx(plan, {}, None, spec={"mm_per_unit": MM}))
+        assert not r["ok"] and sorted(r["pairs"][0]) == ["A", "B"]
+    plan["edges"] = [{"u": "A", "v": "B", "connection": 2, "separation": "open"}]
+    assert TS.check_common_walls(TS._build_ctx(plan, {}, None, spec={"mm_per_unit": MM}))["ok"]
 
 
 def test_common_walls_in_registry_as_hard_geometric():
@@ -147,3 +158,22 @@ def test_liv_fixture_three_living_nodes():
     edges, _ = reconcile_edges(adj, plan["edges"], rooms)
     fixed = dict(plan, edges=edges)
     assert TS.check_common_walls(TS._build_ctx(fixed, {}, None, spec={"mm_per_unit": d["mm"]}))["ok"]
+
+
+def _living_pairs(edges, plan):
+    kind = {x["id"]: x["type"] for x in plan["rooms"]}
+    return [e for e in edges if "/" in f"{e['u']}{e['v']}" and e["u"].split("/")[0] == e["v"].split("/")[0]
+            and "hallway" not in (kind[e["u"]], kind[e["v"]])]
+
+
+def test_liv_fixture_all_living_connections_open_after_realiser():
+    for name, walls in (("liv_three_nodes_plan.json", 2), ("liv_door_between_parts_plan.json", 2)):
+        d = json.loads((DATA / name).read_text())
+        plan = d["plan"]
+        ctx = lambda p: TS._build_ctx(p, {}, None, spec={"mm_per_unit": d["mm"]})        # noqa: E731
+        assert len(TS.check_common_walls(ctx(plan))["pairs"]) == walls
+        rooms = [{"id": x["id"], "type": x["type"]} for x in plan["rooms"]]
+        edges, _ = reconcile_edges({P((e["u"], e["v"])) for e in plan["edges"]}, plan["edges"], rooms)
+        pairs = _living_pairs(edges, plan)
+        assert pairs and all(e["connection"] == 2 and e.get("separation") == "open" for e in pairs)
+        assert TS.check_common_walls(ctx(dict(plan, edges=edges)))["ok"]

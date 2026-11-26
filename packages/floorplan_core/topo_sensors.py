@@ -1578,8 +1578,9 @@ def _same_area_pair(ctx, u, v):
 
 
 def check_common_walls(ctx):
-    """No wall is drawn between two nodes of one room or between two living rooms. An edge counts as
-    a wall when it is not open and not a door (separation / wall_type authoritative, else connection 0).
+    """No wall and no door between two nodes of one room or between two living rooms: the area is open
+    (Camilo 2026-11-26). An edge counts as open only when separation / wall_type says open, else
+    connection 2.
     Dining is not covered (undecided). failing_rooms = both rooms of each wall; `pairs` = [u, v]."""
     pairs, bad = [], []
     for e in ctx["plan"].get("edges") or []:
@@ -1587,14 +1588,15 @@ def check_common_walls(ctx):
         if u is None or v is None or not _same_area_pair(ctx, u, v):
             continue
         t = e.get("separation") or e.get("wall_type")
-        wall = (t == "wall") if t in ("wall", "door", "open") else (e.get("connection") not in (1, 2) and e.get("open") is not True)
+        opened = (t == "open") if t in ("wall", "door", "open") else (e.get("connection") == 2 or e.get("open") is True)
+        wall = not opened
         if wall:
             pairs.append([u, v])
             bad += [r for r in (u, v) if r not in bad]
     ok = not pairs
     return {"ok": ok, "failing_rooms": bad, "margin": -float(len(pairs)), "pairs": pairs,
-            "detail": "no wall inside a living area" if ok else
-            "wall inside one living area: " + "; ".join(f"{_nm(ctx, u)} | {_nm(ctx, v)}" for u, v in pairs)}
+            "detail": "no wall or door inside a living area" if ok else
+            "wall or door inside one living area: " + "; ".join(f"{_nm(ctx, u)} | {_nm(ctx, v)}" for u, v in pairs)}
 
 
 def check_walk(ctx):

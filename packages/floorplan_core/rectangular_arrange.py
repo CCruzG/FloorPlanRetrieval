@@ -682,10 +682,14 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
             continue
         u, v = tuple(pair)
         src = conn_by_pair.get(pair)
-        if src is not None:
+        if _same_area_pair(u, v):                             # one living area: always open, door and Spec wall included
+            edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
+            if src is not None:
+                preserved += 1
+        elif src is not None:
             edges.append(dict(src))                           # connection survived — carry verbatim
             preserved += 1
-        elif ((_hall_open_pair(u, v) or _same_area_pair(u, v))
+        elif (_hall_open_pair(u, v)
               and (pair not in explicit_wall or (_is_circ(u) and _is_circ(v)))):
             edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
         else:
