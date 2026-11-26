@@ -261,7 +261,7 @@ def apply_agent(slot: C.Slot, base: Dict[str, Any], tr: Dict[str, Any]) -> C.Slo
         pl["agent"] = C._jsonable(info)
         slot.placement = pl
         return slot
-    state = G.run_steps(base, tr["steps"])
+    state = G.run_steps(base, tr["steps"], access_guard=False)       # agent pass: guarded per sequence, not per step
     if state["stopped_at"] is not None:
         raise ValueError("the agent's steps do not rebuild on this unit")
     plan = dict(state["plan"])

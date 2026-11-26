@@ -2351,7 +2351,7 @@ def compose_plate_agent():
         tr = _json.loads(f.read_text())
         if not isinstance(tr.get("agent_pass"), dict) or not isinstance(tr.get("steps"), list):
             return jsonify({"error": "not an agent-pass recording"}), 400
-        st = graph_tools.run_steps(base, tr["steps"])
+        st = graph_tools.run_steps(base, tr["steps"], access_guard=False)
         if st["stopped_at"] is not None:
             return jsonify({"error": "the recording does not rebuild on this unit (a different plan)"}), 400
         tr["transcript_path"] = str(f)
@@ -2385,7 +2385,7 @@ def compose_plate_agent():
                sensors_after_fix=apx.get("sensors_after_fix"), model=tr.get("model"),
                n_steps=len(tr.get("steps") or []) - tr.get("n_rule_steps", 0),
                finish=tr.get("finish"), replayed=(mode == "replay"), refusals=tr.get("refusals") or [],
-               rooms_under_margin=placement_agent.margin_note(graph_tools.run_steps(base, tr["steps"])),
+               rooms_under_margin=placement_agent.margin_note(graph_tools.run_steps(base, tr["steps"], access_guard=False)),
                recorded_wall_s=tr.get("wall_time_s"),
                stages={"context_s": round(t_ctx, 2), "start_s": apx.get("start_s"),
                        "cli_total_s": cli.get("wall_s"),

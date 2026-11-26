@@ -31,7 +31,7 @@ def fake_session(monkeypatch):
         S.after_fix_steps = [{"i": 0}]
         S.cands = [([{"i": 0}] + [{"i": k} for k in range(1, c[0] + 1)], c[1]) + tuple(c[2:]) for c in cands]
         monkeypatch.setattr(A, "_summary", lambda x: x)
-        monkeypatch.setattr(A.G, "run_steps", lambda base, steps: {"sensors": "rebuilt"})
+        monkeypatch.setattr(A.G, "run_steps", lambda base, steps, **k: {"sensors": "rebuilt"})
         return S
     return make
 
@@ -236,3 +236,39 @@ def test_rooms_under_margin_note_in_the_transcript(after_fix, monkeypatch):
     tr = A.run(inp, Scripted([finish("stuck", "x")]), with_image=False,
                agent_pass={"start_steps": steps, "enforce_depth": False})
     assert isinstance(tr["agent_pass"]["rooms_under_margin"], dict)
+
+
+def _st(reach_ok, rooms=()):
+    return {"sensors": {"checks": [{"sensor": "walk", "ok": True, "failing_rooms": []},
+                                   {"sensor": "reachability", "ok": reach_ok, "failing_rooms": list(rooms)}]}}
+
+
+def test_sequence_end_reverts_a_room_that_lost_access():
+    """Camilo 2026-11-26: the agent pass judges access at the end of a sequence, not per step."""
+    S = A.Session({}, with_image=False, agent_pass={"start_steps": []})
+    S.steps = [{"i": 0}]
+    S.state = _st(True)
+    S._begin_sequence()
+    S.steps += [{"i": 1}, {"i": 2}]
+    S.state = _st(False, ["r_1"])
+    msg = S._end_sequence()
+    assert "reverted" in msg and "r_1" in msg
+    assert S.steps == [{"i": 0}] and S.state["sensors"]["checks"][1]["ok"]
+    assert S.tr["sequence_reverts"][0]["dropped_steps"] == 2
+
+
+def test_sequence_end_keeps_a_room_that_failed_at_the_start():
+    S = A.Session({}, with_image=False, agent_pass={"start_steps": []})
+    S.steps, S.state = [{"i": 0}], _st(False, ["r_1"])
+    S._begin_sequence()
+    S.steps += [{"i": 1}]
+    assert S._end_sequence() is None and len(S.steps) == 2
+
+
+def test_agent_pass_runs_unguarded_per_step_and_search_keeps_the_guard(monkeypatch):
+    seen = []
+    monkeypatch.setattr(A.G, "run_steps", lambda base, steps, access_guard=True: seen.append(access_guard) or {})
+    A.Session({}, with_image=False, agent_pass={"start_steps": []})._run([])
+    A.Session({}, with_image=False)._run([])
+    assert seen == [False, True]
+    assert "check" in {t["name"] for t in A._tools()}

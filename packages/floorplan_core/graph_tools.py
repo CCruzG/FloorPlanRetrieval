@@ -1741,10 +1741,12 @@ def _summary(sensors):
                         for c in sensors["checks"] if not c["ok"]]}
 
 
-def run_steps(base_inputs, steps):
+def run_steps(base_inputs, steps, access_guard=True):
     """Build the Spec, apply `steps` ([{tool, params}]) in order, realise after each.
     A rejected step stops the run and is logged with its reason. The returned state is the
-    last accepted one.
+    last accepted one. `access_guard` (default on: the search and the rule) rejects a step that
+    strands a room; the agent pass turns it off and judges the state at the end of a sequence
+    (placement_agent.Session).
     -> {spec, plan, sensors, room_edges, observation, log, initial, stopped_at, options,
         resolved_types, warnings, connections_applied}"""
     base = build_spec(base_inputs)
@@ -1800,7 +1802,7 @@ def run_steps(base_inputs, steps):
                         "access_typed passed before the step and fails after it", "changes": [], "warnings": []})
             stopped = i
             break
-        why = access_regression(sensors, new_sensors)
+        why = access_regression(sensors, new_sensors) if access_guard else None
         if why:
             log.append({"step": i, "tool": tool, "params": params, "rejected": why,
                         "changes": [], "warnings": []})

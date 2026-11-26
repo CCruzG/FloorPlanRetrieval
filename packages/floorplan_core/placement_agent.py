@@ -21,7 +21,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p9"
+PROMPT_VERSION = "p10"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -40,7 +40,7 @@ Goal, in order:
 6. Use the fewest steps.
 7. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
 
-Checks are judged when you finish, not after each step. A step may break a check if a later step repairs it. A swap_rooms that leaves a room too small is a valid first step: it then appears as failing, with line targets for set_line. If you propose a swap or a combination of tools as the fix, try it before you stop. Stop with needs_topology only when no sequence of the tools can work, and say which sequences you tried.
+Checks are judged when you finish, not after each step. A step may break a check if a later step repairs it. Access is judged per sequence: the steps between two of finish, restore, undo_last and check (the first starts at your start state). Inside a sequence a step may leave a room unreachable (walk, reachability), for example a move made before the door that serves the new place. At its end, any room that was reachable at its start and is not now drops the whole sequence, and the harness says why. Repair access before you end a sequence. A swap_rooms that leaves a room too small is a valid first step: it then appears as failing, with line targets for set_line. If you propose a swap or a combination of tools as the fix, try it before you stop. Stop with needs_topology only when no sequence of the tools can work, and say which sequences you tried.
 
 Sensors (all judge the realised plan):
 - programme: every room of the retrieved plan is still there.
@@ -53,18 +53,19 @@ Sensors (all judge the realised plan):
 - kitchen_ratio: the kitchen's area is at most 0.5 of the living room's (hall arms of the living room included). Swapping kitchen and living labels does not fix a small kitchen.
 - kitchen_access: no bedroom, study or bathroom has a door or open edge onto a kitchen. Fix: a door to an adjacent hallway or living room, then wall for the kitchen door (set_connection, twice).
 - node_in_room (soft): each node lies inside its own room.
-Min side in the observation is the shorter bounding box side. The sensor uses the fitted square, so this is a guide. Read the failing checks first.
+Min side in the observation is a guide; the sensor uses the fitted square. Read the failing checks first.
 
 Tools. Each call is one step. A rejected step changes nothing; you may try another. A step that drops a room, or pushes a node out of its own room, is rejected. Positions and wall coordinates are in Spec units; metres = units times m_per_unit.
 - move_node: moves one node inside the boundary. Walls keep their t and follow the node. Boundary, adjacencies, labels and other nodes stay.
-- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives each candidate line's coordinate, allowed range, target for the failing room and limits for the other rooms (bbox estimates). Pick a value from them in one step. Do not probe with small moves. The sensor is the verdict.
+- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives each candidate line's coordinate, allowed range, target for the failing room and limits for the other rooms (bbox estimates). Pick a value from them in one step.
 - set_t: sets t of one wall. Only for a single wall. The wall keeps its axis and stays between its two nodes (t from 0.02 to 0.98). Nodes do not move. Walls of one line sit at one coordinate.
 - swap_rooms: exchanges the labels of two rooms. Ids, positions, adjacencies and walls stay. Hallway and storage nodes keep their labels. Minimums follow the new label. A bedroom or bathroom label turns open edges into doors; each door needs a shared wall of at least 0.9 m.
 - set_adjacency: adds or removes one adjacency. It sets no connection type. The entry room keeps at least one adjacency.
 - set_connection: changes the type (wall, door, open) of an existing adjacency. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
 - assign_cell: gives one grid cell from a neighbour to a room that is too small or too narrow. Use it when a neighbour has area to spare, or when the room is L-shaped and a cell fills it. The digest lists the cells. Prefer a cell that leaves both rooms rectangular.
-- move_node_to_cell: moves a node to a grid cell that holds no node (the digest lists them). The node goes to the cell centre and its room keeps only that cell; its other cells go to a neighbouring room (freed_to, else the smallest failing room, else the longest shared edge). Lines keep their coordinates. Adjacencies are rebuilt from contact: a kept pair keeps its type, a new contact is a wall, so open it with set_connection. Not for the entry room or a room of several nodes. A move that cuts a room off (walk, reachability) is rejected: set the doors first, and give a room back cells with assign_cell. Use it when a room sits in the wrong place and lines cannot fix it.
-- split_cell: adds a free line through one cell (axis x = vertical at x = at_m metres, y = horizontal), at least 0.9 m from both sides of the cell. It crosses the whole plan; every cell it crosses splits in two and each half keeps its owner. to = a neighbour that takes the half without a node. Use it to give a room a narrower strip, then move the line with set_line.
+- move_node_to_cell: moves a node to a grid cell that holds no node (the digest lists them). The node goes to the cell centre and its room keeps only that cell; its other cells go to a neighbouring room (freed_to, else the smallest failing room, else the longest shared edge). Lines keep their coordinates. Adjacencies are rebuilt from contact: a kept pair keeps its type, a new contact is a wall, so open it with set_connection. Not for the entry room or a room of several nodes. Set the doors the new place needs, and give a room back cells with assign_cell, before the sequence ends. Use it when a room sits in the wrong place.
+- split_cell: adds a free line through one cell (axis x = vertical at x = at_m metres, y = horizontal), at least 0.9 m from both sides of the cell. It crosses the whole plan; every cell it crosses splits in two and each half keeps its owner. to = a neighbour that takes the half without a node. Use it for a narrower strip, then set_line.
+- check: ends the sequence and runs the sensors. It changes nothing unless access fails (then the sequence is dropped); the next sequence starts from this state.
 - undo_last: drops your last accepted step. It cannot drop the rule's steps.
 - restore: goes back to a saved state: before_fix (the plan before Fix placement), after_fix (the plan you started from) or best (the best state so far: more checks pass than after_fix, none newly failing, no room size worse; else after_fix). Use it to start a different sequence.
 - finish: ends the run with status solved, stuck or needs_topology and a reason. The harness checks a solved claim. A failing check, or a room margin under 0.10 m, marks the claim false.
@@ -220,6 +221,11 @@ def _tools():
                 "input_schema": {"type": "object", "properties": {
                     "to": {"type": "string", "enum": ["before_fix", "after_fix", "best"]}},
                     "required": ["to"]}})
+    out.append({"name": "check",
+                "description": "End the current sequence: run the sensors and judge access. A room that was "
+                               "reachable when the sequence started and is not now drops the whole "
+                               "sequence. No change otherwise. Agent pass only.",
+                "input_schema": {"type": "object", "properties": {}, "required": []}})
     out.append({"name": "finish",
                 "description": "End the run. status: solved, stuck or needs_topology. reason: "
                                "one or two sentences. rooms: node ids the reason concerns.",
@@ -269,6 +275,7 @@ class Session:
         self.agent_pass = dict(agent_pass) if agent_pass else None
         # A2 (2026-11-26): depth rules, only in an agent pass (`enforce_depth` false turns them off)
         self.enforce = bool(self.agent_pass) and self.agent_pass.get("enforce_depth", True)
+        self.seq_steps, self.seq_state = [], None     # the state the current sequence started from
         self.terminals = []        # step lists (tuples of signatures) left by undo_last or restore
         self.depth_refusals = 0
         self.margin_refused = False
@@ -378,7 +385,8 @@ class Session:
                       "sensors_after": rp["sensors_after"]}
         self.n_rule = tr["n_rule_steps"] = len(steps0)
         self.after_fix_steps, self.floor = [dict(x) for x in steps0], len(steps0)
-        self.state = self.start_state = G.run_steps(self.base_inputs, self.steps)
+        self.state = self.start_state = self._run(self.steps)
+        self._begin_sequence()
         self.start_sensors = self.state["sensors"]
         self.start_circ = circulation_m2(self.state["observation"])
         tr["steps"] = self.steps
@@ -402,6 +410,31 @@ class Session:
         tr["initial"] = {"digest": digest, "image": after_img, "before_image": before_img}
         tr["agent_pass"]["start_s"] = round(time.perf_counter() - self.t0, 3)
         return first
+
+    def _run(self, steps):
+        """run_steps for this session: in an agent pass the access guard is off; the state is judged at
+        the end of a sequence (`_end_sequence`)."""
+        return G.run_steps(self.base_inputs, steps, access_guard=not self.agent_pass)
+
+    def _begin_sequence(self):
+        self.seq_steps = [dict(x) for x in self.steps]
+        self.seq_state = self.state
+
+    def _end_sequence(self):
+        """Agent pass (Camilo 2026-11-26): the access guard judges the state at the end of a sequence, not
+        each step. A sequence ends at finish, restore, undo_last or check. A room that was reachable
+        (walk, reachability) at the start of the sequence and is not now makes the harness drop the whole
+        sequence. -> the sentence that says so, or None. The caller starts the next sequence."""
+        if not self.agent_pass or self.seq_state is None:
+            return None
+        why = G.access_regression(self.seq_state["sensors"], self.state["sensors"])
+        if not why:
+            return None
+        n = len(self.steps) - len(self.seq_steps)
+        self.steps, self.state = [dict(x) for x in self.seq_steps], self.seq_state
+        self.tr.setdefault("sequence_reverts", []).append({"dropped_steps": n, "why": why})
+        return (f"The sequence is reverted ({n} step(s) dropped): {why} at its end. "
+                f"The state is the one the sequence started from.")
 
     def _best_cand(self):
         """The best state so far that beats the plan after the fix, or None: most checks passing;
@@ -428,7 +461,7 @@ class Session:
             self.state = self.start_state
             return "after_fix"
         self.steps = [dict(x) for x in best[0]]
-        self.state = G.run_steps(self.base_inputs, self.steps)
+        self.state = self._run(self.steps)
         return "agent"
 
     # -- A2: depth rules ---------------------------------------------------------------
@@ -497,6 +530,7 @@ class Session:
             block.update(is_error=True, content=[{"type": "text", "text": text}])
 
         if name == "finish":
+            reverted = self._end_sequence()
             st = params.get("status")
             prob = self._depth_problem() if st in ("stuck", "needs_topology") else None
             tight = None
@@ -523,7 +557,8 @@ class Session:
                 self.tr["finish"] = {"status": st, "reason": params.get("reason"),
                                      "rooms": params.get("rooms") or []}
                 self.ended = (st, str(params.get("reason") or ""))
-                block.update(content=[{"type": "text", "text": f"finish {st} recorded"}])
+                block.update(content=[{"type": "text", "text": f"finish {st} recorded"
+                                       + (f". {reverted}" if reverted else "")}])
         elif name == "undo_last":
             if len(self.steps) <= (self.floor if self.agent_pass else self.n_rule):
                 self.bad += 1
@@ -531,13 +566,30 @@ class Session:
             else:
                 self.bad += 1
                 self._close_sequence()
+                reverted = self._end_sequence()
+                if reverted:                      # the whole sequence is gone: nothing left to undo
+                    res.update(accepted=True, summary="undo_last: sequence reverted")
+                    block.update(content=self._ok(reverted, [], [], res, None, None))
+                    self._begin_sequence()
+                    return block
                 dropped = self.steps.pop()
-                new = G.run_steps(self.base_inputs, self.steps)
+                new = self._run(self.steps)
                 fx, bk = _delta(self.state["sensors"], new["sensors"])
                 self.state = new
+                self._begin_sequence()
                 res.update(accepted=True, summary=f"undid {dropped['tool']} "
                            f"{_compact(dropped.get('params'), 200)}")
                 block.update(content=self._ok(res["summary"], fx, bk, res, None, None))
+        elif name == "check":
+            if not self.agent_pass:
+                self.bad += 1
+                err("error: check is for the agent pass only")
+            else:
+                reverted = self._end_sequence()
+                self._begin_sequence()
+                res.update(accepted=True, summary="check: sequence reverted" if reverted else "check")
+                block.update(content=self._ok(reverted or "Check: no room lost access in this sequence. "
+                                              "A new sequence starts from this state.", [], [], res, None, None))
         elif name == "restore":
             self.bad += 1
             to = params.get("to")
@@ -545,6 +597,7 @@ class Session:
                 err("error: restore needs `to`: before_fix, after_fix or best (agent pass only)")
             else:
                 self._close_sequence()
+                reverted = self._end_sequence()
                 best = self._best_cand() if to == "best" else None
                 if to == "before_fix":
                     steps, self.floor = [], 0
@@ -552,17 +605,19 @@ class Session:
                     steps, self.floor = [dict(x) for x in best[0]], self.n_rule
                 else:
                     steps, self.floor = [dict(x) for x in self.after_fix_steps], self.n_rule
-                new = G.run_steps(self.base_inputs, steps)
+                new = self._run(steps)
                 fx, bk = _delta(self.state["sensors"], new["sensors"])
                 self.state, self.steps = new, steps
+                self._begin_sequence()
                 note = " (no state beats after_fix yet: restored after_fix)" if to == "best" and best is None else ""
                 res.update(accepted=True, summary=f"restore {to}{note}")
-                block.update(content=self._ok(res["summary"], fx, bk, res, None, None))
+                block.update(content=self._ok((reverted + " " if reverted else "") + res["summary"],
+                                              fx, bk, res, None, None))
         else:
             step = {"tool": name, "params": params}
             why = None  # rejection reason (the model's `why` is why_call)
             try:
-                new = G.run_steps(self.base_inputs, self.steps + [step])
+                new = self._run(self.steps + [step])
                 if new["stopped_at"] is not None:
                     why = new["log"][-1].get("rejected") or "rejected"
             except Exception as exc:  # noqa: BLE001 - malformed params
@@ -578,7 +633,13 @@ class Session:
                 self.cands.append(([dict(x) for x in self.steps], _summary(new["sensors"]),
                                    min_side_margin(new["observation"])))
                 res.update(accepted=True, summary=f"{name} accepted; fixed {fx}; broken {bk}")
-                block.update(content=self._ok("Step accepted.", fx, bk, res,
+                lead = "Step accepted."
+                if self.agent_pass and self.seq_state is not None:
+                    pend = G.access_regression(self.seq_state["sensors"], new["sensors"])
+                    if pend:
+                        lead += (f" Open: {pend}. Repair it before the sequence ends (finish, restore, "
+                                 f"undo_last or check), or the harness drops the sequence.")
+                block.update(content=self._ok(lead, fx, bk, res,
                                               entry.get("changes"), entry.get("warnings")))
         return block
 
@@ -853,4 +914,5 @@ def _write(tr, images, out_dir, case):
 def replay(base_inputs, transcript):
     """Replay the transcript's accepted steps. -> sensors summary (same shape as
     transcript["final_sensors"]). No model call."""
-    return _summary(G.run_steps(base_inputs, transcript["steps"])["sensors"])
+    return _summary(G.run_steps(base_inputs, transcript["steps"],
+                                access_guard=not transcript.get("agent_pass"))["sensors"])
