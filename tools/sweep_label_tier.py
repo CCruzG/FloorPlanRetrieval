@@ -27,7 +27,13 @@ def job(a):
     return k, {"p": st["sensors"]["summary"]["passed"], "total": st["sensors"]["summary"]["total"],
                "full": not [c for c in st["sensors"]["checks"] if not c["ok"]], "s": s,
                "drop": len(st["plan"]["report"].get("dropped") or []), "ls": r.get("label_swap"),
-               "steps": len(r["steps"])}
+               "steps": len(r["steps"]),
+               "hall_door_pairs": sum(1 for a, b in zip(r["steps"], r["steps"][1:])
+                                      if a["tool"] == b["tool"] == "set_connection"
+                                      and a["params"]["type"] == "door" and b["params"]["type"] == "wall"
+                                      and set(a["params"]["u"] + a["params"]["v"]) and
+                                      (a["params"]["u"] in (b["params"]["u"], b["params"]["v"])
+                                       or a["params"]["v"] in (b["params"]["u"], b["params"]["v"])))}
 
 
 if __name__ == "__main__":

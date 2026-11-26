@@ -56,7 +56,7 @@ def test_001b_reproduces_demonstration(inp001b):
 
 def test_001b_default(inp001b):
     from packages.floorplan_core.placement_rule import rule_pass
-    r = rule_pass(inp001b)
+    r = rule_pass(inp001b, hall_doors=False)
     assert r["sensors_after"]["passed"] == 16
     assert not any(c["sensor"] == "min_room_size" for c in r["sensors_after"]["failing"])
     assert len(r["steps"]) == 4
@@ -67,7 +67,7 @@ def test_001b_default(inp001b):
 
 def test_conflict_handover_plate002_u2(plate_units):
     from packages.floorplan_core.placement_rule import rule_pass
-    r = rule_pass(plate_units[1])
+    r = rule_pass(plate_units[1], hall_doors=False)
     assert r["steps"] == []
     h = r["handover"]
     assert h["reason"] == "conflict"
@@ -90,7 +90,7 @@ def test_u3_does_not_make_r2_worse(plate_units):
 def test_partial_moves_are_suggestions(D, inp001b, plate_units):
     from packages.floorplan_core.placement_rule import rule_pass
     for inp in (D.boundary_inputs(D.S, "test_boundary_005b"), plate_units[0]):
-        r = rule_pass(inp)
+        r = rule_pass(inp, hall_doors=False)
         assert r["steps"] == []
         assert r["sensors_after"] == r["sensors_before"]
         h = r["handover"]

@@ -107,6 +107,14 @@ async function portFree(port) {
     await sleep(2500);
     check('Unit tab is active', await page.evaluate(() => document.getElementById('tab-2d').classList.contains('active')));
     check('"Ask the agent" is visible when a hard check still fails', await vis('#btn-ask-agent'));
+    // 2026-11-26: "Ask the agent" first writes the Unit tab's work into the slot (as fixInUnit does). The backend
+    // has no claude executable, so the request fails fast; only the request body is read.
+    await page.click('#btn-ask-agent');
+    await page.waitForFunction(() => /model|error|claude|Error|HTTP/i.test(document.getElementById('agent-status').textContent), null, { timeout: 60000 });
+    const askReq = agentReqs[0];
+    const rs = askReq && askReq.record && askReq.record.slots && askReq.record.slots.u3;
+    check('the agent request carries the Unit tab work (slot u3 status edited, tab plan and sensors)', askReq && askReq.mode === 'cli' && rs && rs.status === 'edited' && rs.plan && rs.plan.rooms && rs.plan.rooms.length > 0 && rs.sensors && rs.sensors.summary, JSON.stringify(rs && [rs.status, !!rs.plan, !!rs.sensors]));
+    agentReqs.length = 0; agentRes.length = 0;
     const rec = process.env.RECORDING || '2026-11-26_app_2.json';
     const opts = await page.$$eval('#agent-recording option', (os) => os.map((o) => o.value));
     check('the picker lists the recorded run for this unit', opts.includes(rec), JSON.stringify(opts));

@@ -136,7 +136,49 @@ def _suggestions(entry_cands, limit=5):
     return rows[:limit]
 
 
-def rule_pass(base_inputs, steps=None, margin_m=0.10, max_rounds=6, choose="best"):
+HALL_DOOR_PRIVATE = ("bedroom", "master_bedroom", "bathroom")
+HALL_DOOR_HALLS = ("hallway", "corridor")
+
+
+def hall_door_pass(base_inputs, steps, cur):
+    """Item C (Camilo 2026-11-26): a bedroom, master bedroom or bathroom whose door goes to a living
+    room and that shares a wall with a hall gets its door on the hall: set_connection room-hall door,
+    then room-living wall. Only when the realised room-hall wall takes a door
+    (`graph_tools.connection_wall_problem`) and the pair is kept by the runner (access guard) with
+    no check that passed failing. One room at a time, in id order. -> (steps, state, [moved rooms])."""
+    moved = []
+    spec = cur["spec"]
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    lab = {k: G._node_label(n) for k, n in nodes.items()}
+    for rid in sorted(k for k, l in lab.items() if l in HALL_DOOR_PRIVATE):
+        spec, plan = cur["spec"], cur["plan"]
+        conn = {}
+        for e in spec.get("adjacencies") or []:
+            u, v = str(e["u"]), str(e["v"])
+            if rid in (u, v):
+                conn[v if u == rid else u] = e.get("connection", 0)
+        if any(c == 1 and lab.get(n) in HALL_DOOR_HALLS for n, c in conn.items()):
+            continue
+        livs = sorted(n for n, c in conn.items() if c == 1 and lab.get(n) == "living")
+        halls = sorted(n for n, c in conn.items() if c == 0 and lab.get(n) in HALL_DOOR_HALLS)
+        if not livs or not halls:
+            continue
+        for h in halls:
+            if G.connection_wall_problem(spec, plan, {"u": rid, "v": h, "type": "door"}):
+                continue
+            mv = [{"tool": "set_connection", "params": {"u": min(rid, h), "v": max(rid, h), "type": "door"}}]
+            mv += [{"tool": "set_connection", "params": {"u": min(rid, n), "v": max(rid, n), "type": "wall"}}
+                   for n in livs]
+            new = G.run_steps(base_inputs, steps + mv)
+            if new["stopped_at"] is not None or _passing(cur["sensors"]) - _passing(new["sensors"]):
+                continue
+            steps, cur = steps + mv, new
+            moved.append(rid)
+            break
+    return steps, cur, moved
+
+
+def rule_pass(base_inputs, steps=None, margin_m=0.10, max_rounds=6, choose="best", hall_doors=True):
     """-> {steps, handover, log, sensors_before, sensors_after, out_of_scope}.
     steps: input steps first, then the accepted rule steps. sensors_before: state after the
     input steps. handover: None when min_room_size passes and nothing else fails."""
@@ -243,5 +285,10 @@ def rule_pass(base_inputs, steps=None, margin_m=0.10, max_rounds=6, choose="best
         log.append(entry)
         steps = steps + c["steps"]
         cur = new
+    if hall_doors and choose == "best":
+        steps, cur, moved = hall_door_pass(base_inputs, steps, cur)
+    else:
+        moved = []
     return {"steps": steps, "handover": handover, "log": log, "sensors_before": before,
-            "sensors_after": _summary(cur["sensors"]), "out_of_scope": _failing_other(cur["sensors"])}
+            "sensors_after": _summary(cur["sensors"]), "out_of_scope": _failing_other(cur["sensors"]),
+            "hall_doors": moved}

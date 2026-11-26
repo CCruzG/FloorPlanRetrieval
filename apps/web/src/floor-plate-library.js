@@ -762,6 +762,8 @@ export function createFloorPlateLibrary({
     const askBtn=$('btn-ask-agent'),repBtn=$('btn-agent-replay');
     try{
       if(!uid||!composed?.slots?.[uid])throw new Error('open a unit from the plate first');
+      const work=await captureSlot?.();   // the Unit tab's unsaved edits go into the slot first, as fixInUnit does
+      if(work)writeWork(composed.slots[uid],work);
       const body={record:composed,unit_id:uid,mode};
       if(mode==='replay'){body.transcript=$('agent-recording').value;if(!body.transcript)throw new Error('no recorded run for this unit');}
       askBtn.disabled=repBtn.disabled=true;
