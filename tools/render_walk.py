@@ -27,7 +27,8 @@ def draw(plan, mm, title, out):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Polygon as MP
+    from matplotlib.patches import Polygon as MP, PathPatch
+    from matplotlib.path import Path as MPath
     from packages.floorplan_core.topo_sensors import walk_unreached
     geo = {}
     unreached = walk_unreached(plan, mm, geometry=geo)
@@ -46,9 +47,13 @@ def draw(plan, mm, title, out):
             ax.add_patch(MP(list(q.exterior.coords), fc="#8ec5ff", alpha=0.7, ec="none", zorder=2))
         wl = geo["walls"].difference(geo["cuts"]) if geo["cuts"] is not None else geo["walls"]
         for q in polys(wl):
-            ax.add_patch(MP(list(q.exterior.coords), fc="black", ec="none", zorder=3))
-            for h in q.interiors:
-                ax.add_patch(MP(list(h.coords), fc="white", ec="none", zorder=3.1, alpha=0))
+            # exterior ring plus holes, even-odd: a closed wall ring must not black out the room inside
+            verts, codes = [], []
+            for ring in [q.exterior, *q.interiors]:
+                cs = list(ring.coords)
+                verts += cs
+                codes += [MPath.MOVETO] + [MPath.LINETO] * (len(cs) - 2) + [MPath.CLOSEPOLY]
+            ax.add_patch(PathPatch(MPath(verts, codes), fc="black", ec="none", zorder=3))
         for rid, p in geo["rooms"].items():
             c = p.representative_point()
             t = f"{rid}\n{lab[rid]}" + ("\nnot reached" if rid in bad else "")
