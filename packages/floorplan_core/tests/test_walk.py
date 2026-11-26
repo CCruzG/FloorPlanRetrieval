@@ -79,3 +79,26 @@ def test_walk_fail3_still_fails_a_hard_check():
     mrs = TS.check_min_room_size(ctx)
     assert not mrs["ok"] and "r_5/primary" in mrs["shape_rooms"]
     assert "neck 0.76 m" in mrs["detail"]
+
+
+def _bath_plan(door_x, wide):
+    """Hall H (0..8 x 0..3), entrance on its west wall. Bath: strip 0.66 m high (y -0.66..0) from x 0 to 4,
+    plus, when `wide`, a 2 m high part above x 1.6..4. The door is in H's north wall at y 0."""
+    strip = _rect(0, -0.66, 1.6, 0) if wide else _rect(0, -0.66, 4, 0)
+    bath = strip if not wide else [(0, 0), (4, 0), (4, -2.5), (1.6, -2.5), (1.6, -0.66), (0, -0.66)]
+    rooms = [{"id": "H", "type": "hallway", "label": "hallway", "polygon": _rect(0, 0, 8, 3)},
+             {"id": "R", "type": "bathroom", "label": "bathroom", "polygon": bath}]
+    doors = [_door(0, 1.5, True, "entrance"), _door(door_x, 0, False)]
+    return {"rooms": rooms, "edges": [{"u": "R", "v": "H", "connection": 1}], "doors": doors,
+            "entrance": [0, 1, 0, 2]}
+
+
+def test_walk_narrow_strip_with_clear_door_passes():
+    assert _walk(_bath_plan(0.8, wide=False))["ok"]
+
+
+def test_walk_room_with_space_behind_a_stub_fails():
+    """Camilo 2026-11-26 (case 1): the door sits at the corner and a wall stub leaves the disc no way into
+    the room's wide part; the disc standing in the doorway does not make the room reached."""
+    r = _walk(_bath_plan(1.1, wide=True))
+    assert not r["ok"] and r["failing_rooms"] == ["R"]

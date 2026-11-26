@@ -1489,7 +1489,7 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
     walls = unary_union([p.exterior.buffer(wall / 2 / mm, cap_style=2, join_style=2) for p in rooms.values()
                          if p.geom_type == "Polygon"])
     eps = 2.0 / mm
-    cuts, owners = [], []     # owners: (cut, ids of the rooms it opens into)
+    cuts, owners = [], []     # owners: (cut, ids of the rooms it opens into); a door too narrow to pass is a cut but no owner
     for ed in plan.get("edges") or []:
         u, v = ed.get("u"), ed.get("v")
         if ed.get("connection") == 2 and u in rooms and v in rooms and "balcony" not in (lab.get(u), lab.get(v)):
@@ -1510,9 +1510,22 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
             continue
         dline = LineString([(cx - ux * h, cy - uy * h), (cx + ux * h, cy + uy * h)])
         cuts.append(dline.buffer(wall * 0.75 / mm, cap_style=2))
-        owners.append((cuts[-1], {rid for rid, rp in rooms.items() if rp.distance(SPoint(cx, cy)) <= eps * 2}))
         if d.get("kind") == "entrance":
             ent = SPoint(cx, cy)
+            owners.append((cuts[-1], {rid for rid, rp in rooms.items() if rp.distance(SPoint(cx, cy)) <= eps * 2}))
+            continue
+        # clear opening (Camilo 2026-11-26): on each side of the wall the door span must keep a free run of
+        # at least the disc width after the drawn walls (a wall stub or a corner next to the door narrows it)
+        off = (wall + 40.0) / 2 / mm
+        run = []
+        for sgn in (1, -1):
+            ln = LineString([(cx - ux * h - sgn * uy * off, cy - uy * h + sgn * ux * off),
+                             (cx + ux * h - sgn * uy * off, cy + uy * h + sgn * ux * off)])
+            fr = ln.difference(walls)
+            run.append(max([g.length for g in getattr(fr, "geoms", [fr]) if g.geom_type == "LineString"] or [0.0]))
+        if min(run) * mm < clear - 5.0:
+            continue
+        owners.append((cuts[-1], {rid for rid, rp in rooms.items() if rp.distance(SPoint(cx, cy)) <= eps * 2}))
     if ent is None:
         return None
     allr = unary_union([p.buffer(eps) for p in rooms.values()])
@@ -1525,14 +1538,22 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
     if geometry is not None:      # drawing aid: walls, openings, free floor, the disc's reachable core
         geometry.update(walls=walls, cuts=unary_union(cuts) if cuts else None, free=free,
                         start=start, ent=ent, rooms=rooms)
-    # reached (door access only, 2026-11-26): the disc's core touches the room, or the disc comes within
-    # clear/2 of a door or open edge that opens into the room. How wide the room is, is min_room_size's
-    # question (a narrow strip whose door the disc reaches counts as reached).
+    # reached (2026-11-26): the disc's core covers the room; a room with disc space the core did not reach is
+    # not reached (a stub or neck blocks it); a room with no disc space at all (a narrow strip) counts as
+    # reached when the disc comes within clear/2 of a door with a clear opening of the disc width, or of an
+    # open edge. How wide the room is, is min_room_size's question.
     near = clear / 2 + 1.0
 
+    ccomps = list(getattr(core, "geoms", [core]))
+
     def _reached(rid, p):
-        if start.intersection(p).area * mm * mm / 1e6 >= WALK_MIN_AREA_M2:
-            return True
+        m2 = lambda g: g.intersection(p).area * mm * mm / 1e6                  # noqa: E731
+        got = m2(start)
+        other = max([m2(c) for c in ccomps if c is not start] or [0.0])
+        if got >= WALK_MIN_AREA_M2:
+            return got >= other       # the biggest disc space of the room is the reached one (a stub at a door leaves it out)
+        if other >= WALK_MIN_AREA_M2:
+            return False              # disc space the disc did not reach
         return any(rid in ids and start.distance(c) * mm <= near for c, ids in owners)
 
     return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony" and not _reached(rid, p)]
