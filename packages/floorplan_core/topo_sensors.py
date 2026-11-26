@@ -61,6 +61,10 @@ CEILING_MM = 2700               # assumed ceiling height (BADS depth is ×ceilin
 DEPTH_SINGLE_MM = 2.5 * CEILING_MM      # D25 single-aspect habitable room: 6750 mm
 DEPTH_OPENPLAN_LDK_MM = 9000            # D25 open-plan living+dining+kitchen: 9 m
 DEPTH_MIN_COVERAGE = 0.60      # D25 pass: share of the judged area within the depth limit of an intake (Camilo 2026-11-24; adjustable)
+SHAPE_DEFAULT_WIDTH_MM = 900    # shape test: minimum width of a room with no MINIMUM_SIZES entry (Camilo 2026-11-26)
+# Labels whose shape width is not min_edge but SHAPE_DEFAULT_WIDTH_MM. Living: its legs may be narrower than the
+# 3.0 m core square (a 2.4 m leg of an L passes); the strict width made 001b unsolvable by search (2026-11-26).
+SHAPE_LOOSE_LABELS = {"living"}
 USABLE_WIDTH_MM = 900           # D24 usable floor: narrower parts are not usable area (door / corridor floor; working value, no BADS source checked)
 
 # ── access rule table (data, not hardcoded) ───────────────────────────────────
@@ -825,6 +829,43 @@ def _open_kitchen_width_mm(ctx, kitchen_poly, links):
     return MINIMUM_SIZES["kitchen"]["min_edge"]
 
 
+def _shape_faults(poly, width_mm, mm):
+    """Shape test of one room (2026-11-26, Camilo's rule): cut the room into rectangles
+    (rect_decompose) and report (a) rectangles narrower than `width_mm` and (b) necks, two
+    rectangles that join along less than `width_mm`. 1 mm of slack. Non-rectilinear or
+    invalid polygons are not judged here (the core test covers them).
+    -> list of strings (empty = pass), and the smallest width found in mm (None = none)."""
+    from packages.floorplan_core.rect_decompose import decompose
+    dec = decompose(poly)
+    if dec["status"] not in ("ok", "rectangle"):
+        return [], None
+    parts = [SPoly(pt["polygon"]) for pt in dec["parts"]]
+    n = len(parts)
+    shared = {(i, j): parts[i].boundary.intersection(parts[j].boundary).length * mm
+              for i in range(n) for j in range(i + 1, n)}
+    sh = lambda i, j: shared[(min(i, j), max(i, j))]            # noqa: E731
+
+    def _flange(i):
+        """A part whose only neighbour backs it along (nearly) its whole long side is a step in a wall,
+        not an arm: the room is wider than the part at that place. A part between two others is a link."""
+        nb = [sh(i, j) for j in range(n) if j != i and sh(i, j) > 1.0]
+        return len(nb) == 1 and nb[0] >= 0.9 * dec["parts"][i]["long"] * mm
+
+    out, low = [], None
+    for i, pt in enumerate(dec["parts"]):
+        w = pt["short"] * mm
+        if w < width_mm - 1.0 and not _flange(i):
+            out.append(f"part {w / 1000:.2f} m wide")
+            low = w if low is None else min(low, w)
+    for i in range(n):
+        for j in range(i + 1, n):
+            L = shared[(i, j)]
+            if 1.0 < L < width_mm - 1.0 and not (_flange(i) or _flange(j)):
+                out.append(f"neck {L / 1000:.2f} m")
+                low = L if low is None else min(low, L)
+    return out, low
+
+
 def check_min_room_size(ctx):
     """D24: each room meets its minimum internal dimension and area (MINIMUM_SIZES).
     Two tests, two thresholds, neither on the bbox:
@@ -958,6 +999,26 @@ def check_min_room_size(ctx):
                            f"/{req['min_edge']}, usable area {usable_mm2 / 1e6:.2f}m²"
                            f"/{req['area'] / 1e6:.2f} (of {area_mm2 / 1e6:.2f})")
 
+    # shape: rectangles of the room are at least the minimum width, and join along at least that
+    # width (Camilo 2026-11-26). Judged on the room's own polygon (primary or plain room); hall
+    # arms (hall_width) and other sub-nodes keep their own checks.
+    shaped = []
+    for rid, poly in ctx["poly_by_id"].items():
+        if isinstance(rid, str) and "/" in rid and not rid.endswith("/primary"):
+            continue
+        lab = ctx["label_by_id"].get(rid)
+        if lab in ("hallway", "corridor"):
+            continue
+        w = (kitchen_rules.get(rid) or {}).get("min_edge_mm") or \
+            (None if lab in SHAPE_LOOSE_LABELS else (MINIMUM_SIZES.get(lab) or {}).get("min_edge")) or SHAPE_DEFAULT_WIDTH_MM
+        faults, low = _shape_faults(poly, w, mm)
+        if faults:
+            shaped.append(rid)
+            if rid not in failing:
+                failing.append(rid)
+            worst = (low - w) if worst is None else min(worst, low - w)
+            details.append(f"{_nm(ctx, rid)}: shape, {', '.join(sorted(set(faults)))} (minimum {w / 1000:.2f} m)")
+
     # living group + open kitchen, one component (reported on the living primary)
     lreq = MINIMUM_SIZES["living"]
     for lrid, krid, kb, ob in components:
@@ -991,7 +1052,7 @@ def check_min_room_size(ctx):
         detail += f" (no MINIMUM_SIZES entry, skipped: {_nms(ctx, skipped)})"
     return {"ok": ok, "failing_rooms": failing,
             "margin": 0.0 if worst is None else worst, "detail": detail,
-            "pinched_rooms": pinched, "kitchen_rules": kitchen_rules,
+            "pinched_rooms": pinched, "shape_rooms": shaped, "kitchen_rules": kitchen_rules,
             "shortfalls": {k: sorted(v, reverse=True) for k, v in sorted(short.items())}}
 
 
@@ -1428,7 +1489,7 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
     walls = unary_union([p.exterior.buffer(wall / 2 / mm, cap_style=2, join_style=2) for p in rooms.values()
                          if p.geom_type == "Polygon"])
     eps = 2.0 / mm
-    cuts = []
+    cuts, owners = [], []     # owners: (cut, ids of the rooms it opens into)
     for ed in plan.get("edges") or []:
         u, v = ed.get("u"), ed.get("v")
         if ed.get("connection") == 2 and u in rooms and v in rooms and "balcony" not in (lab.get(u), lab.get(v)):
@@ -1436,6 +1497,7 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
             for g in getattr(s, "geoms", [s]):
                 if g.geom_type == "LineString" and g.length * mm > 60:
                     cuts.append(g.buffer(wall * 0.75 / mm, cap_style=2))
+                    owners.append((cuts[-1], {u, v}))
     ent = None
     for d in plan.get("doors") or []:
         try:
@@ -1446,8 +1508,9 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
             h = d["width"] / 2
         except (KeyError, TypeError, ValueError):
             continue
-        cuts.append(LineString([(cx - ux * h, cy - uy * h), (cx + ux * h, cy + uy * h)])
-                    .buffer(wall * 0.75 / mm, cap_style=2))
+        dline = LineString([(cx - ux * h, cy - uy * h), (cx + ux * h, cy + uy * h)])
+        cuts.append(dline.buffer(wall * 0.75 / mm, cap_style=2))
+        owners.append((cuts[-1], {rid for rid, rp in rooms.items() if rp.distance(SPoint(cx, cy)) <= eps * 2}))
         if d.get("kind") == "entrance":
             ent = SPoint(cx, cy)
     if ent is None:
@@ -1462,18 +1525,48 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
     if geometry is not None:      # drawing aid: walls, openings, free floor, the disc's reachable core
         geometry.update(walls=walls, cuts=unary_union(cuts) if cuts else None, free=free,
                         start=start, ent=ent, rooms=rooms)
-    # reached = the disc's core touches the room AND its centre can get within clear/2 of the room's
-    # pole (the point deepest inside it): a thin arm of a room, or a sliver, does not count as entering it
-    return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony"
-            and (start.intersection(p).area * mm * mm / 1e6 < WALK_MIN_AREA_M2
-                 or start.distance(_walk_pole(p)) * mm > clear / 2 + 1.0)]
+    # reached (door access only, 2026-11-26): the disc's core touches the room, or the disc comes within
+    # clear/2 of a door or open edge that opens into the room. How wide the room is, is min_room_size's
+    # question (a narrow strip whose door the disc reaches counts as reached).
+    near = clear / 2 + 1.0
+
+    def _reached(rid, p):
+        if start.intersection(p).area * mm * mm / 1e6 >= WALK_MIN_AREA_M2:
+            return True
+        return any(rid in ids and start.distance(c) * mm <= near for c, ids in owners)
+
+    return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony" and not _reached(rid, p)]
 
 
-def _walk_pole(poly):
-    """Point deepest inside a room polygon (pole of inaccessibility of its largest part)."""
-    from shapely.ops import polylabel
-    part = max(getattr(poly, "geoms", [poly]), key=lambda g: g.area)
-    return polylabel(part, tolerance=1.0 / 1e4)
+def _same_area_pair(ctx, u, v):
+    """Two nodes of one room (ids sharing the part before "/", neither a hallway arm) or two
+    living rooms: one area, no wall between them (Camilo 2026-11-26)."""
+    lab = ctx["label_by_id"]
+    if "hallway" in (lab.get(u), lab.get(v)) or "corridor" in (lab.get(u), lab.get(v)):
+        return False
+    if lab.get(u) == "living" and lab.get(v) == "living":
+        return True
+    return "/" in f"{u}{v}" and str(u).split("/", 1)[0] == str(v).split("/", 1)[0]
+
+
+def check_common_walls(ctx):
+    """No wall is drawn between two nodes of one room or between two living rooms. An edge counts as
+    a wall when it is not open and not a door (separation / wall_type authoritative, else connection 0).
+    Dining is not covered (undecided). failing_rooms = both rooms of each wall; `pairs` = [u, v]."""
+    pairs, bad = [], []
+    for e in ctx["plan"].get("edges") or []:
+        u, v = e.get("u"), e.get("v")
+        if u is None or v is None or not _same_area_pair(ctx, u, v):
+            continue
+        t = e.get("separation") or e.get("wall_type")
+        wall = (t == "wall") if t in ("wall", "door", "open") else (e.get("connection") not in (1, 2) and e.get("open") is not True)
+        if wall:
+            pairs.append([u, v])
+            bad += [r for r in (u, v) if r not in bad]
+    ok = not pairs
+    return {"ok": ok, "failing_rooms": bad, "margin": -float(len(pairs)), "pairs": pairs,
+            "detail": "no wall inside a living area" if ok else
+            "wall inside one living area: " + "; ".join(f"{_nm(ctx, u)} | {_nm(ctx, v)}" for u, v in pairs)}
 
 
 def check_walk(ctx):
@@ -1503,6 +1596,7 @@ REGISTRY = [
     ("programme",        check_programme,        "hard"),
     ("reachability",     check_reachability,     "hard"),
     ("walk",             check_walk,             "hard"),
+    ("common_walls",     check_common_walls,     "hard"),
     ("access_typed",     check_access_typed,     "hard"),
     ("entrance_valid",   check_entrance_valid,   "hard"),
     ("daylight",         check_daylight,         "hard"),
@@ -1525,7 +1619,7 @@ REGISTRY = [
 # kitchen_access reads doors only, but retrieved plans carry RPlan graph edges that record
 # doors between rooms touching at a corner (see tools/curate_corpus.py), so it waits for the
 # realised plan too.
-GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room", "walk"}
+GEOMETRIC_SENSORS = {"programme", "room_depth", "min_room_size", "kitchen_ratio", "kitchen_access", "balcony_access", "door_fits", "hall_width", "entrance_clear", "node_in_room", "walk", "common_walls"}
 # Pre-geometry feasibility questions, asked of the retrieved plan only. Once
 # geometry exists the realised result is judged directly (D26 daylight, D24 size):
 # boundary_capacity pins each daylight room's min width to ONE edge, so a room
