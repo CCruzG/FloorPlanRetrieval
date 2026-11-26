@@ -8242,7 +8242,7 @@
        "sensor": "walk"
       },
       {
-       "detail": "undersized: r_1 (bedroom): edge 2639mm/3000, usable area 8.77m²/9.00 (of 8.77); r_3 (kitchen): edge 1303mm/2400, usable area 3.68m²/6.00 (of 3.68); r_1 (bedroom): shape, part 2.64 m wide (minimum 3.00 m); r_3 (kitchen): shape, part 1.30 m wide (minimum 2.40 m)",
+       "detail": "undersized: r_1 (bedroom): edge 2639mm/3000, usable area 8.77m\u00b2/9.00 (of 8.77); r_3 (kitchen): edge 1303mm/2400, usable area 3.68m\u00b2/6.00 (of 3.68); r_1 (bedroom): shape, part 2.64 m wide (minimum 3.00 m); r_3 (kitchen): shape, part 1.30 m wide (minimum 2.40 m)",
        "failing_rooms": [
         "r_1",
         "r_3"
@@ -9562,7 +9562,7 @@
    "sensors": {
     "failing": [
      {
-      "detail": "undersized: r_4 (bedroom): edge 2846mm/3000, usable area 11.48m²/9.00 (of 11.48); r_3 (kitchen): edge 2039mm/2400, usable area 5.12m²/6.00 (of 5.12); r_4 (bedroom): shape, part 2.85 m wide (minimum 3.00 m); r_3 (kitchen): shape, part 2.04 m wide (minimum 2.40 m) (no MINIMUM_SIZES entry, skipped: r_2/nook0 (living))",
+      "detail": "undersized: r_4 (bedroom): edge 2846mm/3000, usable area 11.48m\u00b2/9.00 (of 11.48); r_3 (kitchen): edge 2039mm/2400, usable area 5.12m\u00b2/6.00 (of 5.12); r_4 (bedroom): shape, part 2.85 m wide (minimum 3.00 m); r_3 (kitchen): shape, part 2.04 m wide (minimum 2.40 m) (no MINIMUM_SIZES entry, skipped: r_2/nook0 (living))",
       "failing_rooms": [
        "r_4",
        "r_3"
@@ -9596,10 +9596,12 @@
      }
     ],
     "summary": {
+     "passed": 16,
+     "total": 17,
      "gates_pass": false,
-     "passed": 15,
-     "soft_score": 0,
-     "total": 16
+     "failing": [
+      "min_room_size"
+     ]
     }
    },
    "status": "edited",
@@ -13244,7 +13246,7 @@
           "sensor": "entrance_valid"
          },
          {
-          "detail": "r_0 (kitchen) — no external window ≥ 0.8 m and no balcony intake",
+          "detail": "r_0 (kitchen) \u2014 no external window \u2265 0.8 m and no balcony intake",
           "failing_rooms": [
            "r_0"
           ],
@@ -14334,7 +14336,7 @@
           "sensor": "entrance_valid"
          },
          {
-          "detail": "r_3 (kitchen) — no external window ≥ 0.8 m and no balcony intake",
+          "detail": "r_3 (kitchen) \u2014 no external window \u2265 0.8 m and no balcony intake",
           "failing_rooms": [
            "r_3"
           ],
@@ -16427,7 +16429,7 @@
       "sensor": "walk"
      },
      {
-      "detail": "bedroom: r_2 (bedroom) — no door to a transit room; no wall-adjacent transit room",
+      "detail": "bedroom: r_2 (bedroom) \u2014 no door to a transit room; no wall-adjacent transit room",
       "door_candidates": [],
       "failing_rooms": [
        "r_2"
@@ -16441,7 +16443,7 @@
       "sensor": "access_typed"
      },
      {
-      "detail": "undersized: r_0 (kitchen): edge 1347mm/2400, usable area 7.72m²/6.00 (of 7.72); r_0 (kitchen): shape, neck 1.20 m, part 1.20 m wide, part 1.35 m wide (minimum 2.40 m) · below min width: r_4/primary (living) 0.06m², r_4/circ0 (hallway) 0.06m²",
+      "detail": "undersized: r_0 (kitchen): edge 1347mm/2400, usable area 7.72m\u00b2/6.00 (of 7.72); r_0 (kitchen): shape, neck 1.20 m, part 1.20 m wide, part 1.35 m wide (minimum 2.40 m) \u00b7 below min width: r_4/primary (living) 0.06m\u00b2, r_4/circ0 (hallway) 0.06m\u00b2",
       "failing_rooms": [
        "r_0"
       ],
@@ -16471,7 +16473,7 @@
       "clear_mm": {
        "r_4/circ0": 43
       },
-      "detail": "r_4/circ0 (hallway) is 43 mm clear, 0.06 m² of it narrower than 1000 mm",
+      "detail": "r_4/circ0 (hallway) is 43 mm clear, 0.06 m\u00b2 of it narrower than 1000 mm",
       "failing_rooms": [
        "r_4/circ0"
       ],
@@ -16613,7 +16615,7 @@
  "steps": {
   "1": {
    "state": "done",
-   "text": "ok · 9 units: 3×1B1b 5×2B1b 1×2B2b"
+   "text": "ok \u00b7 9 units: 3\u00d71B1b 5\u00d72B1b 1\u00d72B2b"
   },
   "2": {
    "state": "not run",
