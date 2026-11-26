@@ -62,9 +62,10 @@ DEPTH_SINGLE_MM = 2.5 * CEILING_MM      # D25 single-aspect habitable room: 6750
 DEPTH_OPENPLAN_LDK_MM = 9000            # D25 open-plan living+dining+kitchen: 9 m
 DEPTH_MIN_COVERAGE = 0.60      # D25 pass: share of the judged area within the depth limit of an intake (Camilo 2026-11-24; adjustable)
 SHAPE_DEFAULT_WIDTH_MM = 900    # shape test: minimum width of a room with no MINIMUM_SIZES entry (Camilo 2026-11-26)
-# Labels whose shape width is not min_edge but SHAPE_DEFAULT_WIDTH_MM. Living: its legs may be narrower than the
-# 3.0 m core square (a 2.4 m leg of an L passes); the strict width made 001b unsolvable by search (2026-11-26).
-SHAPE_LOOSE_LABELS = {"living"}
+# Living has its own width rule (Camilo 2026-11-26, replaces the 0.9 m loose setting): at least one rectangle is
+# LIVING_MAIN_WIDTH_MM wide; any other part (a wing) is LIVING_WING_WIDTH_MM wide and joins the rest along that much.
+LIVING_MAIN_WIDTH_MM = 3000
+LIVING_WING_WIDTH_MM = 2400
 USABLE_WIDTH_MM = 900           # D24 usable floor: narrower parts are not usable area (door / corridor floor; working value, no BADS source checked)
 
 # ── access rule table (data, not hardcoded) ───────────────────────────────────
@@ -829,7 +830,7 @@ def _open_kitchen_width_mm(ctx, kitchen_poly, links):
     return MINIMUM_SIZES["kitchen"]["min_edge"]
 
 
-def _shape_faults(poly, width_mm, mm):
+def _shape_faults(poly, width_mm, mm, living=False):
     """Shape test of one room (2026-11-26, Camilo's rule): cut the room into rectangles
     (rect_decompose) and report (a) rectangles narrower than `width_mm` and (b) necks, two
     rectangles that join along less than `width_mm`. 1 mm of slack. Non-rectilinear or
@@ -852,6 +853,10 @@ def _shape_faults(poly, width_mm, mm):
         return len(nb) == 1 and nb[0] >= 0.9 * dec["parts"][i]["long"] * mm
 
     out, low = [], None
+    if living:
+        # the main part (LIVING_MAIN_WIDTH_MM) is the core test above (a 3.0 m square fits in the living room, or in
+        # it joined to its open kitchen); every other part (a wing) and every join is LIVING_WING_WIDTH_MM at least
+        width_mm = LIVING_WING_WIDTH_MM
     for i, pt in enumerate(dec["parts"]):
         w = pt["short"] * mm
         if w < width_mm - 1.0 and not _flange(i):
@@ -1010,8 +1015,10 @@ def check_min_room_size(ctx):
         if lab in ("hallway", "corridor"):
             continue
         w = (kitchen_rules.get(rid) or {}).get("min_edge_mm") or \
-            (None if lab in SHAPE_LOOSE_LABELS else (MINIMUM_SIZES.get(lab) or {}).get("min_edge")) or SHAPE_DEFAULT_WIDTH_MM
-        faults, low = _shape_faults(poly, w, mm)
+            (MINIMUM_SIZES.get(lab) or {}).get("min_edge") or SHAPE_DEFAULT_WIDTH_MM
+        faults, low = _shape_faults(poly, w, mm, living=(lab == "living"))
+        if lab == "living":
+            w = LIVING_WING_WIDTH_MM
         if faults:
             shaped.append(rid)
             if rid not in failing:

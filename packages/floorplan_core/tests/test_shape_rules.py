@@ -38,6 +38,14 @@ def test_l_room_with_wide_legs_passes_shape():
     assert r["shape_rooms"] == []
 
 
+def test_living_wing_under_2_4_fails_and_2_4_passes():
+    """Camilo 2026-11-26: a living wing is 2.4 m wide at least and joins the rest along 2.4 m at least."""
+    l_poly = lambda w: [(0, 0), (6, 0), (6, w), (3.2, w), (3.2, 6), (0, 6)]                                  # noqa: E731
+    assert _mrs([("L", "living", l_poly(2.4))])["shape_rooms"] == []
+    r = _mrs([("L", "living", l_poly(2.0))])
+    assert r["shape_rooms"] == ["L"] and "2.00 m" in r["detail"]
+
+
 def test_neck_between_two_rectangles_fails_shape():
     # body 4 x 4 and arm 4 x 4 joined along 0.7 m
     # two 4 m blocks joined along a 0.7 m link
