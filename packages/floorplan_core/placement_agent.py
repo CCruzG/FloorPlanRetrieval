@@ -88,6 +88,28 @@ def _delta(before, after):
     return fixed, broken
 
 
+def beats(base, s):
+    """True when the sensor summary `s` is better than `base` (summaries with passed, failing
+    [{sensor}], shortfalls): more checks pass, no check that failed before-not fails newly (the failing
+    names are a subset of base's), no room size worse (graph_tools.size_worse). The keep-best rule
+    (A1) and the entrance swap of the search use it."""
+    names = lambda x: {f["sensor"] for f in x["failing"]}  # noqa: E731
+    return (s["passed"] > base["passed"] and names(s) <= names(base)
+            and not G.size_worse(base.get("shortfalls"), s.get("shortfalls")))
+
+
+def min_side_margin(obs):
+    """The smallest side margin (m) over the realised rooms, or None."""
+    vals = [m["side_margin_m"] for m in room_margins(obs).values() if m["side_margin_m"] is not None]
+    return min(vals) if vals else None
+
+
+def margin_note(state):
+    """{room id: side margin m} of the rooms under 0.10 m in `state` (a run_steps result)."""
+    return {r: m["side_margin_m"] for r, m in _tight_rooms(
+        state["observation"], plan=state["plan"], spec=state["spec"]).items()}
+
+
 def room_margins(obs):
     """Per-room min_room_size margins from the observation: min side minus min edge (m) and
     area minus min area (m2). Group area is used for a primary node of an open-plan group."""
