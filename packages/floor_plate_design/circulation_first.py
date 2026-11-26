@@ -26,7 +26,7 @@ from .assembler import PARAMS as _AP, REJECT_KEYS, TYPES, _empty, _prepare, _pro
 
 P = dict(hall=1.5, min_depth=5.0, end_depth=7.5, end_max_w=9.75, min_corr=1.0,
          stair_l=6.0, stair_w=3.2, lift=2.0, land_w=2.4, land_d=1.5,
-         door=0.9, facade_min=2.4, snap=1.0, lift_reach=4.0)
+         door=0.9, access=1.2, facade_min=2.4, snap=1.0, lift_reach=4.0)
 _TY = {t: (_AP["types"][t]["min_area"], _AP["types"][t]["target_area"], _AP["types"][t]["min_frontage"]) for t in TYPES}
 MAXF = _AP["max_area_factor"]
 EPS = 1e-6
@@ -166,6 +166,14 @@ def ends_and_corridor(s, band=None):
     nf = sum(s.free)
     e = min(P["end_depth"], (s.L - P["min_corr"]) / nf) if nf else 0.0
     s.e, h = e, P["hall"]
+    # short-corridor rule: two free ends, own corridor (no wing band), corridor under stair + 2 x access
+    # between standard end units -> shorter end units, no landings
+    s.short = False
+    corr_min = P["stair_l"] + 2 * P["access"]
+    if s.mode == "double" and nf == 2 and band is None and s.L - 2 * e < corr_min - EPS:
+        e2 = (s.L - corr_min) / 2
+        if e2 >= P["min_depth"] - EPS:
+            s.e, e, s.short = e2, e2, True
     if s.mode == "none":
         s.band, s.rows, s.corr = None, [(0.0, s.D)], None
     elif band is not None:
@@ -192,7 +200,15 @@ def ends_and_corridor(s, band=None):
             for lo, hi in ((0.0, c), (c, s.D)):
                 n = max(1, math.ceil((hi - lo) / P["end_max_w"] - 1e-9))
                 for j in range(n):
-                    s.end_units.append(s.rect(u0, u1, lo + (hi - lo) * j / n, lo + (hi - lo) * (j + 1) / n))
+                    g = s.rect(u0, u1, lo + (hi - lo) * j / n, lo + (hi - lo) * (j + 1) / n)
+                    if s.short and j == (n - 1 if lo == 0.0 else 0):
+                        # the unit reaches the corridor along the access stretch beside the core
+                        v = (lo + (hi - lo) * j / n, a0) if lo == 0.0 else (a1, lo + (hi - lo) * (j + 1) / n)
+                        x = (u1, u1 + P["access"]) if k == 0 else (u0 - P["access"], u0)
+                        g = unary_union([g, s.rect(x[0], x[1], v[0], v[1])])
+                    s.end_units.append(g)
+            if s.short:
+                continue
             lu = (e - P["land_d"], e) if k == 0 else (s.L - e, s.L - e + P["land_d"])
             s.landings.append(s.rect(lu[0], lu[1], c - P["land_w"] / 2, c + P["land_w"] / 2))
         else:
@@ -200,6 +216,7 @@ def ends_and_corridor(s, band=None):
             for j in range(n):
                 s.end_units.append(s.rect(u0, u1, s.D * j / n, s.D * (j + 1) / n))
     s.corr_ext = []
+    s.ru = (s.cu[0] + (P["access"] if s.short else 0.0), s.cu[1] - (P["access"] if s.short else 0.0))
 
 
 def connect(pieces, cuts):
@@ -266,9 +283,9 @@ def world_rows(pieces):
     rows = []
     for p in pieces:
         for v0, v1 in p.rows:
-            if p.cu[1] - p.cu[0] < EPS:
+            if p.ru[1] - p.ru[0] < EPS:
                 continue
-            a0, a1 = sorted((p.wu(p.cu[0]), p.wu(p.cu[1])))
+            a0, a1 = sorted((p.wu(p.ru[0]), p.wu(p.ru[1])))
             c0, c1 = sorted((p.wv(v0), p.wv(v1)))
             rows.append({"axis": p.axis, "a0": a0, "a1": a1, "c0": c0, "c1": c1})
     merged = True
@@ -409,6 +426,15 @@ def core_candidates(tower, rows, prov_cuts, plate, corridors):
                 cs += prov_cuts.get(i, [])
         return cs
 
+    def row_ends(side):
+        """Ends (a0, a1) of rows on this side that become one unit (no cut): a box slides to line up with one."""
+        out = []
+        for i, r in enumerate(rows):
+            touches = abs(r["c1"] - b0) < 1e-3 if side == "lo" else abs(r["c0"] - b1) < 1e-3
+            if touches and r["a1"] > ha0 and r["a0"] < ha1 and not prov_cuts.get(i):
+                out.append((r["a0"], r["a1"]))
+        return out
+
     cands = []
     if tower.mode == "double":
         s_side = "lo" if dark == 0 else "hi"
@@ -425,6 +451,11 @@ def core_candidates(tower, rows, prov_cuts, plate, corridors):
                 if abs(c - sc) <= P["lift_reach"]:
                     l_pos.setdefault(round(c, 3), "lift on cut")
                     l_pos.setdefault(round(c - Lf, 3), "lift on cut")
+            if not any(w == "lift on cut" for w in l_pos.values()):
+                # slide the lift so one end lines up with an end of its unit's corridor side (west first)
+                for a0_, a1_ in row_ends(l_side):
+                    l_pos.setdefault(round(a0_, 3), "lift flush west")
+                    l_pos.setdefault(round(a1_ - Lf, 3), "lift flush east")
             for la, lwhy in l_pos.items():
                 cands.append({"label": f"opposite, stair {s_side}, {why}, {lwhy}", "pos": abs(sc - mid),
                               "boxes": {"stair": put[s_side](sa, S, W), "lift": put[l_side](la, Lf, Lf)}})
