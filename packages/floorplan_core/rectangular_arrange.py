@@ -593,8 +593,8 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
     hallway/entrance, from `rooms` [{id, type}]) that touch and have no connection
     become one open space: connection 2, separation "open". HALL RULE (2026-11-26): a
     hall (circulation space that is not typed living or dining) that touches a living or
-    dining room, typed in `rooms`, is open to it the same way. A pair the Spec sets
-    explicitly as a wall is left alone (F3). Other pairs are unchanged.
+    dining room, typed in `rooms`, is open to it the same way. Two halls are always open (explicit
+    wall included, Camilo 2026-11-26). Any other pair the Spec sets explicitly as a wall is left alone (F3). Other pairs are unchanged.
 
     Returns (edges, report). report = {dropped_connections, preserved_connections,
     wall_edges}; edges is the reconciled [{u, v, connection, ...}, ...].
@@ -674,7 +674,7 @@ def reconcile_edges(realised_adj, source_edges, rooms=None):
         if src is not None:
             edges.append(dict(src))                           # connection survived — carry verbatim
             preserved += 1
-        elif _hall_open_pair(u, v) and pair not in explicit_wall:
+        elif _hall_open_pair(u, v) and (pair not in explicit_wall or (_is_circ(u) and _is_circ(v))):
             edges.append({"u": u, "v": v, "connection": 2, "separation": "open"})
         else:
             edges.append({"u": u, "v": v, "connection": 0})   # realised adjacency → re-derived wall

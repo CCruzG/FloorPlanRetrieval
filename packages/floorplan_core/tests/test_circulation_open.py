@@ -38,9 +38,7 @@ def test_spec_set_pair_unchanged():
     door = [{"u": "A", "v": "B", "connection": 1}]
     edges, _ = reconcile_edges({P(("A", "B"))}, door, rooms)
     assert _edge(edges, "A", "B")["connection"] == 1
-    wall = [{"u": "A", "v": "B", "connection": 0, "separation": "wall"}]
-    edges, _ = reconcile_edges({P(("A", "B"))}, wall, rooms)
-    assert _edge(edges, "A", "B")["connection"] == 0
+    # an explicit wall between two halls opens since 2026-11-26 (test_hall_hall_explicit_wall_opens)
 
 
 # ── integration: test-plate-001, unit u1 (skipped without the index) ──────────
@@ -111,3 +109,9 @@ def test_absorbed_hall_arm_opens_to_remaining_hall():
     rooms = [{"id": "r_4/circ0", "type": "hallway"}, {"id": "r_4/nook0", "type": "living"}]
     edges, _ = reconcile_edges({P(("r_4/circ0", "r_4/nook0"))}, [], rooms)
     assert _edge(edges, "r_4/circ0", "r_4/nook0")["connection"] == 2
+
+
+def test_hall_hall_explicit_wall_opens():
+    rooms = [{"id": "A", "type": "hallway"}, {"id": "B", "type": "hallway"}]
+    edges, _ = reconcile_edges({P(("A", "B"))}, [{"u": "A", "v": "B", "connection": 0, "separation": "wall"}], rooms)
+    assert _edge(edges, "A", "B")["connection"] == 2
