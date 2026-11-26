@@ -177,6 +177,86 @@ def _line_moves(state, only=None):
     return out
 
 
+AREA_TARGET_M = 0.11   # same margin as the width target (placement_digest.TARGET_M)
+
+
+def _area_line_moves(state):
+    """Area moves (Camilo 2026-11-27): for a room failing min_room_size on area while wide
+    enough, move each free line that bounds it, on either axis, outward by the area shortfall
+    over the room's length along that line, plus AREA_TARGET_M. The neighbour across the line
+    gives the area (005 u2 r3: the bedroom wall x2 moves 0.56 m and the bathroom passes).
+    Cell pinning keeps the rest of the plan where it is; the score judges the neighbour."""
+    obs = state["observation"]
+    mrs = {str(r) for c in state["sensors"]["checks"]
+           if c["sensor"] == "min_room_size" and not c["ok"] for r in c.get("failing_rooms") or []}
+    out, seen = [], set()
+    for rid in sorted(mrs):
+        room = obs["rooms"].get(rid) or {}
+        area, amin, bb, pos = room.get("area_m2"), room.get("min_area_m2"), room.get("bbox_m"), room.get("pos_m")
+        if None in (area, amin) or not bb or not pos or area >= amin - EPS:
+            continue
+        if room.get("min_side_m") is not None and room.get("min_edge_m") is not None \
+                and room["min_side_m"] < room["min_edge_m"] - EPS:
+            continue   # too narrow: _line_moves handles the width first
+        for w in sorted(obs["walls"], key=lambda w: str(w["id"])):
+            if w["degenerate"] or w["fixed"] or rid not in [str(p) for p in w["pair"]]:
+                continue
+            if (w["line"], rid) in seen:
+                continue
+            seen.add((w["line"], rid))
+            length = bb[1] if w["axis"] == "x" else bb[0]   # an x wall is vertical: the room's y extent
+            if not length or length <= EPS:
+                continue
+            shift = (amin - area) / length + AREA_TARGET_M
+            npos = pos[0] if w["axis"] == "x" else pos[1]
+            d = 1.0 if w["coord_m"] > npos else -1.0
+            out.append({"tool": "set_line", "params": {"line": w["line"], "coord_m": round(w["coord_m"] + d * shift, 4)}})
+    return out
+
+
+SIZE_REPAIR_S = 20.0   # extra wall time the size repair may use after the search
+
+
+def _size_failing(state):
+    return {str(r) for c in state["sensors"]["checks"]
+            if c["sensor"] == "min_room_size" and not c["ok"] for r in c.get("failing_rooms") or []}
+
+
+def size_repair(base_inputs, steps, state, deadline, max_rounds=3):
+    """Greedy size repair (Camilo 2026-11-27). Each round tries, for the rooms failing
+    min_room_size, their cell moves, width line moves and area line moves, and keeps the best step
+    that (a) breaks no check that passes, and (b) leaves a strict subset of the failing rooms, or
+    the same rooms with a smaller size shortfall. Best = fewest failing rooms, then smaller
+    shortfall, then more checks passed. -> (steps, state, log)."""
+    log = []
+    cur = state
+    for _ in range(max_rounds):
+        fail = _size_failing(cur)
+        if not fail:
+            break
+        short = G.total_shortfall(G.size_shortfalls(cur["sensors"]))
+        moves = _cell_moves(cur) + _line_moves(cur, fail) + _area_line_moves(cur)
+        best = None
+        for mv in moves:
+            if time.perf_counter() >= deadline:
+                break
+            new = G.run_steps(base_inputs, steps + [mv])
+            if new["stopped_at"] is not None or _passing(cur) - _passing(new):
+                continue
+            f2 = _size_failing(new)
+            s2 = G.total_shortfall(G.size_shortfalls(new["sensors"]))
+            if not (f2 < fail or (f2 == fail and s2 < short - 0.05)):
+                continue
+            k = (len(f2), round(s2, 2), -int(new["sensors"]["summary"]["passed"]))
+            if best is None or k < best[0]:
+                best = (k, mv, new)
+        if best is None:
+            break
+        steps, cur = steps + [best[1]], best[2]
+        log.append({"step": best[1], "failing": sorted(_size_failing(cur)), "shortfall_m2": best[0][1]})
+    return steps, cur, log
+
+
 def _open_moves(state):
     """set_connection open from a room failing daylight to any node of a kitchen, living or
     dining room, including its /circ and /nook arms (an arm is part of its room). The partner
@@ -677,6 +757,7 @@ def _tagged_moves(state):
     return ([(m, False) for m in _balcony_moves(state)] + [(m, False) for m in _slide_moves(state)]
             + _door_fit_moves(state) + [(m, False) for m in _door_moves(state)]
             + [(m, False) for m in _swap_moves(state)] + [(m, False) for m in _line_moves(state)]
+            + [(m, False) for m in _area_line_moves(state)]
             + [(m, False) for m in _open_moves(state)]
             + [(m, True) for m in _kitchen_open_moves(state)]
             + [(m, False) for m in _hall_width_moves(state)]
@@ -784,9 +865,32 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
         if not frontier:
             break
     exhausted = not stop
+    # Size repair (Camilo 2026-11-27): greedy, room by room, from the start and from the best state.
+    size_info = []
+    seeds = [(rule_steps, start)]
+    if out:
+        b0 = min(out, key=lambda x: (x[0], x[1]))[2]
+        seeds.append((rule_steps + b0["steps"], None))
+    for steps0, st0 in seeds:
+        if time.perf_counter() - t0 >= time_budget_s + SIZE_REPAIR_S:
+            break
+        st0 = st0 or G.run_steps(base_inputs, steps0)
+        steps1, st1, log = size_repair(base_inputs, steps0, st0, t0 + time_budget_s + SIZE_REPAIR_S)
+        size_info.append({"from": len(steps0) - n0, "kept": [s for s in steps1[len(steps0):]], "log": log})
+        if st1 is None or len(steps1) == len(steps0):
+            continue
+        k = _key(st1["spec"])
+        if k in seen:
+            continue
+        seen.add(k)
+        key, score, passes = _score(st1, len(steps1) - n0)
+        added = steps1[n0:]
+        out.append((key, len(out), {"steps": added, "sensors": _summary(st1), "score": score,
+                                    "passes": passes, "improves": key < skey,
+                                    "notes": _notes(st1, added), "depth": "size_repair"}))
     out.sort(key=lambda x: (x[0], x[1]))
     cands = [c for _, _, c in out]
     return {"candidates": cands, "best": cands[0] if cands else None, "evaluated": evaluated,
             "wall_s": round(time.perf_counter() - t0, 3), "exhausted": exhausted,
-            "rejected": rejected, "entrance_swap": ent_info,
+            "rejected": rejected, "entrance_swap": ent_info, "size_repair": size_info,
             "start": {"score": sscore, "passes": spass, "sensors": _summary(start)}}
