@@ -112,3 +112,14 @@ def test_plate_5_short_corridor():
 def test_other_plates_keep_landings(name, n):
     r = assemble_circulation_first(PLATES[name], MIX)
     assert len(r["units"]) == n
+
+
+def test_plate_5_u5_is_l():
+    r = assemble_circulation_first(PLATES["plate-5"], MIX)
+    circ = Polygon(r["corridors"][0]["polygon"])
+    mid = [Polygon(u["polygon"]) for u in r["units"] if Polygon(u["polygon"]).bounds[0] > 9.0
+           and Polygon(u["polygon"]).bounds[2] < 17.0 and Polygon(u["polygon"]).bounds[3] < 10.5]
+    assert len(mid) == 1
+    g = mid[0].simplify(1e-6)
+    assert len(g.exterior.coords) - 1 <= 6 and abs(g.area - 39.5) < 0.5
+    assert g.intersection(circ).length >= 0.9

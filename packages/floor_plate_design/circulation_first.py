@@ -426,6 +426,15 @@ def core_candidates(tower, rows, prov_cuts, plate, corridors):
                 cs += prov_cuts.get(i, [])
         return cs
 
+    def row_ends(side):
+        """Ends (a0, a1) of rows on this side that become one unit (no cut): a box slides to line up with one."""
+        out = []
+        for i, r in enumerate(rows):
+            touches = abs(r["c1"] - b0) < 1e-3 if side == "lo" else abs(r["c0"] - b1) < 1e-3
+            if touches and r["a1"] > ha0 and r["a0"] < ha1 and not prov_cuts.get(i):
+                out.append((r["a0"], r["a1"]))
+        return out
+
     cands = []
     if tower.mode == "double":
         s_side = "lo" if dark == 0 else "hi"
@@ -442,6 +451,11 @@ def core_candidates(tower, rows, prov_cuts, plate, corridors):
                 if abs(c - sc) <= P["lift_reach"]:
                     l_pos.setdefault(round(c, 3), "lift on cut")
                     l_pos.setdefault(round(c - Lf, 3), "lift on cut")
+            if not any(w == "lift on cut" for w in l_pos.values()):
+                # slide the lift so one end lines up with an end of its unit's corridor side (west first)
+                for a0_, a1_ in row_ends(l_side):
+                    l_pos.setdefault(round(a0_, 3), "lift flush west")
+                    l_pos.setdefault(round(a1_ - Lf, 3), "lift flush east")
             for la, lwhy in l_pos.items():
                 cands.append({"label": f"opposite, stair {s_side}, {why}, {lwhy}", "pos": abs(sc - mid),
                               "boxes": {"stair": put[s_side](sa, S, W), "lift": put[l_side](la, Lf, Lf)}})
