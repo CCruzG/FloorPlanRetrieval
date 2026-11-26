@@ -111,3 +111,17 @@ def test_no_label_swap_when_every_hard_check_passes(base):
     start["sensors"] = dict(start["sensors"], summary=dict(start["sensors"]["summary"], gates_pass=True))
     start["sensors"]["checks"] = [dict(c, ok=True) for c in start["sensors"]["checks"]]
     assert _entrance_swaps(base, [], start, time.perf_counter() + 5) is None
+
+
+def test_all_pairs_stage_obeys_its_caps(base, fixed):
+    """The all-pairs stage stops after `max_pairs` pairs or `max_s` seconds (defaults LABEL_SWAP_PAIRS,
+    LABEL_SWAP_S); 0 means no cap. info["capped"] says it was cut."""
+    from packages.floorplan_core import graph_tools as G
+    from packages.floorplan_core import placement_search as S
+    start = G.run_steps(base, fixed)
+    small, free = {}, {}
+    S._entrance_swaps(base, fixed, start, time.perf_counter() + 60, small, max_pairs=1, max_s=0)
+    S._entrance_swaps(base, fixed, start, time.perf_counter() + 60, free, max_pairs=0, max_s=0)
+    assert small["capped"] is True and free["capped"] is False
+    assert small["tried"] < free["tried"]
+    assert S.LABEL_SWAP_PAIRS == 8 and S.LABEL_SWAP_S == 5.0

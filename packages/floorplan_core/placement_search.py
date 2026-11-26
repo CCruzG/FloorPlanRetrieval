@@ -491,6 +491,11 @@ def _balcony_door_prefix(state, involved):
 
 # kill switch for the all-pairs stage (LABEL_SWAPS_ALL=0 gives the 2026-11-26 entrance-only swap; used to time before and after)
 LABEL_SWAPS_ALL = os.environ.get("LABEL_SWAPS_ALL", "1") != "0"
+# Budget of the all-pairs stage (2026-11-26, dev/rules; measured on the reduced sweep: 1 of 20 units gains a
+# check from the tier, found after 10 variants in 2.9 s; the tier cost 3-17 s per unit). The entry-room pairs
+# (entrance_valid failing) keep the old share of the time budget. Parameters of `search`.
+LABEL_SWAP_PAIRS = 8      # pairs beyond the entry-room pairs (each with its variants)
+LABEL_SWAP_S = 5.0        # seconds for the all-pairs stage
 NO_SWAP_LABELS = SKIP_SWAP | {"nook"}
 PRIVATE_LABELS = {"bedroom", "master_bedroom", "study", "bathroom"}
 ACCESS_DOOR_RANK = {"hallway": 0, "corridor": 0, "living": 1, "dining": 2}
@@ -562,7 +567,7 @@ def _swap_order(start, pairs):
     return sorted(pairs, key=lambda p: (delta(p), p))
 
 
-def _entrance_swaps(base_inputs, steps, start, deadline, info=None):
+def _entrance_swaps(base_inputs, steps, start, deadline, info=None, max_pairs=None, max_s=None):
     """Label swaps (2026-11-26; generalised from the entrance swap). Runs when entrance_valid
     fails, or when any hard check fails.
     - Entrance failing: the entry room swaps with each other room that is not a balcony, hallway
@@ -575,7 +580,10 @@ def _entrance_swaps(base_inputs, steps, start, deadline, info=None):
     Before the pairs, when the kitchen fails daylight or kitchen_access: the kitchen opened to living or
     dining, with no swap. Each candidate goes through `_repair`. The best state that beats `start` by the
     keep-best rule (`placement_agent.beats`) wins; ties go to the score key. Stops at `deadline`.
-    `info` (dict, optional) receives `tried` and `mode`. -> (steps, state, n_tried) or None."""
+    `max_pairs`, `max_s` (default LABEL_SWAP_PAIRS, LABEL_SWAP_S; None = module value, 0 = no cap): the
+    all-pairs stage stops after that many pairs or seconds; entry-room pairs are not counted.
+    `info` (dict, optional) receives `tried`, `mode` and `capped` (the stage cut by a cap).
+    -> (steps, state, n_tried) or None."""
     from .placement_agent import beats
     fail, _, _ = _failing(start)
     entry = fail.get("entrance_valid")
@@ -621,6 +629,11 @@ def _entrance_swaps(base_inputs, steps, start, deadline, info=None):
                     continue
                 seen.add(frozenset((er, xr)))
                 pairs.append((er, xr))
+    n_entry = len(pairs)
+    max_pairs = LABEL_SWAP_PAIRS if max_pairs is None else max_pairs
+    max_s = LABEL_SWAP_S if max_s is None else max_s
+    t_all = time.perf_counter()
+    capped = False
     if gates_fail:
         rest = []
         ids = sorted(r for r in rn if _label(rn[r]) not in NO_SWAP_LABELS)
@@ -630,8 +643,12 @@ def _entrance_swaps(base_inputs, steps, start, deadline, info=None):
                     continue
                 rest.append((ra, rb))
         pairs += _swap_order(start, rest)
-    for er, xr in pairs:
+    for i_pair, (er, xr) in enumerate(pairs):
         if time.perf_counter() >= deadline:
+            break
+        if i_pair >= n_entry and ((max_pairs and i_pair - n_entry >= max_pairs)
+                                  or (max_s and time.perf_counter() - t_all >= max_s)):
+            capped = True
             break
         a, x = rn[er], rn[xr]
         sw = {"tool": "swap_rooms", "params": {"a": min(str(a["id"]), str(x["id"])),
@@ -655,7 +672,7 @@ def _entrance_swaps(base_inputs, steps, start, deadline, info=None):
                 break
             consider(v)
     if info is not None:
-        info.update(tried=tried, mode="entrance+all_pairs" if entry else "all_pairs")
+        info.update(tried=tried, mode="entrance+all_pairs" if entry else "all_pairs", capped=capped)
     return None if best is None else (best[1], best[2], tried)
 
 
@@ -820,7 +837,8 @@ def passes_now(out):
     return any(c["passes"] for _, _, c in out)
 
 
-def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget_s=5.0):
+def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget_s=5.0,
+           label_swap_pairs=None, label_swap_s=None):
     t0 = time.perf_counter()
     rule_steps = [dict(s) for s in rule_steps or []]
     n0 = len(rule_steps)
@@ -831,7 +849,8 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
     frontier = [(skey, rule_steps, start)]
     stop = False
     ent_info = {"tried": 0, "kept": None, "wall_s": 0.0}
-    ent = _entrance_swaps(base_inputs, rule_steps, start, t0 + ENTRANCE_SWAP_BUDGET * time_budget_s, ent_info)
+    ent = _entrance_swaps(base_inputs, rule_steps, start, t0 + ENTRANCE_SWAP_BUDGET * time_budget_s, ent_info,
+                          max_pairs=label_swap_pairs, max_s=label_swap_s)
     if ent is not None:
         steps1, st1 = ent[0], ent[1]
         k1 = _key(st1["spec"])
