@@ -21,7 +21,7 @@ from .placement_render import RENDER_VERSION, render_placement
 from .placement_rule import rule_pass
 
 TRANSCRIPT_VERSION = 1
-PROMPT_VERSION = "p10"
+PROMPT_VERSION = "p11"
 MARGIN_M = 0.10
 # 1 mm tolerance: below the precision of the realised geometry (decision 2026-11-20).
 MARGIN_TOL_M = 0.001
@@ -31,11 +31,13 @@ DEFAULT_BUDGET = {"max_tool_calls": 16, "max_bad_calls": 8, "max_input_tokens": 
 
 SYSTEM_PROMPT = """You repair the room placement of one apartment unit. You work on a Spec (rooms as nodes, walls between them) through tools. After each step the harness realises the plan and runs the sensors.
 
+Diagnose first. Your first call is diagnose {essential, improvements, plan}; the harness refuses every edit tool until it is made. The state opens with a programme audit: unit area against the type target, each room's area and share of the unit against its norm, ratio notes (BAL/LIV, KIT/LIV, BED/MBED) and rooms with area to give. Read it before anything else. essential: what must change for the programme to fit and the failing checks to pass, each with its likely cause (a room whose label does not suit its cell, a room too large or too small for its cell, a missing opening, a door that needs a wall). improvements: what would be better but is not needed (regularise a space, an oversized room, an awkward shape, a ratio note). plan: the sequences you will try, essential first. Notes and ratios are outside the pass count; act on them after the checks pass, or when one is the cause of a failure.
+
 Goal, in order:
 1. Clear the failing checks.
 2. Leave no passing check broken when you finish.
 3. Give every room a min_room_size margin of at least 0.10 m (min side minus min edge).
-4. Keep circulation (hallways and circulation space) as small as possible. Do not make a room smaller to enlarge circulation unless the larger circulation enables a door (shared wall of at least 0.9 m) or an adjacency.
+4. Keep circulation (hallways and circulation space) as small as possible. Do not shrink a room to enlarge circulation unless that enables a door or an adjacency.
 5. Keep the rooms of an open-plan group (kitchen, living, dining) next to each other. A room's nodes (r_0/primary, r_0/circ1, r_0/nook0) are one room; its /circ nodes are its circulation arms. Prefer an open edge from the kitchen to the living or dining room's primary node over an edge to one of its circulation arms. If a swap brings them together, make it, then resize with set_line or set_t.
 6. Use the fewest steps.
 7. If the fix needs a change the tools cannot make, stop with finish status needs_topology and name the change. Do not finish with a deficit moved from one room to another.
@@ -52,29 +54,26 @@ Sensors (all judge the realised plan):
 - min_room_size: each room fits a square of its min edge and has usable area of at least its min area. Minimums in m2 and m: living 15, 3.0; master bedroom 12, 3.0; bedroom 9, 3.0; kitchen 6, 2.4; dining 8, 2.4; bathroom 3.5, 1.5; hallway 2, 0.9; storage 1.5, 0.9; balcony 4, 1.2. A kitchen open to the living room is judged jointly with it: the open component needs the living minimum plus 5 m2, and the kitchen alone needs 3.5 m2. Its width minimum drops from 2.4 m to 1.2 m only when the open wall covers at least 60% of a long side and is at least 1.8 m long. An open wall under 1.2 m does not count as open for this rule. An open-plan group is judged on the label's full minimum.
 - kitchen_ratio: the kitchen's area is at most 0.5 of the living room's (hall arms of the living room included). Swapping kitchen and living labels does not fix a small kitchen.
 - kitchen_access: no bedroom, study or bathroom has a door or open edge onto a kitchen. Fix: a door to an adjacent hallway or living room, then wall for the kitchen door (set_connection, twice).
-- node_in_room (soft): each node lies inside its own room.
-Min side in the observation is a guide; the sensor uses the fitted square. Read the failing checks first.
+Min side in the observation is the shorter bounding box side; the sensor uses the fitted square.
 
-Tools. Each call is one step. A rejected step changes nothing; you may try another. A step that drops a room, or pushes a node out of its own room, is rejected. Positions and wall coordinates are in Spec units; metres = units times m_per_unit.
+Tools. Each call is one step. A step that drops a room, or pushes a node out of its own room, is rejected. Positions and wall coordinates are in Spec units; metres = units times m_per_unit.
 - move_node: moves one node inside the boundary. Walls keep their t and follow the node. Boundary, adjacencies, labels and other nodes stay.
-- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives each candidate line's coordinate, allowed range, target for the failing room and limits for the other rooms (bbox estimates). Pick a value from them in one step.
-- set_t: sets t of one wall. Only for a single wall. The wall keeps its axis and stays between its two nodes (t from 0.02 to 0.98). Nodes do not move. Walls of one line sit at one coordinate.
+- set_line: moves one line to a coordinate in metres. Every non-degenerate wall of the line moves with it, so this is the way to move a line. The digest gives each line's coordinate, range and targets; pick a value from them.
+- set_t: sets t of one wall (0.02 to 0.98). Nodes do not move.
 - swap_rooms: exchanges the labels of two rooms. Ids, positions, adjacencies and walls stay. Hallway and storage nodes keep their labels. Minimums follow the new label. A bedroom or bathroom label turns open edges into doors; each door needs a shared wall of at least 0.9 m.
-- set_adjacency: adds or removes one adjacency. It sets no connection type. The entry room keeps at least one adjacency.
+- set_adjacency: adds or removes one adjacency (no connection type).
 - set_connection: changes the type (wall, door, open) of an existing adjacency. A door needs a shared wall of at least 0.9 m. An open edge between kitchen, living and dining needs 1.2 m. Bedrooms and bathrooms cannot be open.
-- assign_cell: gives one grid cell from a neighbour to a room that is too small or too narrow. Use it when a neighbour has area to spare, or when the room is L-shaped and a cell fills it. The digest lists the cells. Prefer a cell that leaves both rooms rectangular.
-- move_node_to_cell: moves a node to a grid cell that holds no node (the digest lists them). The node goes to the cell centre and its room keeps only that cell; its other cells go to a neighbouring room (freed_to, else the smallest failing room, else the longest shared edge). Lines keep their coordinates. Adjacencies are rebuilt from contact: a kept pair keeps its type, a new contact is a wall, so open it with set_connection. Not for the entry room or a room of several nodes. Set the doors the new place needs, and give a room back cells with assign_cell, before the sequence ends. Use it when a room sits in the wrong place.
-- split_cell: adds a free line through one cell (axis x = vertical at x = at_m metres, y = horizontal), at least 0.9 m from both sides of the cell. It crosses the whole plan; every cell it crosses splits in two and each half keeps its owner. to = a neighbour that takes the half without a node. Use it for a narrower strip, then set_line.
+- assign_cell: gives one grid cell from a neighbour to a room that is too small or too narrow. The digest lists the cells.
+- move_node_to_cell: moves a node to a grid cell that holds no node (the digest lists them). The node goes to the cell centre and its room keeps only that cell; its other cells go to a neighbouring room (freed_to, else the smallest failing room, else the longest shared edge). Lines keep their coordinates. A new contact is a wall: open it with set_connection. Not for the entry room or a room of several nodes. Use it when a room sits in the wrong place and lines cannot fix it.
+- split_cell: adds a free line through one cell (axis x = vertical at x = at_m metres, y = horizontal), at least 0.9 m from both sides of the cell. It crosses the whole plan; every cell it crosses splits in two and each half keeps its owner. to = a neighbour that takes the half without a node.
 - check: ends the sequence and runs the sensors. It changes nothing unless access fails (then the sequence is dropped); the next sequence starts from this state.
 - undo_last: drops your last accepted step. It cannot drop the rule's steps.
 - restore: goes back to a saved state: before_fix (the plan before Fix placement), after_fix (the plan you started from) or best (the best state so far: more checks pass than after_fix, none newly failing, no room size worse; else after_fix). Use it to start a different sequence.
 - finish: ends the run with status solved, stuck or needs_topology and a reason. The harness checks a solved claim. A failing check, or a room margin under 0.10 m, marks the claim false.
 
-Depth. The harness refuses finish with needs_topology or stuck until you have tried two different sequences, at least one that swaps rooms or moves a node (move_node or move_node_to_cell) and then moves a line. The refusal names what is untried. At most two refusals. A solved claim with a room under 0.10 m gets one refusal. At the end the harness keeps the best state; if none beats the plan after the fix, that plan stays.
+Depth. The harness refuses finish with needs_topology or stuck until you have tried two different sequences, at least one that swaps rooms or moves a node (move_node or move_node_to_cell) and then moves a line. At most two refusals. A solved claim with a room under 0.10 m gets one refusal. At the end the harness keeps the best state; if none beats the plan after the fix, that plan stays.
 
-Every call needs a why: one sentence.
-
-No tool edits the boundary, the entrance, edge types or room demands. Budget: 16 tool calls; at most 8 of them undo_last or rejected. Each result shows the new state, checks fixed and broken, the circulation area and its change from the start, and the plan image."""
+Every call needs a why: one sentence. No tool edits the boundary, the entrance, edge types or room demands. Budget: 16 tool calls; at most 8 of them undo_last or rejected. Each result shows the new state, the checks fixed and broken, and the plan image."""
 
 
 # -- helpers ---------------------------------------------------------------------------
@@ -211,6 +210,16 @@ def _split_why(params):
 def _tools():
     out = [{"name": s["name"], "description": s["description"], "input_schema": s["params"]}
            for s in G.schemas()]
+    out.append({"name": "diagnose",
+                "description": "First call of the run. Name what must change (essential, with the likely "
+                               "cause of each failing check), what would only be better (improvements) "
+                               "and the sequences you will try (plan). Edit tools are refused until it is "
+                               "made.",
+                "input_schema": {"type": "object", "properties": {
+                    "essential": {"type": "array", "items": {"type": "string"}},
+                    "improvements": {"type": "array", "items": {"type": "string"}},
+                    "plan": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["essential", "improvements", "plan"]}})
     out.append({"name": "undo_last",
                 "description": "Drop the last accepted step. Rule steps cannot be dropped.",
                 "input_schema": {"type": "object", "properties": {}, "required": []}})
@@ -249,9 +258,16 @@ def _png_block(png):
                                         "data": base64.b64encode(png).decode()}}
 
 
-def _state_text(state, handover=None, start_circ=None):
+def _state_text(state, handover=None, start_circ=None, requirements=None):
     obs = state["observation"]
-    return observe_digest(obs, handover, state["spec"], start_circ_m2=start_circ)
+    return observe_digest(obs, handover, state["spec"], start_circ_m2=start_circ,
+                          requirements=requirements)
+
+
+def audit_of(state, base_inputs):
+    """The programme audit (placement_audit) of a run_steps state."""
+    from .placement_audit import programme_audit
+    return programme_audit(state["observation"], state["spec"], base_inputs.get("requirements") or {})
 
 
 def _image(state, case):
@@ -350,7 +366,7 @@ class Session:
             best = res["best"]
             self.search_result = res
             tr["search"] = {"evaluated": res["evaluated"], "wall_s": res["wall_s"],
-                            "exhausted": res["exhausted"],
+                            "exhausted": res["exhausted"], "label_swap": res.get("label_swap"),
                             "top": [{"steps": c["steps"], "score": c["score"],
                                      "passes": c["passes"]} for c in res["candidates"][:3]]}
             if best is not None and best["passes"]:
@@ -363,7 +379,9 @@ class Session:
                                 f"{res['wall_s']} s, {len(best['steps'])} step(s)")
                 return None
             found = _search_text(res)
-        digest = _state_text(self.state, self.handover, self.start_circ)
+        tr["audit"] = {"start": audit_of(self.state, self.base_inputs)}
+        digest = _state_text(self.state, self.handover, self.start_circ,
+                             self.base_inputs.get("requirements") or {})
         first = [{"type": "text", "text": _first_text(self.handover, digest, self.n_rule, found)}]
         img_name = None
         if self.with_image:
@@ -396,9 +414,14 @@ class Session:
         if self.handover is None:
             self.finish_run("no_handover", "the plan after the fix has no failing check")
             return None
-        digest = _state_text(self.state, self.handover, self.start_circ)
-        first = [{"type": "text", "text": _first_text_pass(
+        from .placement_audit import audit_text
+        audit = audit_of(self.state, self.base_inputs)
+        tr["audit"] = {"start": audit}
+        atext = audit_text(audit)
+        digest = _state_text(self.state, self.handover, self.start_circ)   # the audit leads the message
+        first = [{"type": "text", "text": atext + "\n" + _first_text_pass(
             self.handover, digest, steps0, before_sum, tr["agent_pass"]["sensors_after_fix"])}]
+        digest = atext + "\n" + digest
         before_img = after_img = None
         if self.with_image:
             before_state = G.run_steps(self.base_inputs, [])
@@ -529,7 +552,26 @@ class Session:
             res["summary"] = summary or text
             block.update(is_error=True, content=[{"type": "text", "text": text}])
 
-        if name == "finish":
+        EDIT_FREE = ("diagnose", "undo_last", "restore", "check")
+        if name == "diagnose":
+            ess, imp, plan = (params.get(k) for k in ("essential", "improvements", "plan"))
+            ok = (isinstance(ess, list) and ess and isinstance(imp, list) and isinstance(plan, list) and plan
+                  and all(isinstance(x, str) for x in ess + imp + plan))
+            if not ok:
+                self.bad += 1
+                err("error: diagnose needs essential (non-empty list of strings), improvements (list) "
+                    "and plan (non-empty list of strings)")
+            else:
+                d = {"essential": ess, "improvements": imp, "plan": plan}
+                self.tr["diagnosis"] = d
+                self.tr.setdefault("diagnoses", []).append(d)
+                res.update(accepted=True, summary="diagnose recorded")
+                block.update(content=[{"type": "text", "text": "Diagnosis recorded. Edit tools are open."}])
+        elif self.enforce and name not in EDIT_FREE and not self.tr.get("diagnosis"):
+            self.tr.setdefault("refusals", []).append({"kind": "diagnose", "text": name})
+            err("Refused: call diagnose {essential, improvements, plan} first. No edit tool or finish "
+                "is accepted before it.", f"refused {name}: diagnose first")
+        elif name == "finish":
             reverted = self._end_sequence()
             st = params.get("status")
             prob = self._depth_problem() if st in ("stuck", "needs_topology") else None
@@ -647,7 +689,8 @@ class Session:
         return _ok_content(self.state, handover=None, lead=lead, fixed=fixed, broken=broken,
                            case=self.case, with_image=self.with_image, res=res,
                            add_image=self.add_image, changes=changes, warnings=warnings,
-                           start_circ=self.start_circ)
+                           start_circ=self.start_circ,
+                           requirements=self.base_inputs.get("requirements") or {})
 
     def limit(self):
         """-> (status, reason) when a call or bad-call limit is reached, else None."""
@@ -681,6 +724,7 @@ class Session:
             tr["agent_pass"]["kept"] = kept
             tr["agent_pass"]["sensors_final"] = _summary(self.state["sensors"])
             tr["agent_pass"]["rooms_under_margin"] = margin_note(self.state)
+            tr.setdefault("audit", {})["final"] = audit_of(self.state, self.base_inputs)
         # Only a solved finish keeps the model's state; any other stop returns the rule's state.
         elif status != "solved" and len(steps) > n_rule:
             tr["reverted"] = True
@@ -862,7 +906,7 @@ def _search_text(res):
 
 
 def _ok_content(state, handover, lead, fixed, broken, case, with_image, res, add_image,
-                changes, warnings, start_circ=None):
+                changes, warnings, start_circ=None, requirements=None):
     s = _summary(state["sensors"])
     lines = [lead]
     if changes:
@@ -878,7 +922,7 @@ def _ok_content(state, handover, lead, fixed, broken, case, with_image, res, add
     if tight:
         lines.append("Rooms with side margin under 0.10 m: " + ", ".join(
             f"{r} {m['side_margin_m']:+.2f} m" for r, m in tight.items()))
-    lines.append("Current state:\n" + _state_text(state, handover, start_circ))
+    lines.append("Current state:\n" + _state_text(state, handover, start_circ, requirements))
     blocks = [{"type": "text", "text": "\n".join(lines)}]
     if with_image:
         png = _image(state, case)

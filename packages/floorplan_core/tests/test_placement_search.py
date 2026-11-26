@@ -87,7 +87,9 @@ def test_session_solved_by_search_never_calls_model(cases):
     tr = A.run(cases["tp002-u2"], m, with_image=False, case="tp002-u2")
     assert tr["status"] == "solved_by_search"
     assert m.calls == []
-    assert tr["search"]["solved"] and tr["search"]["evaluated"] > 0 and tr["search"]["top"]
+    # tp002-u2 is now solved by the label-swap stage (depth 0, dev/diag), so no depth state is evaluated
+    ls = tr["search"]["label_swap"]
+    assert tr["search"]["solved"] and (tr["search"]["evaluated"] > 0 or ls["kept"]) and tr["search"]["top"]
     assert tr["steps"][:len(tr["rule"]["steps"])] == tr["rule"]["steps"]
     assert A.replay(cases["tp002-u2"], tr) == tr["final_sensors"]
     assert tr["final_sensors"]["gates_pass"] and tr["reverted"] is False

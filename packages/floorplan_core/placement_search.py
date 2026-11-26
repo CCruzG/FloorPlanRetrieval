@@ -38,6 +38,7 @@ passes when gates_pass is true and no room is under the margin (placement_agent.
 plan and spec given). Stops on time, candidate count or exhaustion, and after the first depth that holds a
 passing candidate.
 """
+import os
 import time
 
 from . import graph_tools as G
@@ -488,68 +489,173 @@ def _balcony_door_prefix(state, involved):
     return out
 
 
-def _entrance_swaps(base_inputs, steps, start, deadline):
-    """Entrance swap (2026-11-26): when entrance_valid fails, swap the entry room with each other
-    room that is not a balcony (hallway and storage nodes keep their labels), or with it plus the
-    kitchen opening: a kitchen that lands on the entry room is opened to each adjacent living or
-    dining node (kitchen and living stay one room, and a kitchen is a transit room). Each candidate
-    goes through `_repair` and the sensors. The best state that beats `start` by the keep-best rule
-    (`placement_agent.beats`) wins; ties go to the score key. -> (steps, state, n_tried) or None."""
+# kill switch for the all-pairs stage (LABEL_SWAPS_ALL=0 gives the 2026-11-26 entrance-only swap; used to time before and after)
+LABEL_SWAPS_ALL = os.environ.get("LABEL_SWAPS_ALL", "1") != "0"
+NO_SWAP_LABELS = SKIP_SWAP | {"nook"}
+PRIVATE_LABELS = {"bedroom", "master_bedroom", "study", "bathroom"}
+ACCESS_DOOR_RANK = {"hallway": 0, "corridor": 0, "living": 1, "dining": 2}
+
+
+def _kitchen_open_variants(sstate, pre_swap):
+    """Steps that open each kitchen node to each touching living or dining whole or primary node it
+    is not yet open to, when the realised shared wall is long enough (graph_tools.connection_wall_problem,
+    1.2 m for kitchen and living or dining). -> [[step]]."""
+    sspec, splan = sstate["spec"], sstate["plan"]
+    snodes = {str(n["id"]): n for n in sspec.get("nodes") or []}
+    out = []
+    for e in sspec.get("adjacencies") or []:
+        u, v = str(e["u"]), str(e["v"])
+        if e.get("connection") == 2:
+            continue
+        for k, o in ((u, v), (v, u)):
+            nk, no = snodes.get(k), snodes.get(o)
+            if nk is None or no is None or _label(nk) != "kitchen" or (nk.get("kind") or "whole") not in ("whole", "primary"):
+                continue
+            if _label(no) in JOIN_PARTNERS and (no.get("kind") or "whole") in ("whole", "primary") \
+                    and not G.connection_wall_problem(sspec, splan, {"u": k, "v": o, "type": "open"}):
+                out.append(pre_swap + [_step(k, o, "open")])
+    return out
+
+
+def _access_door_steps(sstate):
+    """Doors for the rooms failing access_typed (bedroom, bathroom): to the best touching transit
+    room (hallway, living, dining) with a long enough shared wall. -> [step] (may be empty)."""
+    chk = next((c for c in sstate["sensors"]["checks"] if c["sensor"] == "access_typed"), None)
+    if not chk or chk["ok"]:
+        return []
+    spec, plan = sstate["spec"], sstate["plan"]
+    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
+    conn = _conn_map(spec)
+    out = []
+    for r in sorted(str(x) for x in chk.get("failing_rooms") or []):
+        if r not in nodes or _label(nodes[r]) not in PRIVATE_LABELS:
+            continue
+        cands = []
+        for n, c in conn.get(r, {}).items():
+            rank = ACCESS_DOOR_RANK.get(_label(nodes[n])) if n in nodes else None
+            if rank is None or c == 1 or G.connection_wall_problem(spec, plan, {"u": r, "v": n, "type": "door"}):
+                continue
+            cands.append((rank, n))
+        if cands:
+            out.append(_step(r, sorted(cands)[0][1], "door"))
+    return out
+
+
+def _swap_order(start, pairs):
+    """Order candidate pairs by the audit (swap oversized rooms with undersized ones first): the
+    predicted change in area shortfall when the two labels take each other's regions, most helpful
+    first; ties by ids. `pairs`: [(room id a, room id b)]."""
+    obs = start["observation"]
+    rooms = {}
+    for rid, r in obs["rooms"].items():
+        if r.get("kind") in ("whole", "primary"):
+            a = r.get("group_area_m2") if r.get("group_area_m2") is not None else r.get("area_m2")
+            rooms[rid.split("/", 1)[0]] = (a or 0.0, r.get("norm_area_m2") or 0.0)
+
+    def short(area, norm):
+        return max(0.0, norm - area)
+
+    def delta(p):
+        (aa, na), (ab, nb) = rooms.get(p[0], (0, 0)), rooms.get(p[1], (0, 0))
+        # label a takes region b and the reverse: the norms stay with the labels
+        return (short(ab, na) + short(aa, nb)) - (short(aa, na) + short(ab, nb))
+    return sorted(pairs, key=lambda p: (delta(p), p))
+
+
+def _entrance_swaps(base_inputs, steps, start, deadline, info=None):
+    """Label swaps (2026-11-26; generalised from the entrance swap). Runs when entrance_valid
+    fails, or when any hard check fails.
+    - Entrance failing: the entry room swaps with each other room that is not a balcony, hallway
+      or storage and has another label (as before), first.
+    - Any hard check failing: every pair of room labels (not hallway, storage, nook; balconies
+      allowed), ordered by the audit (`_swap_order`): oversized with undersized first.
+    Each pair is tried with the standard repairs as variants: the swap alone, the swap and the kitchen opened to a
+    touching living or dining node (shared wall >= 1.2 m), the swap and doors for bedrooms or bathrooms that
+    lost their transit door; a balcony door goes before the swap when the access guard asks for it.
+    Before the pairs, when the kitchen fails daylight or kitchen_access: the kitchen opened to living or
+    dining, with no swap. Each candidate goes through `_repair`. The best state that beats `start` by the
+    keep-best rule (`placement_agent.beats`) wins; ties go to the score key. Stops at `deadline`.
+    `info` (dict, optional) receives `tried` and `mode`. -> (steps, state, n_tried) or None."""
     from .placement_agent import beats
     fail, _, _ = _failing(start)
     entry = fail.get("entrance_valid")
-    if not entry:
+    gates_fail = LABEL_SWAPS_ALL and not start["sensors"]["summary"]["gates_pass"]
+    if not entry and not gates_fail:
         return None
     spec = start["spec"]
     rn = _room_nodes(spec)
-    nodes = {str(n["id"]): n for n in spec.get("nodes") or []}
-    room_of = _room_of(spec)
     base_sum = _summary(start)
     best, tried = None, 0
-    for er in sorted(entry):
-        a = rn.get(er)
-        if a is None or _label(a) in SKIP_SWAP:
-            continue
-        for xr in sorted(rn):
-            x = rn[xr]
-            if xr == er or _label(x) in SKIP_SWAP or _label(x) == "balcony" or _label(x) == _label(a):
-                continue
-            if time.perf_counter() >= deadline:
-                break
-            sw = {"tool": "swap_rooms", "params": {"a": min(str(a["id"]), str(x["id"])),
-                                                   "b": max(str(a["id"]), str(x["id"]))}}
-            pre = []
-            sstate = G.run_steps(base_inputs, steps + [sw])
-            if sstate["stopped_at"] is not None:      # the access guard: give the balcony a door first
-                pre = _balcony_door_prefix(start, {str(a["id"]), str(x["id"])})
-                if not pre:
-                    continue
-                sstate = G.run_steps(base_inputs, steps + pre + [sw])
-                if sstate["stopped_at"] is not None:
-                    continue
-            variants = [pre + [sw]]
-            if _label(x) == "kitchen":     # the kitchen lands on the entry room: open it to living or dining
-                if True:
-                    sspec = sstate["spec"]
-                    snodes = {str(n["id"]): n for n in sspec.get("nodes") or []}
-                    kit = str(a["id"])      # the node id that now carries the kitchen label (ids stay)
-                    for e in sspec.get("adjacencies") or []:
-                        u, v = str(e["u"]), str(e["v"])
-                        if kit not in (u, v) or e.get("connection") == 2:
-                            continue
-                        o = v if u == kit else u
-                        if _label(snodes[o]) in JOIN_PARTNERS and (snodes[o].get("kind") or "whole") in ("whole", "primary"):
-                            variants.append(pre + [sw, _step(kit, o, "open")])
-            for v in variants:
+    done_keys = set()
+
+    def consider(v):
+        nonlocal best, tried
+        tried += 1
+        rsteps, new = _repair(base_inputs, steps + v)
+        if new is None or not beats(base_sum, _summary(new)):
+            return
+        key, _, _ = _score(new, len(rsteps))
+        if best is None or key < best[0]:
+            best = (key, rsteps, new)
+
+    # (1) kitchen opened with no swap, when the kitchen has the failing daylight or access check
+    if fail.get("daylight") or fail.get("kitchen_access"):
+        kit_bad = {r for r in (fail.get("daylight", set()) | fail.get("kitchen_access", set()))
+                   if r in rn and _label(rn[r]) == "kitchen"} or \
+                  ({r for r in rn if _label(rn[r]) == "kitchen"} if fail.get("kitchen_access") else set())
+        if kit_bad:
+            for v in _kitchen_open_variants(start, []):
                 if time.perf_counter() >= deadline:
                     break
-                tried += 1
-                rsteps, new = _repair(base_inputs, steps + v)
-                if new is None or not beats(base_sum, _summary(new)):
+                consider(v)
+    # (2) pairs: the entry room's first, then every pair
+    pairs, seen = [], set()
+    if entry:
+        for er in sorted(entry):
+            a = rn.get(er)
+            if a is None or _label(a) in SKIP_SWAP:
+                continue
+            for xr in sorted(rn):
+                x = rn[xr]
+                if xr == er or _label(x) in SKIP_SWAP or _label(x) == "balcony" or _label(x) == _label(a):
                     continue
-                key, _, _ = _score(new, len(rsteps))
-                if best is None or key < best[0]:
-                    best = (key, rsteps, new)
+                seen.add(frozenset((er, xr)))
+                pairs.append((er, xr))
+    if gates_fail:
+        rest = []
+        ids = sorted(r for r in rn if _label(rn[r]) not in NO_SWAP_LABELS)
+        for i, ra in enumerate(ids):
+            for rb in ids[i + 1:]:
+                if _label(rn[ra]) == _label(rn[rb]) or frozenset((ra, rb)) in seen:
+                    continue
+                rest.append((ra, rb))
+        pairs += _swap_order(start, rest)
+    for er, xr in pairs:
+        if time.perf_counter() >= deadline:
+            break
+        a, x = rn[er], rn[xr]
+        sw = {"tool": "swap_rooms", "params": {"a": min(str(a["id"]), str(x["id"])),
+                                               "b": max(str(a["id"]), str(x["id"]))}}
+        pre = []
+        sstate = G.run_steps(base_inputs, steps + [sw])
+        if sstate["stopped_at"] is not None:      # the access guard: give the balcony a door first
+            pre = _balcony_door_prefix(start, {str(a["id"]), str(x["id"])})
+            if not pre:
+                continue
+            sstate = G.run_steps(base_inputs, steps + pre + [sw])
+            if sstate["stopped_at"] is not None:
+                continue
+        base_v = pre + [sw]
+        variants = [base_v] + _kitchen_open_variants(sstate, base_v)
+        doors = _access_door_steps(sstate)
+        if doors:
+            variants.append(base_v + doors)
+        for v in variants:
+            if time.perf_counter() >= deadline:
+                break
+            consider(v)
+    if info is not None:
+        info.update(tried=tried, mode="entrance+all_pairs" if entry else "all_pairs")
     return None if best is None else (best[1], best[2], tried)
 
 
@@ -724,10 +830,9 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
     out, evaluated, rejected = [], 0, 0
     frontier = [(skey, rule_steps, start)]
     stop = False
-    ent = _entrance_swaps(base_inputs, rule_steps, start, t0 + ENTRANCE_SWAP_BUDGET * time_budget_s)
     ent_info = {"tried": 0, "kept": None, "wall_s": 0.0}
+    ent = _entrance_swaps(base_inputs, rule_steps, start, t0 + ENTRANCE_SWAP_BUDGET * time_budget_s, ent_info)
     if ent is not None:
-        ent_info["tried"] = ent[2]
         steps1, st1 = ent[0], ent[1]
         k1 = _key(st1["spec"])
         seen.add(k1)
@@ -788,5 +893,5 @@ def search(base_inputs, rule_steps, max_depth=2, max_candidates=400, time_budget
     cands = [c for _, _, c in out]
     return {"candidates": cands, "best": cands[0] if cands else None, "evaluated": evaluated,
             "wall_s": round(time.perf_counter() - t0, 3), "exhausted": exhausted,
-            "rejected": rejected, "entrance_swap": ent_info,
+            "rejected": rejected, "entrance_swap": ent_info, "label_swap": ent_info,
             "start": {"score": sscore, "passes": spass, "sensors": _summary(start)}}
