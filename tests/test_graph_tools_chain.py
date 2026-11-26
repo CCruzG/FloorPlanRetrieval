@@ -84,7 +84,7 @@ def test_routes(S):
     inp = _inputs(S, "test_boundary_001b")
     c = S.app.test_client()
     sc = c.get("/graph_tools/schema").get_json()
-    assert {t["name"] for t in sc["tools"]} == {"move_node", "set_t", "set_line", "swap_rooms", "set_adjacency", "set_connection", "assign_cell", "slide_entrance", "absorb_hall"}
+    assert {t["name"] for t in sc["tools"]} == {"move_node", "set_t", "set_line", "swap_rooms", "set_adjacency", "set_connection", "assign_cell", "move_node_to_cell", "split_cell", "slide_entrance", "absorb_hall"}
     gen = c.post("/generate", json={**inp, "realiser": "relative"}).get_json()
     r = c.post("/graph_tools/run", json={**inp, "steps": []}).get_json()
     assert r["status"] == "ok"
