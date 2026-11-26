@@ -97,3 +97,26 @@ def test_observe_open_kitchen_minimum(rules, edge, area):
     o = observe(spec, plan, sensors)
     assert (o["rooms"]["r_1"]["min_edge_m"], o["rooms"]["r_1"]["min_area_m2"]) == (edge, area)
     assert ("r_1" in _tight_rooms(o, plan=plan, spec=spec)) == (edge > 1.4)
+
+
+# access guard (2026-11-26)
+
+def _chk(name, ok, rooms):
+    return {"sensor": name, "ok": ok, "failing_rooms": rooms}
+
+
+def test_access_regression_new_unreachable_room_rejected():
+    from packages.floorplan_core.graph_tools import access_regression
+    before = {"checks": [_chk("walk", True, []), _chk("reachability", True, [])]}
+    after = {"checks": [_chk("walk", False, ["r_2"]), _chk("reachability", True, [])]}
+    assert "walk" in access_regression(before, after) and "r_2" in access_regression(before, after)
+    after = {"checks": [_chk("walk", True, []), _chk("reachability", False, ["r_3"])]}
+    assert "reachability" in access_regression(before, after)
+
+
+def test_access_regression_old_failure_not_held_against_step():
+    from packages.floorplan_core.graph_tools import access_regression
+    before = {"checks": [_chk("walk", False, ["r_2"])]}
+    assert access_regression(before, {"checks": [_chk("walk", False, ["r_2"])]}) is None
+    assert access_regression(before, {"checks": [_chk("walk", False, ["r_2", "r_5"])]}) is not None
+    assert access_regression(before, {"checks": [_chk("walk", True, [])]}) is None
