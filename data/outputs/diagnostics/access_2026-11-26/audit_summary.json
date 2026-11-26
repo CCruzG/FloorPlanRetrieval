@@ -1,10 +1,10 @@
 {
  "start": {
   "cases": 194,
-  "walk_fails": 92,
+  "walk_fails": 95,
   "walk_fails_other_hard_pass": 0,
   "unreachable_and_all_hard_pass": 0,
-  "disagree_walk_vs_reach": 38,
+  "disagree_walk_vs_reach": 42,
   "errors": 0,
   "only_keys": [],
   "disagreements": [
@@ -157,6 +157,25 @@
      "r_4",
      "r_0"
     ]
+   ],
+   [
+    [
+     "test-plate-002",
+     [
+      1,
+      0,
+      0,
+      0
+     ],
+     true,
+     "u1",
+     "1B1b",
+     5
+    ],
+    [
+     "r_2"
+    ],
+    []
    ],
    [
     [
@@ -324,6 +343,25 @@
      "r_1",
      "r_0"
     ]
+   ],
+   [
+    [
+     "test-plate-002",
+     [
+      0,
+      0,
+      0,
+      1
+     ],
+     true,
+     "u1",
+     "3B2b",
+     5
+    ],
+    [
+     "r_5"
+    ],
+    []
    ],
    [
     [
@@ -621,6 +659,47 @@
      "test-plate-002-2",
      [
       1,
+      1,
+      1,
+      0
+     ],
+     false,
+     "u2",
+     "1B1b",
+     2
+    ],
+    [
+     "r_0"
+    ],
+    []
+   ],
+   [
+    [
+     "test-plate-002-2",
+     [
+      1,
+      1,
+      1,
+      0
+     ],
+     false,
+     "u2",
+     "1B1b",
+     5
+    ],
+    [
+     "r_1",
+     "r_2"
+    ],
+    [
+     "r_1"
+    ]
+   ],
+   [
+    [
+     "test-plate-002-2",
+     [
+      1,
       0,
       0,
       0
@@ -823,11 +902,11 @@
   ]
  },
  "fix1": {
-  "cases": 194,
-  "walk_fails": 21,
+  "cases": 191,
+  "walk_fails": 22,
   "walk_fails_other_hard_pass": 0,
   "unreachable_and_all_hard_pass": 0,
-  "disagree_walk_vs_reach": 10,
+  "disagree_walk_vs_reach": 11,
   "errors": 0,
   "only_keys": [],
   "disagreements": [
@@ -875,18 +954,16 @@
      [
       0,
       0,
-      1,
-      0
+      0,
+      1
      ],
      true,
      "u1",
-     "2B2b",
+     "3B2b",
      5
     ],
     [
-     "r_2",
-     "r_4",
-     "r_5/stor0"
+     "r_5"
     ],
     []
    ],
@@ -926,6 +1003,25 @@
     [
      "r_4",
      "r_0"
+    ],
+    []
+   ],
+   [
+    [
+     "test-plate-002-2",
+     [
+      1,
+      1,
+      1,
+      0
+     ],
+     true,
+     "u1",
+     "1B1b",
+     1
+    ],
+    [
+     "r_1"
     ],
     []
    ],
@@ -1042,11 +1138,11 @@
   ]
  },
  "fix2": {
-  "cases": 194,
-  "walk_fails": 17,
+  "cases": 191,
+  "walk_fails": 18,
   "walk_fails_other_hard_pass": 0,
   "unreachable_and_all_hard_pass": 0,
-  "disagree_walk_vs_reach": 8,
+  "disagree_walk_vs_reach": 9,
   "errors": 0,
   "only_keys": [],
   "disagreements": [
@@ -1075,18 +1171,16 @@
      [
       0,
       0,
-      1,
-      0
+      0,
+      1
      ],
      true,
      "u1",
-     "2B2b",
+     "3B2b",
      5
     ],
     [
-     "r_2",
-     "r_4",
-     "r_5/stor0"
+     "r_5"
     ],
     []
    ],
@@ -1108,6 +1202,25 @@
     [
      "r_5/circ1"
     ]
+   ],
+   [
+    [
+     "test-plate-002-2",
+     [
+      1,
+      1,
+      1,
+      0
+     ],
+     true,
+     "u1",
+     "1B1b",
+     1
+    ],
+    [
+     "r_1"
+    ],
+    []
    ],
    [
     [

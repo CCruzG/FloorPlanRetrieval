@@ -64,3 +64,14 @@ def test_walk_ignores_balcony():
 def test_walk_in_registry_as_hard_geometric():
     assert ("walk", TS.check_walk, "hard") in TS.REGISTRY
     assert "walk" in TS.GEOMETRIC_SENSORS
+
+
+def test_walk_fail3_living_arm_does_not_count_as_reached():
+    """test-plate-002 mix 0/0/1/0 u1 rank 5 fix1 (2026-11-26): the disc reaches a thin arm of r_5/primary
+    (4 m2 of core) but cannot enter its living body; the room must count as unreached."""
+    import json
+    import pathlib
+    d = json.loads((pathlib.Path(__file__).parent / "data" / "walk_fail3_plan.json").read_text())
+    un = TS.walk_unreached(d["plan"], d["mm"])
+    assert "r_5/primary" in un
+    assert {"r_2", "r_4", "r_5/stor0"} <= set(un)

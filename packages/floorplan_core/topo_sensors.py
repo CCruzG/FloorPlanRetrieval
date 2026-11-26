@@ -1462,8 +1462,18 @@ def walk_unreached(plan, mm, clear=WALK_CLEAR_MM, wall=WALK_WALL_MM, geometry=No
     if geometry is not None:      # drawing aid: walls, openings, free floor, the disc's reachable core
         geometry.update(walls=walls, cuts=unary_union(cuts) if cuts else None, free=free,
                         start=start, ent=ent, rooms=rooms)
+    # reached = the disc's core touches the room AND its centre can get within clear/2 of the room's
+    # pole (the point deepest inside it): a thin arm of a room, or a sliver, does not count as entering it
     return [rid for rid, p in rooms.items() if lab.get(rid) != "balcony"
-            and start.intersection(p).area * mm * mm / 1e6 < WALK_MIN_AREA_M2]
+            and (start.intersection(p).area * mm * mm / 1e6 < WALK_MIN_AREA_M2
+                 or start.distance(_walk_pole(p)) * mm > clear / 2 + 1.0)]
+
+
+def _walk_pole(poly):
+    """Point deepest inside a room polygon (pole of inaccessibility of its largest part)."""
+    from shapely.ops import polylabel
+    part = max(getattr(poly, "geoms", [poly]), key=lambda g: g.area)
+    return polylabel(part, tolerance=1.0 / 1e4)
 
 
 def check_walk(ctx):
