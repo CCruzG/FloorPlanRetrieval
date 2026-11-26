@@ -514,6 +514,32 @@ export function createRenderPipeline({
     img.src=dataUrl;
     metaEl.textContent=meta;
     box.classList.add('show');
+    img.title='Click to enlarge';
+  }
+
+  // Enlarged view of the final render: fits the viewport at its own aspect; Esc, close button or a click outside closes it.
+  document.addEventListener('click',(e)=>{if(e.target&&e.target.id==='render-result-img')openRenderModal();});
+  function closeRenderModal(){
+    const m=document.getElementById('render-modal');
+    if(m)m.classList.remove('show');
+    document.removeEventListener('keydown',renderModalKey,true);
+  }
+  function renderModalKey(e){
+    if(e.key==='Escape'){e.stopPropagation();closeRenderModal();}
+  }
+  function openRenderModal(){
+    const src=document.getElementById('render-result-img')?.src;
+    const m=document.getElementById('render-modal');
+    const big=document.getElementById('render-modal-img');
+    if(!src||!m||!big)return;
+    big.src=src;
+    m.classList.add('show');
+    document.addEventListener('keydown',renderModalKey,true);
+    if(!m.dataset.wired){
+      m.dataset.wired='1';
+      m.addEventListener('click',(e)=>{if(e.target!==big)closeRenderModal();});
+      document.getElementById('render-modal-close')?.addEventListener('click',closeRenderModal);
+    }
   }
 
   async function parseApiResponse(resp){
