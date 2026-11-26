@@ -1045,16 +1045,6 @@ def check_kitchen_ratio(ctx):
         return {"ok": True, "failing_rooms": [], "margin": 0.0, "skipped": True,
                 "detail": "no kitchen or no living room — skipped"}
     ratio = kitchen / living
-    # An open kitchen (open to a living or dining room along >= 1.2 m, the min_room_size test) and
-    # that room are one space; the ratio does not apply to it (Camilo 2026-11-27).
-    groups = {}
-    for rid in ctx["poly_by_id"]:
-        if isinstance(rid, str) and "/" in rid:
-            groups.setdefault(rid.split("/", 1)[0], []).append(rid)
-    links = _open_kitchen_links(ctx, groups)
-    if links and all(_group_base(k) in links for k in kit_ids):
-        return {"ok": True, "failing_rooms": [], "margin": 0.0, "ratio": round(ratio, 4), "open_kitchen": True,
-                "detail": f"kitchen {kitchen:.1f} m² is open to the living area: one space, ratio not applied"}
     ok = ratio <= KITCHEN_LIVING_MAX_RATIO + 1e-6
     return {"ok": ok, "failing_rooms": [] if ok else kit_ids + liv_ids,
             "margin": round(KITCHEN_LIVING_MAX_RATIO - ratio, 4), "ratio": round(ratio, 4),
@@ -1555,6 +1545,9 @@ def check_balcony_frontage(ctx):
         if short_on and not long_on:
             failing.append(b)
             notes.append(f"{_nm(ctx, b)} ({max(w, h):.1f} x {min(w, h):.1f} m) touches the facade by a short side only")
+        elif not short_on and not long_on:     # enclosed (Camilo 2026-11-27, 007 u1 r1)
+            failing.append(b)
+            notes.append(f"{_nm(ctx, b)} does not touch the facade")
     ok = not failing and not dropped
     return {"ok": ok, "failing_rooms": failing, "margin": -float(len(failing)),
             "detail": "every balcony has its longest side on the facade or no facade contact" if ok else "; ".join(notes)}

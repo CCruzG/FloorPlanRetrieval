@@ -786,7 +786,6 @@ def _tagged_moves(state):
             + [(m, False) for m in _swap_moves(state)] + [(m, False) for m in _line_moves(state)]
             + [(m, False) for m in _area_line_moves(state)]
             + [(m, False) for m in _open_moves(state)]
-            + [(m, False) for m in _kitchen_ratio_open_moves(state)]
             + [(m, True) for m in _kitchen_open_moves(state)]
             + [(m, False) for m in _hall_width_moves(state)]
             + [(m, False) for m in _cell_moves(state)])
