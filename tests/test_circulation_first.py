@@ -89,3 +89,26 @@ def test_verify_result_runs(case):
     _, r = case
     v = verify_result(r, ("1B1b", "2B1b", "2B2b"))
     assert v["overlap"] == 0 and v["outside_outline"] == 0 and v["unit_no_door"] == 0 and v["hall_disconnected"] == 0
+
+
+def test_plate_5_short_corridor():
+    r = assemble_circulation_first(PLATES["plate-5"], MIX)
+    assert r["status"] == "ok", r["reason"]
+    assert [c["role"] for c in r["corridors"]] == ["corridor"]
+    x0, y0, x1, y1 = Polygon(r["corridors"][0]["polygon"]).bounds
+    assert abs((x1 - x0) - 8.4) < 1e-3
+    px0, _, px1, _ = Polygon(r["boundary"]).bounds
+    assert abs((x0 - px0) - 5.8) < 1e-3 and abs((px1 - x1) - 5.8) < 1e-3
+    st = Polygon(r["cores"][0]["stair_polygon"]).bounds
+    assert abs((st[0] + st[2]) / 2 - (x0 + x1) / 2) < 1e-3 and abs((st[2] - st[0]) - 6.0) < 1e-3
+    ends = [Polygon(u["polygon"]) for u in r["units"] if Polygon(u["polygon"]).bounds[0] < x0 + 1e-3
+            or Polygon(u["polygon"]).bounds[2] > x1 - 1e-3]
+    assert len(ends) == 4
+    circ = Polygon(r["corridors"][0]["polygon"])
+    assert all(g.intersection(circ).length >= 0.9 for g in ends)
+
+
+@pytest.mark.parametrize("name,n", [("test-plate-006", 3), ("test-plate-007", 9), ("test-plate-008", 5)])
+def test_other_plates_keep_landings(name, n):
+    r = assemble_circulation_first(PLATES[name], MIX)
+    assert len(r["units"]) == n
