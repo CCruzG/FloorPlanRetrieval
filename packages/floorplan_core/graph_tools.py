@@ -1348,6 +1348,31 @@ def _summary(sensors):
                         for c in sensors["checks"] if not c["ok"]]}
 
 
+PIN_TOOLS = ("set_line", "set_t")          # line moves keep every cell with its owner
+UNPIN_TOOLS = ("move_node", "set_adjacency")  # node or topology moves let cells follow nodes again
+
+
+def pin_cells(spec):
+    """Cell pinning (Camilo 2026-11-26). Before a line move, every cell without a node keeps its
+    current owner (spec["cell_overrides"] entries with pin: True), so the move changes only the
+    rooms on either side of the line instead of re-sharing cells across the plan. An assign_cell
+    override for a cell replaces its pin. -> a new spec."""
+    from packages.floorplan_core.realise_relative import cell_table
+    out = copy.deepcopy(spec)
+    have = {o["cell"] for o in out.get("cell_overrides") or []}
+    pins = [{"cell": cid, "to": c["owner"], "pin": True} for cid, c in sorted(cell_table(out).items())
+            if not c["has_node"] and cid not in have and c.get("owner") is not None]
+    out["cell_overrides"] = list(out.get("cell_overrides") or []) + pins
+    return out
+
+
+def unpin_cells(spec):
+    """Drop the pins, keep explicit assign_cell overrides. -> a new spec."""
+    out = copy.deepcopy(spec)
+    out["cell_overrides"] = [o for o in out.get("cell_overrides") or [] if not o.get("pin")]
+    return out
+
+
 def run_steps(base_inputs, steps):
     """Build the Spec, apply `steps` ([{tool, params}]) in order, realise after each.
     A rejected step stops the run and is logged with its reason. The returned state is the
@@ -1366,7 +1391,8 @@ def run_steps(base_inputs, steps):
         params = (step or {}).get("params") if isinstance(step, dict) else None
         params = {} if params is None else params
         try:
-            res = apply(tool, spec, params)
+            src = pin_cells(spec) if tool in PIN_TOOLS else unpin_cells(spec) if tool in UNPIN_TOOLS else spec
+            res = apply(tool, src, params)
         except GraphToolRejected as exc:
             log.append({"step": i, "tool": tool, "params": params, "rejected": exc.reason,
                         "changes": [], "warnings": []})
