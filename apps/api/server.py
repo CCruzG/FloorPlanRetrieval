@@ -2092,7 +2092,8 @@ def floor_plates_delete(plate_id):
 
 def _assemble_from_body(body):
     """Shared by /assemble_floor_plate and /compose_plate. Body: plate_id or boundary_m, mix,
-    optional street_edges, north_deg. Returns (assembler result, None) or (None, error response)."""
+    optional street_edges, north_deg, floors (positive int; sets the lift count with core_model "boxes"),
+    core_model ("block20" default, or "boxes"). Returns (assembler result, None) or (None, error response)."""
     from packages.floor_plate_design.assembler import assemble_plate
     if not isinstance(body, dict):
         return None, (jsonify({"error": "invalid JSON body"}), 400)
@@ -2124,8 +2125,14 @@ def _assemble_from_body(body):
         return None, (jsonify({"error": "street_edges must be a list of integers"}), 400)
     if north is not None and (isinstance(north, bool) or not isinstance(north, (int, float))):
         return None, (jsonify({"error": "north_deg must be a number"}), 400)
+    floors = body.get("floors")
+    if floors is not None and (isinstance(floors, bool) or not isinstance(floors, int) or floors < 1):
+        return None, (jsonify({"error": "floors must be a positive integer"}), 400)
+    core_model = body.get("core_model", "block20")
+    if core_model not in ("block20", "boxes"):
+        return None, (jsonify({"error": "core_model must be 'block20' or 'boxes'"}), 400)
     try:
-        return assemble_plate(boundary, mix, street, north or 0.0), None
+        return assemble_plate(boundary, mix, street, north or 0.0, floors=floors, core_model=core_model), None
     except ValueError as exc:
         return None, (jsonify({"error": str(exc)}), 400)
 

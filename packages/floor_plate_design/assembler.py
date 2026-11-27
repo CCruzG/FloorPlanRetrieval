@@ -24,6 +24,8 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
+from . import core_boxes
+
 TYPES = ("1B1b", "2B1b", "2B2b", "3B2b")
 
 PARAMS = {
@@ -72,17 +74,24 @@ PARAMS = {
     "eps": 1e-6,
     "snap_decimals": 3,
     "out_decimals": 4,
+    # circulation core as boxes (core_model="boxes"; spec 2026-11-25). The dict is core_boxes.CORE_PARAMS.
+    "core": core_boxes.CORE_PARAMS,
 }
 
 # Diagnostics only: ASSEMBLER_SELECTION="mix,residual,sun,..." overrides the rule 8a order.
 if os.environ.get("ASSEMBLER_SELECTION"):
     PARAMS["selection"] = tuple(k.strip() for k in os.environ["ASSEMBLER_SELECTION"].split(",") if k.strip())
 
+CORE_MODELS = ("block20", "boxes")
+
 REJECT_KEYS = (
     "outside_outline", "overlap", "unit_below_min_area", "unit_below_min_depth",
     "unit_outside_type_limits", "unit_no_door", "unit_no_facade", "unit_not_rect_or_L", "hall_disconnected", "hall_no_door",
     "hall_to_facade_unneeded", "no_units",
 )
+# core_model="boxes" adds these to `rejects` (block20 output keeps REJECT_KEYS only)
+REJECT_KEYS_BOXES = REJECT_KEYS + ("lifts_short", "core_does_not_fit")
+BEDROOMS = {t: int(t[0]) for t in TYPES}
 
 
 # ── small rect helpers: rect = (x0, y0, x1, y1) ──────────────────────────────
@@ -348,6 +357,9 @@ class _Ctx:
         self.allowed = (1 << len(TYPES)) - 1 if allowed is None else allowed
         # units rejected only because their area/frontage fit excluded types: parts -> (area, raw mask)
         self.blocked = {}
+        # core_model="boxes": lifts in the core, floors given, door segments kept clear of unit doors,
+        # count of (wing, arrangement) pairs where no template fits
+        self.lifts, self.floors, self.reserved, self.nofit = 1, None, (), 0
         self.pts = pts
         self.north_deg = north_deg
         self.edges = _edge_rects(pts)
@@ -458,6 +470,27 @@ def _l_ok(parts):
     return abs(elo - lo) < eps or abs(ehi - hi) < eps
 
 
+def _free_interval(lo, hi, line, vertical, reserved, eps):
+    """Longest part of [lo, hi] on the wall line (x = line when vertical, else y = line) that no reserved
+    door segment covers. Reserved segments are (x0, y0, x1, y1)."""
+    cuts = []
+    for sg in reserved:
+        if vertical and abs(sg[0] - line) < eps and abs(sg[2] - line) < eps:
+            cuts.append((min(sg[1], sg[3]), max(sg[1], sg[3])))
+        elif (not vertical) and abs(sg[1] - line) < eps and abs(sg[3] - line) < eps:
+            cuts.append((min(sg[0], sg[2]), max(sg[0], sg[2])))
+    if not cuts:
+        return lo, hi
+    best, cur = (lo, lo), lo
+    for a, b in sorted(cuts):
+        if a > cur and min(a, hi) - cur > best[1] - best[0]:
+            best = (cur, min(a, hi))
+        cur = max(cur, b)
+    if hi > cur and hi - cur > best[1] - best[0]:
+        best = (cur, hi)
+    return best
+
+
 def _unit_eval(parts, doors, ctx, walk_c):
     """parts: [base rect, extras...]. Returns (record, violations).
     record = (area, cut_w, depth, facade, door, entrance, mask, walk)."""
@@ -473,18 +506,27 @@ def _unit_eval(parts, doors, ctx, walk_c):
             L = _contact(r, c, eps)
             if L <= eps:
                 continue
+            vert = abs(r[2] - c[0]) < eps or abs(r[0] - c[2]) < eps
+            if vert:
+                x = r[2] if abs(r[2] - c[0]) < eps else r[0]
+                lo, hi = max(r[1], c[1]), min(r[3], c[3])
+            else:
+                y = r[3] if abs(r[3] - c[1]) < eps else r[1]
+                lo, hi = max(r[0], c[0]), min(r[2], c[2])
+            if ctx.reserved:
+                # core_model="boxes": the wall length of the stair and lift doors is not a unit door
+                lo, hi = _free_interval(lo, hi, x if vert else y, vert, ctx.reserved, eps)
+                L = hi - lo
+                if L <= eps:
+                    continue
             door += L
             if L > best + 1e-9:
                 best, dpart = L, r
-                if abs(r[2] - c[0]) < eps or abs(r[0] - c[2]) < eps:
+                if vert:
                     vertical = True
-                    x = r[2] if abs(r[2] - c[0]) < eps else r[0]
-                    lo, hi = max(r[1], c[1]), min(r[3], c[3])
                     ent = (x, (lo + hi) / 2)
                 else:
                     vertical = False
-                    y = r[3] if abs(r[3] - c[1]) < eps else r[1]
-                    lo, hi = max(r[0], c[0]), min(r[2], c[2])
                     ent = ((lo + hi) / 2, y)
     w, h = dpart[2] - dpart[0], dpart[3] - dpart[1]
     if ent is None:
@@ -643,6 +685,253 @@ def _skeletons(wing, ctx):
                                     }
 
 
+# ── core_model="boxes": skeletons from the core templates (spec 2026-11-25) ───
+
+def _row_alts(lo, hi, obst, vv, flip, uvf, axis, ends_first, ends_last, adj):
+    """Alternatives for one unit row. The row spans u in [lo, hi]; `obst` are (ua, ub, strip) blocks that
+    cut it (wing coordinates; strip = rect behind the block or None). A strip goes to the piece on its left
+    or right as an L arm. `ends_first` / `ends_last`: extras for the first / last piece (the piece must
+    reach lo / hi). `adj`: (u_edge, side, rect): extra for the piece that ends ('L') or starts ('R') at u_edge.
+    Returns a list of alternatives; each is a list of pieces (rect, 'row', axis, extras)."""
+    eps = PARAMS["eps"]
+    segs, cur = [], lo
+    for ua, ub, _ in sorted(obst, key=lambda o: (o[0], o[1])):
+        ua, ub = max(ua, lo), min(ub, hi)
+        if ua - cur > eps:
+            segs.append((cur, ua))
+        cur = max(cur, ub)
+    if hi - cur > eps:
+        segs.append((cur, hi))
+    strips = [o for o in obst if o[2] is not None]
+
+    def seg_ending(u):
+        for k, (a, b) in enumerate(segs):
+            if abs(b - u) < eps:
+                return k
+        return None
+
+    def seg_starting(u):
+        for k, (a, b) in enumerate(segs):
+            if abs(a - u) < eps:
+                return k
+        return None
+    out = []
+    for choice in itertools.product("LR", repeat=len(strips)):
+        extras = [[] for _ in segs]
+        ok = True
+        for o, ch in zip(strips, choice):
+            k = seg_ending(o[0]) if ch == "L" else seg_starting(o[1])
+            if k is None:
+                ok = False
+                break
+            extras[k].append((o[2], "last" if ch == "L" else "first"))
+        if not ok:
+            continue
+        for e in ends_first:
+            if not segs or abs(segs[0][0] - lo) > eps:
+                ok = False
+                break
+            extras[0].append((e, "first"))
+        for e in ends_last:
+            if not ok or not segs or abs(segs[-1][1] - hi) > eps:
+                ok = False
+                break
+            extras[-1].append((e, "last"))
+        for u, side, rect in adj:
+            k = seg_ending(u) if side == "L" else seg_starting(u)
+            if k is None:
+                ok = False
+                break
+            extras[k].append((rect, "last" if side == "L" else "first"))
+        if not ok:
+            continue
+        out.append([(uvf(a, b, vv[0], vv[1]), "row", axis, tuple(extras[k])) for k, (a, b) in enumerate(segs)])
+    return out
+
+
+def _skeletons_boxes(wing, ctx):
+    """Yield skeleton dicts for one host wing with the core as boxes (spec 2026-11-25). Every arrangement in
+    PARAMS["core"]["arrangements"] is tried, with both mirrors, both flips, the core position grid and snaps."""
+    P = PARAMS
+    Cp = P["core"]
+    axis, L, D, mode = _wing_access(wing)
+    if mode == "through":
+        return
+    h, d, eps = P["hall_w"], P["min_depth"], P["eps"]
+    x0, y0 = wing[0], wing[1]
+    tmin = min(s["min_area"] for s in P["types"].values())
+    tmax = P["max_area_factor"] * max(s["target_area"] for s in P["types"].values())
+    arm_min = min(s["min_frontage"] for s in P["types"].values())
+    we_lo, we_hi = max(d, tmin / D), tmax / D
+    grid = P["grid"] if L <= P["long_wing"] else P["grid_long"]
+    off = x0 if axis == "x" else y0
+    snaps = sorted({round(c - off, 6) for c in (ctx.xs if axis == "x" else ctx.ys) if 0 < c - off < L})
+    base = sorted({round(k * grid, 6) for k in range(0, int(L / grid + 1e-9) + 1)} | set(snaps) | {round(L, 6)})
+    gc = P["grid_core"]
+    cbase = {round(k * gc, 6) for k in range(int(L / gc + 1e-9) + 1)} | set(snaps) | {0.0}
+    mb = P["min_band"]
+    ext = Cp["ext_w"]
+    for arr in Cp["arrangements"]:
+        if arr == "C":
+            # C: the hall length is variable; the core need not span the wing (units beyond reach the hall
+            # through wide units or end bands)
+            w0 = core_boxes.core_templates(ctx.lifts, D, mode, "C", min_depth=d, hall_w=h, L=None)
+            wmin = w0[0]["W"] if w0 else None
+            Ws = [] if wmin is None else sorted({round(wmin + k * gc, 6) for k in range(int((L - wmin) / gc + 1e-9) + 1)} | {round(L, 6)})
+            tpls = [t for W in Ws if W <= L + eps for t in core_boxes.core_templates(ctx.lifts, D, mode, "C", min_depth=d, hall_w=h, L=W)]
+        else:
+            tpls = [t for t in core_boxes.core_templates(ctx.lifts, D, mode, arr, min_depth=d, hall_w=h, L=L)
+                    if t["W"] <= L + eps]
+        if not tpls:
+            ctx.nofit += 1
+            continue
+        for t in tpls:
+            W = t["W"]
+            hv0, hv1 = t["hv"]
+            u0s = sorted({0.0, round(L - W, 6)} | {round(s - W, 6) for s in snaps if s - W >= 0}) if t["key"] == "C" else sorted(
+                {g for g in cbase if g <= L - W + 1e-9} | {round(s - W, 6) for s in snaps + [round(L, 6)] if s - W >= 0})
+            for flip in (False, True):
+                for mir in (False, True):
+                    def uvf(a, b, v0, v1, flip=flip):
+                        if flip:
+                            v0, v1 = D - v1, D - v0
+                        if axis == "x":
+                            return (x0 + a, y0 + v0, x0 + b, y0 + v1)
+                        return (x0 + v0, y0 + a, x0 + v1, y0 + b)
+                    for u0 in u0s:
+                        u1 = round(u0 + W, 6)
+
+                        def ut(a, u0=u0, mir=mir):
+                            return round(u0 + (W - a if mir else a), 6)
+
+                        def R(r, ut=ut, uvf=uvf):
+                            ua, ub = sorted((ut(r[0]), ut(r[2])))
+                            return uvf(ua, ub, r[1], r[3])
+                        lo_t, hi_t = t["arm_lo"], t["arm_hi"]
+                        left_t, right_t = (hi_t, lo_t) if mir else (lo_t, hi_t)
+                        if t["key"] != "C" and ((left_t is None and u0 > eps) or (right_t is None and L - u1 > eps)):
+                            continue
+                        left_att = ut(left_t) if left_t is not None else u0
+                        right_att = ut(right_t) if right_t is not None else u1
+                        lefts = ([0.0] if u0 < eps else [u0]) if left_t is None else [g for g in sorted({0.0, u0} | {g for g in base if mb - 1e-9 <= g <= u0 - arm_min + 1e-9})
+                                                              if g < eps or g >= mb - 1e-9]
+                        rights = ([round(L, 6)] if L - u1 < eps else [u1]) if right_t is None else [g for g in sorted({round(L, 6), u1} | {g for g in base if u1 + arm_min - 1e-9 <= g <= L - mb + 1e-9})
+                                                                         if L - g < eps or L - g >= mb - 1e-9]
+                        stair, lift = R(t["stair"]), R(t["lift"])
+                        halls_b = [R(r) for r in t["hall"]]
+                        growth = [R(r) for r in t["growth"]]
+                        sdoor = R(t["stair_door"])
+                        ldoors = [R(r) for r in t["lift_doors"]]
+                        over = R(t["over"]) if t["over"] else None
+                        notch_t = t["notch"]
+                        notch_right = not mir          # the notch lies on the template's high-u side
+                        hvr = (hv0, hv1)
+                        for uL in lefts:
+                            for uR in rights:
+                                bl = L - uR
+                                arm_l = uL < u0 - eps and left_t is not None
+                                arm_r = uR > u1 + eps and right_t is not None
+                                if (uL < u0 - eps and left_t is None) or (uR > u1 + eps and right_t is None):
+                                    continue
+                                T = lambda w: ["T"] if we_lo - 1e-9 <= w <= we_hi + 1e-9 else []
+                                B = ["B"] if mode == "double" else []
+                                mL = ["none"] if uL < eps else T(uL) + ["A"] + B
+                                mR = ["none"] if bl < eps else T(bl) + ["A"] + B
+                                arms = []
+                                if arm_l:
+                                    arms.append(uvf(uL, left_att, hvr[0], hvr[1]))
+                                if arm_r:
+                                    arms.append(uvf(right_att, uR, hvr[0], hvr[1]))
+                                # the strip over the stair (or lift) end: a band when an arm leaves through it
+                                lo_arm = arm_r if mir else arm_l
+                                # a past-stair band is made only when an arm or a unit door uses it (spec)
+                                if over and t["through"] and lo_arm:
+                                    over_modes = [(over, False, False)]
+                                elif over and t["through"]:
+                                    over_modes = [(over, False, True), (None, True, False)]
+                                elif over:
+                                    over_modes = [(None, True, False)]
+                                else:
+                                    over_modes = [(None, False, False)]
+                                infill = []
+                                # the notch (A): beside the lift, above it
+                                adjN = []
+                                if notch_t:
+                                    n_arm = arm_r if notch_right else arm_l
+                                    nr = R(notch_t)
+                                    if not n_arm:
+                                        infill.append(nr)
+                                    else:
+                                        rem_t = (notch_t[0], notch_t[1], notch_t[2], hv0)
+                                        thick = hv0 - notch_t[1]
+                                        if thick > eps:
+                                            rem = R(rem_t)
+                                            if thick >= ext - 1e-9:
+                                                adjN.append(((u1, "R", rem) if notch_right else (u0, "L", rem)))
+                                            else:
+                                                infill.append(rem)
+                                for ml in mL:
+                                    for mr in mR:
+                                        sL = uL if ml == "T" else 0.0
+                                        eR = uR if mr == "T" else L
+                                        bL = uvf(0.0, uL, hvr[0], hvr[1]) if uL > eps else None
+                                        bR = uvf(uR, L, hvr[0], hvr[1]) if bl > eps else None
+                                        # notch remainder needs a neighbour piece on its side
+                                        adj_n, inf_n = [], list(infill)
+                                        for (ue, sd, rc) in adjN:
+                                            has = (eR > u1 + eps) if sd == "R" else (u0 - sL > eps)
+                                            if has:
+                                                adj_n.append((ue, sd, rc))
+                                            else:
+                                                inf_n.append(rc)
+                                        firstN = [bL] if (ml == "A" and bL) else []
+                                        lastN = [bR] if (mr == "A" and bR) else []
+                                        firstF = [bL] if (ml == "B" and bL) else []
+                                        lastF = [bR] if (mr == "B" and bR) else []
+                                        obN = [(*sorted((ut(o["u"][0]), ut(o["u"][1]))), R(o["strip"]) if o["strip"] else None)
+                                               for o in t["obst_N"]]
+                                        obF = [(*sorted((ut(o["u"][0]), ut(o["u"][1]))), R(o["strip"]) if o["strip"] else None)
+                                               for o in t["obst_F"]]
+                                        altsN = _row_alts(sL, eR, obN, (0.0, hvr[0]), flip, uvf, axis, firstN, lastN, adj_n)
+                                        if not altsN:
+                                            continue
+                                        if mode == "double":
+                                            altsF = _row_alts(sL, eR, obF, (hvr[1], D), flip, uvf, axis, firstF, lastF, [])
+                                            if not altsF:
+                                                continue
+                                        else:
+                                            if firstF or lastF:
+                                                continue
+                                            altsF = [[]]
+                                        thr = []
+                                        if ml == "T":
+                                            thr.append((uvf(0.0, uL, 0.0, D), "through", None, ()))
+                                        if mr == "T":
+                                            thr.append((uvf(uR, L, 0.0, D), "through", None, ()))
+                                        for pn in altsN:
+                                            for pf in altsF:
+                                              pieces = thr + pn + pf
+                                              for band, oinf, buse in over_modes:
+                                                inf_k = inf_n + ([over] if oinf else [])
+                                                hall_rects = halls_b + growth
+                                                doors = hall_rects + ([band] if band else []) + arms
+                                                core_rects = [stair, lift] + halls_b
+                                                commons = [stair, lift] + hall_rects + ([band] if band else []) + inf_k + arms
+                                                yield {
+                                                    "band_use": band if buse else None,
+                                                    "wing": wing, "axis": axis, "L": L, "D": D, "mode": mode, "a": hvr[0], "flip": flip,
+                                                    "block": uvf(*sorted((u0, u1)), t["s0"], t["top"]),
+                                                    "lobby": halls_b[0], "service": stair, "core_dims": (W, t["cd"]),
+                                                    "halls": arms, "pieces": pieces, "u0": u0, "uL": uL, "uR": uR, "ends": (ml, mr),
+                                                    "doors": doors, "commons_rects": commons, "core_rects": core_rects,
+                                                    "reserved": [sdoor] + ldoors, "lifts": t["n"],
+                                                    "boxes": {"key": t["key"], "arrangement": t["arrangement"], "orientation": t["orientation"],
+                                                              "mirror": mir, "lifts": t["n"], "stair": stair, "lift": lift,
+                                                              "hall": halls_b, "growth": growth, "band": band, "infill": inf_k,
+                                                              "stair_door": sdoor, "lift_doors": ldoors, "arms": arms},
+                                                }
+
+
 def _merge_variants(pieces):
     """Variants of the non-row pieces where adjacent pieces that form a rectangle are merged."""
     fixed = [p for p in pieces if p[1] == "row"]
@@ -792,14 +1081,16 @@ def _hall_ends_needed(wall_ends, combo):
     return False
 
 
-def _search(pts, props, street_edges, north_deg):
+def _search(pts, props, street_edges, north_deg, core_model="block20", lifts=1, floors=None):
     P = PARAMS
+    boxes = core_model == "boxes"
     ctx = _Ctx(pts, street_edges, north_deg, _allowed_mask(props))
+    ctx.lifts, ctx.floors = lifts, floors
     decs = _decompositions(pts)
     if decs is None:
         return None, {"reason": f"more than {P['max_reflex']} reflex vertices"}
     tried = survived = 0
-    rejects = {k: 0 for k in REJECT_KEYS}
+    rejects = {k: 0 for k in (REJECT_KEYS_BOXES if boxes else REJECT_KEYS)}
     best = []
     gen_idx = 0
     eps = P["eps"]
@@ -807,17 +1098,26 @@ def _search(pts, props, street_edges, north_deg):
     targets = [P["types"][t]["target_area"] for t in TYPES]
     for dec in decs:
         for hi, wing in enumerate(dec):
-            for sk in _skeletons(wing, ctx):
+            for sk in (_skeletons_boxes(wing, ctx) if boxes else _skeletons(wing, ctx)):
                 others = [(r, "wing", "x" if (r[2] - r[0]) >= (r[3] - r[1]) else "y", ())
                           for k, r in enumerate(dec) if k != hi]
-                doors = sk["halls"] + [sk["lobby"]]
                 block = sk["block"]
                 walk_c = ((sk["lobby"][0] + sk["lobby"][2]) / 2, (sk["lobby"][1] + sk["lobby"][3]) / 2)
-                sun_w, sun_hard, _ = ctx.sun_front(block)
-                commons_area = _area(block) + sum(_area(r) for r in sk["halls"])
-                street_c = ctx.street_len(block) + sum(ctx.street_len(r) for r in sk["halls"])
+                if boxes:
+                    doors = sk["doors"]
+                    ctx.reserved = sk["reserved"]
+                    sun_w = sum(ctx.sun_front(r)[0] for r in sk["core_rects"])
+                    commons_area = sum(_area(r) for r in sk["commons_rects"])
+                    street_c = sum(ctx.street_len(r) for r in sk["commons_rects"])
+                    sun_hard = 0.0
+                else:
+                    doors = sk["halls"] + [sk["lobby"]]
+                    sun_w, sun_hard, _ = ctx.sun_front(block)
+                    commons_area = _area(block) + sum(_area(r) for r in sk["halls"])
+                    street_c = ctx.street_len(block) + sum(ctx.street_len(r) for r in sk["halls"])
                 skkey = (block, sk["lobby"], tuple(sk["halls"]), tuple(sorted(p[0] for p in sk["pieces"])),
-                         tuple(p[3] for p in sk["pieces"]), tuple(dec), wing)
+                         tuple(p[3] for p in sk["pieces"]), tuple(dec), wing,
+                         tuple(sk.get("commons_rects", ())), tuple(sk.get("reserved", ())))
                 wall_ends = _wall_ends(sk)
                 cache = {}
                 for var in _merge_variants(sk["pieces"] + others):
@@ -843,6 +1143,11 @@ def _search(pts, props, street_edges, north_deg):
                         if n_units == 0:
                             rejects["no_units"] += 1
                             continue
+                        if sk.get("band_use") is not None and not any(
+                                _contact(r, sk["band_use"], eps) >= P["door_contact"] - eps
+                                for o in combo for parts in o[1] for r in parts):
+                            rejects["hall_no_door"] += 1       # a band no arm and no unit door uses is not built
+                            continue
                         if wall_ends and not _hall_ends_needed(wall_ends, combo):
                             rejects["hall_to_facade_unneeded"] += 1
                             continue
@@ -852,6 +1157,14 @@ def _search(pts, props, street_edges, north_deg):
                         masks = tuple(rc[6] for rc in order)
                         req = _largest_remainder(props, n_units)
                         err, vecs = _best_counts(masks, req)
+                        if boxes and ctx.floors is not None:
+                            # lifts follow the bedrooms per floor x floors (spec): a core with too few lifts is rejected
+                            bv = min(vecs, key=lambda v: (round(sum(abs(order[i][0] - targets[t]) for i, t in enumerate(_types_for(v))), 9), v))
+                            rooms = sum(BEDROOMS[TYPES[t]] * c for t, c in enumerate(bv))
+                            if core_boxes.lifts_required(rooms, ctx.floors) > ctx.lifts:
+                                rejects["lifts_short"] += 1
+                                survived -= 1
+                                continue
                         uarea = sum(rc[0] for rc in recs)
                         dev = None
                         for vec in vecs:
@@ -873,6 +1186,9 @@ def _search(pts, props, street_edges, north_deg):
                             best.append((key, (sk, var, combo, req, others)))
                             best.sort(key=lambda t: t[0])
                             del best[P["keep_best"]:]
+    if boxes:
+        rejects["core_does_not_fit"] = ctx.nofit
+        ctx.reserved = ()
     return {"best": best, "tried": tried, "survived": survived, "rejects": rejects, "ctx": ctx}, None
 
 
@@ -939,6 +1255,8 @@ def _typed_polygon(ring, ctx, doors):
 
 
 def _build(sk, var, combo, req, ctx, props):
+    if sk.get("boxes"):
+        return _build_boxes(sk, var, combo, req, ctx, props)
     P = PARAMS
     doors = sk["halls"] + [sk["lobby"]]
     unit_parts, recs = [], []
@@ -1036,7 +1354,174 @@ def _build(sk, var, combo, req, ctx, props):
     }
 
 
+def _seg_out(r):
+    return [[_r(r[0]), _r(r[1])], [_r(r[2]), _r(r[3])]]
+
+
+def _build_boxes(sk, var, combo, req, ctx, props):
+    """Output for a core_model="boxes" skeleton: stair, lift, base hall, growth, band, arms and infill."""
+    P = PARAMS
+    bx = sk["boxes"]
+    doors = sk["doors"]
+    unit_parts, recs = [], []
+    for o in combo:
+        unit_parts.extend(o[1])
+        recs.extend(o[2])
+    order = sorted(range(len(unit_parts)), key=lambda i: (unit_parts[i][0][1], unit_parts[i][0][0]))
+    unit_parts = [unit_parts[i] for i in order]
+    recs = [recs[i] for i in order]
+    by_area = sorted(range(len(recs)), key=lambda i: (round(recs[i][0], 6), recs[i][6], i))
+    masks = tuple(recs[i][6] for i in by_area)
+    err, vecs = _best_counts(masks, req)
+    targets = [P["types"][t]["target_area"] for t in TYPES]
+    vec = min(vecs, key=lambda v: (sum(abs(recs[by_area[i]][0] - targets[t]) for i, t in enumerate(_types_for(v))), v))
+    types = [None] * len(recs)
+    for pos, t in enumerate(_types_for(vec)):
+        types[by_area[pos]] = t
+    pend = []
+    for i, o in enumerate(combo):
+        if o[0] == 0:
+            pend.append(var[i][0])
+            pend.extend(e[0] for e in var[i][3])
+    cw, cd = sk["core_dims"]
+    stair, lift = bx["stair"], bx["lift"]
+    hall = bx["hall"]
+    core_ring = _union_ring(sk["core_rects"])
+    lobby_parts = hall + bx["growth"] + bx["infill"]
+    lobby_ring = _union_ring(lobby_parts) or _union_ring(hall + bx["growth"]) or _rect_poly(hall[0])
+    svc_ring = _union_ring([stair, lift])
+    facs_by_edge = {}
+    wt, hard = 0.0, 0.0
+    for r in sk["core_rects"]:
+        w1, h1, fl = ctx.sun_front(r)
+        wt += w1
+        hard += h1
+        for f in fl:
+            g = facs_by_edge.setdefault(f["edge"], dict(f, length_m=0.0))
+            g["length_m"] += f["length_m"]
+    facs = [dict(f, length_m=_r(f["length_m"])) for _, f in sorted(facs_by_edge.items())]
+    core_poly = Polygon(core_ring)
+    cen = core_poly.centroid
+    cores = [{
+        "id": "core-1", "type": "stair_lift", "polygon": _poly_out(core_ring),
+        "lobby_polygon": _poly_out(lobby_ring),
+        "centroid": [_r(cen.x), _r(cen.y)],
+        "width": _r(cw), "depth": _r(cd),
+        "facades": facs, "sun_frontage_m": _r(hard),
+        "arrangement": bx["arrangement"], "mirror": bx["mirror"], "orientation": bx["orientation"],
+        "lifts": bx["lifts"],
+        "lift_polygon": _poly_out(_rect_poly(lift)), "stair_polygon": _poly_out(_rect_poly(stair)),
+        "stair_door": _seg_out(bx["stair_door"]), "lift_doors": [_seg_out(d) for d in bx["lift_doors"]],
+        "service_polygons": [_poly_out(_rect_poly(stair)), _poly_out(_rect_poly(lift))],
+        "infill_polygons": [_poly_out(_rect_poly(r)) for r in bx["infill"]],
+    }]
+    if svc_ring is not None:
+        cores[0]["service_polygon"] = _poly_out(svc_ring)   # stair and lift join (B)
+    corridors = []
+    for k, (r, role) in enumerate([(a, "arm") for a in bx["arms"]] + ([(bx["band"], "band")] if bx["band"] else [])):
+        horiz = (r[2] - r[0]) >= (r[3] - r[1])
+        mid = ((r[1] + r[3]) / 2) if horiz else ((r[0] + r[2]) / 2)
+        cl = [[_r(r[0]), _r(mid)], [_r(r[2]), _r(mid)]] if horiz else [[_r(mid), _r(r[1])], [_r(mid), _r(r[3])]]
+        corridors.append({"id": f"hall-{k + 1}", "kind": "hall", "role": role, "polygon": _poly_out(_rect_poly(r)),
+                          "width": _r(min(r[2] - r[0], r[3] - r[1])), "centreline": cl})
+    units = []
+    for i, (parts, rec) in enumerate(zip(unit_parts, recs)):
+        ring = _union_ring(parts)
+        poly, edge_types = _typed_polygon(ring, ctx, doors)
+        units.append({
+            "id": f"u{i + 1}", "type": TYPES[types[i]], "polygon": _poly_out(poly),
+            "typed_edges": [{"edge_index": k, "type": t} for k, t in enumerate(edge_types)],
+            "entrance_point": [_r(rec[5][0]), _r(rec[5][1])],
+            "depth": _r(rec[2]), "area": _r(rec[0]), "shape": "L" if len(ring) == 6 else "rect",
+        })
+    residual = [_poly_out(_rect_poly(r)) for r in pend]
+    n = len(units)
+    achieved = {t: sum(1 for u in units if u["type"] == t) for t in TYPES}
+    requested_counts = {t: req[k] for k, t in enumerate(TYPES)}
+    err_t = {t: achieved[t] - requested_counts[t] for t in TYPES}
+    lob = sk["lobby"]
+    walk_c = ((lob[0] + lob[2]) / 2, (lob[1] + lob[3]) / 2)
+    walk = max(abs(rec[5][0] - walk_c[0]) + abs(rec[5][1] - walk_c[1]) for rec in recs)
+    commons_area = sum(_area(r) for r in sk["commons_rects"])
+    res_area = sum(_area(r) for r in pend)
+    typology = []
+    for k, w in enumerate(sorted([sk["wing"]] + list(sk["others_wings"]))):
+        axis, L, D, mode = _wing_access(w)
+        typology.append({"id": f"w{k + 1}", "rect": [_r(v) for v in w], "length": _r(L), "depth": _r(D),
+                         "access": {"double": "double_loaded", "single": "single_loaded", "through": "through"}[mode],
+                         "host": w == sk["wing"]})
+    rooms = sum(BEDROOMS[u["type"]] for u in units)
+    metrics = {
+        "units": n,
+        "requested_mix": {t: _r(props[t]) for t in TYPES},
+        "requested_counts": requested_counts,
+        "achieved_counts": achieved,
+        "mix_error_per_type": err_t,
+        "mix_error_total": sum(abs(v) for v in err_t.values()),
+        "mix_within_one": all(abs(v) <= P["mix_tolerance"] for v in err_t.values()),
+        "commons_pct": round(100 * commons_area / ctx.plate_area, 2),
+        "max_walk_m": _r(walk),
+        "residual_m2": _r(res_area),
+        "unit_areas_m2": [_r(rec[0]) for rec in recs],
+        "l_units": sum(1 for u in units if u["shape"] == "L"),
+        "plate_area_m2": _r(ctx.plate_area),
+        "unit_area_total_m2": _r(sum(rec[0] for rec in recs)),
+        "commons_m2": _r(commons_area),
+        "core_m2": _r(core_poly.area),
+        "lobby_m2": _r(Polygon(lobby_ring).area),
+        "service_m2": _r(_area(stair) + _area(lift)),
+        "core_facades": facs,
+        "core_sun_frontage_m": _r(hard),
+        "north_deg": ctx.north_deg,
+        "core_model": "boxes",
+        "core_arrangement": bx["arrangement"],
+        "lifts": bx["lifts"],
+        "lifts_required": core_boxes.lifts_required(rooms, ctx.floors) if ctx.floors is not None else None,
+        "rooms_per_floor": rooms,
+        "floors": ctx.floors,
+        "rooms_per_lift": P["core"]["rooms_per_lift"],
+    }
+    if ctx.floors is None:
+        metrics["lifts_note"] = "no floor count given: 1 lift"
+    return {
+        "boundary": [[_r(x), _r(y)] for x, y in ctx.pts],
+        "typology": typology, "cores": cores, "corridors": corridors, "units": units,
+        "residual": residual, "metrics": metrics,
+    }
+
+
 # ── verification of an output dict (shapely; independent of the construction) ─
+
+BOXES_VERIFY_KEYS = ("parts_gap", "core_door_off_hall", "infill_only_door", "band_below_min", "entrance_on_core_door")
+
+
+def _verify_boxes(result, out, c0, B, units, halls, hall_part, inf_u, stair_p, lift_p, doors):
+    """Extra checks for core_model="boxes" (spec 2026-11-25): parts sum to the plate, the hall network is
+    connected and carries the stair door and every lift door, bands are at least 1.5 m, no unit entrance
+    sits on a stair or lift door. Infill is excluded from `doors` by the caller."""
+    P = PARAMS
+    parts = units + [stair_p, lift_p, hall_part] + halls + ([inf_u] if inf_u is not None else [])
+    parts += [Polygon(r) for r in result["residual"]]
+    if abs(B.area - sum(g.area for g in parts)) > 1e-3:
+        out["parts_gap"] += 1
+    net = unary_union([hall_part] + halls)
+    if net.geom_type != "Polygon":
+        out["hall_disconnected"] += 1
+    segs = [("stair", c0["stair_door"], stair_p)] + [("lift", d, lift_p) for d in c0["lift_doors"]]
+    for _, seg, box_p in segs:
+        line = LineString(seg)
+        on_hall = line.intersection(net.buffer(1e-6)).length
+        on_box = line.intersection(box_p.boundary.buffer(1e-6)).length
+        if on_hall < line.length - 1e-6 or on_box < line.length - 1e-6:
+            out["core_door_off_hall"] += 1
+    for cor in result["corridors"]:
+        if cor.get("role") == "band" and min(Polygon(cor["polygon"]).bounds[2] - Polygon(cor["polygon"]).bounds[0],
+                                             Polygon(cor["polygon"]).bounds[3] - Polygon(cor["polygon"]).bounds[1]) < P["core"]["ext_w"] - 1e-6:
+            out["band_below_min"] += 1
+    for u in result["units"]:
+        pt = Point(u["entrance_point"])
+        if any(LineString(seg).distance(pt) < 1e-6 for _, seg, _ in segs):
+            out["entrance_on_core_door"] += 1
 
 def verify_result(result, allowed_types=None):
     """Check an assembler output against the hard rules. Returns counts per rule (all 0 = pass).
@@ -1053,12 +1538,23 @@ def verify_result(result, allowed_types=None):
     for g in cores + halls + units:
         if not Bb.contains(g):
             out["outside_outline"] += 1
-    items = units + cores + halls
+    c0 = result["cores"][0] if result["cores"] else {}
+    boxes = bool(c0.get("arrangement"))
+    if boxes:
+        for k in BOXES_VERIFY_KEYS:
+            out[k] = 0
+        infill = [Polygon(p) for p in c0.get("infill_polygons", [])]
+        inf_u = unary_union(infill) if infill else None
+        hall_part = lobbies[0].difference(inf_u) if inf_u is not None else lobbies[0]
+        stair_p, lift_p = Polygon(c0["stair_polygon"]), Polygon(c0["lift_polygon"])
+        items = units + [stair_p, lift_p, hall_part] + infill + halls
+    else:
+        items = units + cores + halls
     for i in range(len(items)):
         for j in range(i + 1, len(items)):
             if items[i].intersection(items[j]).area > 1e-6:
                 out["overlap"] += 1
-    doors = unary_union(lobbies + halls)
+    doors = unary_union([hall_part] + halls) if boxes else unary_union(lobbies + halls)
     for u, g in zip(result["units"], units):
         spec = P["types"].get(u["type"])
         if spec is None or (allowed_types is not None and u["type"] not in allowed_types):
@@ -1074,6 +1570,8 @@ def verify_result(result, allowed_types=None):
         door = g.intersection(doors).length
         if door < P["door_contact"] - 1e-6:
             out["unit_no_door"] += 1
+            if boxes and inf_u is not None and g.intersection(unary_union([doors, inf_u])).length >= P["door_contact"] - 1e-6:
+                out["infill_only_door"] += 1
         if g.intersection(B.boundary).length < P["facade_min"] - 1e-6:
             out["unit_no_facade"] += 1
         # depth: extent of the unit across its longest door contact
@@ -1091,10 +1589,19 @@ def verify_result(result, allowed_types=None):
                 best = L
         if depth is not None and depth < P["min_depth"] - 1e-6:
             out["unit_below_min_depth"] += 1
-    for h in halls:
+    for h, cor in zip(halls, result["corridors"]):
+        if boxes and cor.get("role") == "band":
+            if not any(g.intersection(h).length >= P["door_contact"] - 1e-6 for g in units) and not any(
+                    c2.get("role") == "arm" and Polygon(c2["polygon"]).intersection(h).length > 1e-6 for c2 in result["corridors"]):
+                out["hall_no_door"] += 1
+            continue
         if not any(g.intersection(h).length >= P["door_contact"] - 1e-6 for g in units):
             out["hall_no_door"] += 1
-    net = cores + halls
+    if boxes:
+        _verify_boxes(result, out, c0, B, units, halls, hall_part, inf_u, stair_p, lift_p, doors)
+        net = []
+    else:
+        net = cores + halls
     if net:
         comp = list(range(len(net)))
 
@@ -1124,13 +1631,23 @@ def _empty(status, reason, boundary, props, extra_metrics=None, rejects=None):
             "rejects": rejects if rejects is not None else {k: 0 for k in REJECT_KEYS}}
 
 
-def assemble_plate(boundary_m, mix, street_edges=(), north_deg=0.0):
+def assemble_plate(boundary_m, mix, street_edges=(), north_deg=0.0, floors=None, core_model="block20"):
     """Assemble core block, halls and units on an orthogonal outline (metres).
 
     north_deg: bearing of north, degrees clockwise from canvas up (plate library convention).
+    core_model: "block20" (the 20 m2 block, default) or "boxes" (stair box, lift box and a variable hall,
+    arrangements A, A1, B, C; spec 2026-11-25). floors: floors the building reaches (after the height limit);
+    with "boxes" it sets the lift count (rooms per floor x floors / rooms_per_lift), None gives 1 lift.
     Returns a dict with status "ok", "infeasible" or "unsupported". Raises ValueError for a
-    malformed mix. Same input gives the same output."""
+    malformed mix, an unknown core_model or a floors value that is not a positive integer.
+    Same input gives the same output."""
     props = _proportions(mix)
+    if core_model not in CORE_MODELS:
+        raise ValueError(f"core_model must be one of {', '.join(CORE_MODELS)}")
+    if floors is not None and (isinstance(floors, bool) or not isinstance(floors, int) or floors < 1):
+        raise ValueError("floors must be a positive integer or None")
+    if core_model == "boxes":
+        return _assemble_boxes(boundary_m, props, street_edges, north_deg, floors)
     streets = sorted({int(e) for e in (street_edges or ())})
     north = 0.0 if north_deg is None else float(north_deg)
     try:
@@ -1167,6 +1684,65 @@ def assemble_plate(boundary_m, mix, street_edges=(), north_deg=0.0):
     excluded = [t for t in TYPES if t not in allowed]
     if excluded:
         _explain_exclusion(res, ctx, excluded, allowed)
+    return res
+
+
+def _assemble_boxes(boundary_m, props, street_edges, north_deg, floors):
+    """assemble_plate with core_model="boxes". The search runs with 1 lift; a candidate that needs more is
+    rejected (lifts_short); when no candidate survives or none verifies, it runs again with one lift more,
+    up to PARAMS["core"]["max_lifts"]. Without `floors` the core has 1 lift."""
+    streets = sorted({int(e) for e in (street_edges or ())})
+    north = 0.0 if north_deg is None else float(north_deg)
+    try:
+        pts, err = _prepare(boundary_m)
+    except (TypeError, ValueError, IndexError):
+        pts, err = None, "boundary_m must be a list of [x, y]"
+    raw = [[_r(float(p[0])), _r(float(p[1]))] for p in boundary_m] if boundary_m else []
+    rj = {k: 0 for k in REJECT_KEYS_BOXES}
+    if pts is None:
+        return _empty("unsupported", err, raw, props, rejects=rj)
+    boundary = [[_r(x), _r(y)] for x, y in pts]
+    allowed = tuple(t for t in TYPES if props[t] > 0)
+    max_lifts = PARAMS["core"]["max_lifts"] if floors is not None else 1
+    totals = {"candidates_tried": 0, "candidates_survived": 0}
+    last_found, last_reason = None, ""
+    for lifts in range(1, max_lifts + 1):
+        _ASSIGN_CACHE.clear()
+        found, fail = _search(pts, props, streets, north, "boxes", lifts, floors)
+        if found is None:
+            return _empty("unsupported", fail["reason"], boundary, props, rejects=rj)
+        ctx = found["ctx"]
+        totals = {"candidates_tried": found["tried"], "candidates_survived": found["survived"]}
+        last_found = found
+        for key, (sk, var, combo, req, others) in found["best"]:
+            sk = dict(sk)
+            sk["others_wings"] = sorted(o[0] for o in others)
+            res = _build(sk, var, combo, req, ctx, props)
+            bad = verify_result(res, allowed)
+            if floors is not None:
+                need = core_boxes.lifts_required(res["metrics"]["rooms_per_floor"], floors)
+                if need > lifts:
+                    bad["lifts_short"] = 1
+            if sum(bad.values()) == 0:
+                res["status"] = "ok"
+                res["reason"] = ""
+                res["metrics"].update(totals)
+                res["metrics"]["lifts_tried"] = lifts
+                res["rejects"] = found["rejects"]
+                return res
+            for k, v in bad.items():
+                if k in found["rejects"]:
+                    found["rejects"][k] += v
+    found = last_found
+    reason = "no candidate satisfies the hard rules" if found["survived"] == 0 else "no verified candidate"
+    if floors is not None:
+        reason += f" with up to {max_lifts} lifts"
+        if found["rejects"].get("lifts_short"):
+            reason += f" ({found['rejects']['lifts_short']} candidates rejected: more lifts needed)"
+    res = _empty("infeasible", reason, boundary, props, totals, found["rejects"])
+    excluded = [t for t in TYPES if t not in allowed]
+    if excluded:
+        _explain_exclusion(res, found["ctx"], excluded, allowed)
     return res
 
 
