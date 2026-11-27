@@ -50,3 +50,9 @@ data/outputs/gates/runs/
 # Large or derived local output
 data/outputs/diagnostics/block_stats_*/
 graphify-out/
+
+# Run outputs (untracked; already-tracked files stay tracked). Added in the 2026-11-27 repo cull.
+data/outputs/diagnostics/
+data/outputs/agent/
+data/outputs/gates/report_*
+.pytest_cache/
