@@ -14,7 +14,11 @@ Same result schema as `assembler.assemble_plate`. Rules (order of work):
      (stretched to the corridor when the slack is under 1 m), lift opposite or flush at the cut.
      Single: stair and lift side by side, flush to a corridor end or on a cut.
   3. Rows between corridor and facade are cut into units by the mix; strips too small are merged into a neighbour.
-  4. Candidates are ranked by (faults, mix error, distance of the stair from the corridor middle).
+  4. Rules 4 and 3 (`plan_ends`, before the geometry): end units ranked from north to south (`north_rank`, ties
+     to the east) take the largest types of the mix; each end group's depth = target area / unit width. Rows
+     take the remaining types from north to south, larger units at each row's northern end; labels follow the
+     mix counts within each type's limits (`assign_types`).
+  5. Candidates are ranked by (faults, mix error, corner misses, distance of the stair from the corridor middle).
 Canvas coordinates: +y down; north_deg is the bearing of north clockwise from canvas up.
 Pure functions, deterministic. The prototype and this module share logic; keep them in step.
 """
@@ -165,43 +169,50 @@ def wrect(axis, a0, a1, c0, c1):
 
 
 # ── steps 1 and 2: end units and corridor (rule 2: corridor end) ─────────────
-def ends_and_corridor(s, band=None):
+def ends_and_corridor(s, band=None, depths=None):
+    """Steps 1-2 for one piece. `depths` {(end k, half): depth} sets each end group's depth (rule 3); a group
+    not in it gets the default (`end_depth`, capped so the corridor keeps `min_corr`). Half 0 is v < band
+    middle, half 1 the other side; a single-loaded end is one group (half 0). Each row keeps its own span:
+    rows are (v0, v1, u0, u1). `cu` is the corridor span: from the shallower end group to the shallower one."""
     nf = sum(s.free)
-    e = min(P["end_depth"], (s.L - P["min_corr"]) / nf) if nf else 0.0
-    s.e, h = e, P["hall"]
+    e_def = min(P["end_depth"], (s.L - P["min_corr"]) / nf) if nf else 0.0
+    depths = depths or {}
+    h = P["hall"]
+    s.end_units, s.end_slots, s.landings, s.corr_ext = [], [], [], []
     if s.mode == "none":
-        s.band, s.rows, s.corr = None, [(0.0, s.D)], None
-    elif band is not None:
+        s.band, s.rows, s.corr, s.cu = None, [(0.0, s.D, 0.0, s.L)], None, (0.0, s.L)
+        return
+    if band is not None:
         s.band = band
     elif s.mode == "double":
         s.band = (s.D / 2 - h / 2, s.D / 2 + h / 2)
     else:
         s.band = (0.0, h) if s.dark_side() == 0 else (s.D - h, s.D)
-    s.cu = (e if s.free[0] else 0.0, s.L - e if s.free[1] else s.L)
-    s.end_units, s.landings = [], []
-    if s.band:
-        a0, a1 = s.band
-        if s.mode == "double":
-            s.rows = [(0.0, a0), (a1, s.D)]
-        else:
-            s.rows = [(a1, s.D)] if a0 < EPS else [(0.0, a0)]
-        run = [P["end_run"] if (fr and s.mode == "double") else 0.0 for fr in s.free]
-        s.corr = s.rect(s.cu[0] - run[0], s.cu[1] + run[1], a0, a1)
+    a0, a1 = s.band
+    c = sum(s.band) / 2
+    halves = [(0.0, c), (c, s.D)] if s.mode == "double" else [(0.0, s.D)]
+    e = {(k, j): (depths.get((k, j), e_def) if s.free[k] else 0.0) for k in (0, 1) for j in range(len(halves))}
+    span = lambda j: (e[(0, j)], s.L - e[(1, j)])
+    if s.mode == "double":
+        s.rows = [(0.0, a0) + span(0), (a1, s.D) + span(1)]
+    else:
+        s.rows = [((a1, s.D) if a0 < EPS else (0.0, a0)) + span(0)]
+    s.cu = (min(e[(0, j)] for j in range(len(halves))), s.L - min(e[(1, j)] for j in range(len(halves))))
+    run = [P["end_run"] if (fr and s.mode == "double") else 0.0 for fr in s.free]
+    s.corr = s.rect(s.cu[0] - run[0], s.cu[1] + run[1], a0, a1)
     for k, fr in enumerate(s.free):
-        if not fr or s.mode == "none":
+        if not fr:
             continue
-        u0, u1 = (0, e) if k == 0 else (s.L - e, s.L)
-        if s.mode == "double":
-            c = sum(s.band) / 2
-            for lo, hi in ((0.0, c), (c, s.D)):
-                n = max(1, math.ceil((hi - lo) / P["end_max_w"] - 1e-9))
-                for j in range(n):
-                    s.end_units.append(s.rect(u0, u1, lo + (hi - lo) * j / n, lo + (hi - lo) * (j + 1) / n))
-        else:
-            n = max(1, math.ceil(s.D / P["end_max_w"] - 1e-9))
-            for j in range(n):
-                s.end_units.append(s.rect(u0, u1, s.D * j / n, s.D * (j + 1) / n))
-    s.corr_ext = []
+        for j, (lo, hi) in enumerate(halves):
+            d = e[(k, j)]
+            u0, u1 = (0, d) if k == 0 else (s.L - d, s.L)
+            n = max(1, math.ceil((hi - lo) / P["end_max_w"] - 1e-9))
+            for i in range(n):
+                g = s.rect(u0, u1, lo + (hi - lo) * i / n, lo + (hi - lo) * (i + 1) / n)
+                s.end_units.append(g)
+                v0, v1 = lo + (hi - lo) * i / n, lo + (hi - lo) * (i + 1) / n
+                s.end_slots.append({"k": k, "half": j, "width": (hi - lo) / n, "geom": g,
+                                    "face": (s.pt(s.L * k, v0), s.pt(s.L * k, v1))})
 
 
 def connect(pieces, cuts):
@@ -241,14 +252,9 @@ def shared_len(a, b):
         box(*a.r).exterior.intersection(box(*b.r).buffer(1e-3)).length
 
 
-def setup_plate(pts, nd):
-    plate = Polygon(pts).buffer(0)
-    rects, cuts = decompose(plate)
-    pieces = [Piece(g, plate, nd) for g in rects]
-    tower = min(pieces, key=lambda p: (max(p.L, p.D) / min(p.L, p.D), -p.area))
-    wings = [p for p in pieces if p is not tower]
+def _build_pieces(tower, wings, depths):
     for w in wings:
-        ends_and_corridor(w)
+        ends_and_corridor(w, depths=depths.get(id(w)))
     band = None
     if wings:
         w = max(wings, key=lambda w: shared_len(tower, w))
@@ -258,7 +264,66 @@ def setup_plate(pts, nd):
             v0, v1 = c0 - tower.wv(0), c1 - tower.wv(0)
             if v0 >= P["min_depth"] - EPS and tower.D - v1 >= P["min_depth"] - EPS:
                 band = (v0, v1)
-    ends_and_corridor(tower, band)
+    ends_and_corridor(tower, band, depths.get(id(tower)))
+
+
+def plan_ends(pieces, plate, nd, mix):
+    """Rules 4 and 3 before any geometry. The end units are ordered from north to south by the most northern
+    end of their outer face (`face_rank`; independent of depth, ties to the east). They take the
+    largest types of the mix pool in that order; the pool is the mix (`_lr`) at the unit count whose target
+    areas best fill the plate less corridors and core. Rule 3: each end group's depth = mean target area of its
+    units / unit width. On a piece with both ends free, two groups that overrun the slab, or leave a row too
+    short for a unit, are scaled to meet. Returns ({id(piece): {(k, half): depth}}, {id(piece): [type per
+    end slot]})."""
+    allowed = [t for t in TYPES if mix.get(t, 0) > 0]
+    slots = [(p, i) for p in pieces for i in range(len(p.end_slots))]
+    if not allowed or not slots:
+        return {}, {}
+    order = face_rank([p.end_slots[i]["face"] for p, i in slots], nd)
+    corr = unary_union([p.corr for p in pieces if p.corr is not None])
+    usable = plate.area - corr.area - (P["stair_l"] * P["stair_w"] + P["lift"] ** 2)
+    n = min(range(len(slots), 41), key=lambda n: abs(usable - sum(_TY[t][1] * k for t, k in _lr(mix, n).items())))
+    want = _lr(mix, n)
+    pool = sorted([t for t in allowed for _ in range(want[t])], key=lambda t: -RANK[t])
+    smallest = min(allowed, key=lambda t: RANK[t])
+    types = [None] * len(slots)
+    for rank, i in enumerate(order):
+        types[i] = pool[rank] if rank < len(pool) else smallest
+    depths, out_types = {}, {}
+    for p in pieces:
+        idx = [s for s, (q, _) in enumerate(slots) if q is p]
+        out_types[id(p)] = [types[s] for s in idx]
+        grp = {}
+        for s in idx:
+            sl = p.end_slots[slots[s][1]]
+            grp.setdefault((sl["k"], sl["half"]), []).append(_TY[types[s]][1] / sl["width"])
+        d = {key: sum(v) / len(v) for key, v in grp.items()}
+        for j in {key[1] for key in d}:
+            if (0, j) in d and (1, j) in d:
+                tot = d[(0, j)] + d[(1, j)]
+                row_v = (p.rows[j][1] - p.rows[j][0]) if p.mode == "double" else p.rows[0][1] - p.rows[0][0]
+                if tot > p.L or (p.L - tot) * row_v < MIN_UNIT:
+                    f = p.L / tot
+                    d[(0, j)], d[(1, j)] = d[(0, j)] * f, d[(1, j)] * f
+            for k in (0, 1):
+                if (k, j) in d:
+                    d[(k, j)] = min(d[(k, j)], p.L)
+        depths[id(p)] = d
+    return depths, out_types
+
+
+def setup_plate(pts, nd, mix=None):
+    plate = Polygon(pts).buffer(0)
+    rects, cuts = decompose(plate)
+    pieces = [Piece(g, plate, nd) for g in rects]
+    tower = min(pieces, key=lambda p: (max(p.L, p.D) / min(p.L, p.D), -p.area))
+    wings = [p for p in pieces if p is not tower]
+    _build_pieces(tower, wings, {})
+    depths, types = plan_ends(pieces, plate, nd, mix) if mix else ({}, {})
+    if depths:
+        _build_pieces(tower, wings, depths)
+    for p in pieces:
+        p.end_types = types.get(id(p), [None] * len(p.end_slots))
     connect(pieces, cuts)
     return plate, pieces, tower, cuts
 
@@ -267,10 +332,10 @@ def setup_plate(pts, nd):
 def world_rows(pieces):
     rows = []
     for p in pieces:
-        for v0, v1 in p.rows:
-            if p.cu[1] - p.cu[0] < EPS:
+        for v0, v1, ru0, ru1 in p.rows:
+            if ru1 - ru0 < EPS:
                 continue
-            a0, a1 = sorted((p.wu(p.cu[0]), p.wu(p.cu[1])))
+            a0, a1 = sorted((p.wu(ru0), p.wu(ru1)))
             c0, c1 = sorted((p.wv(v0), p.wv(v1)))
             rows.append({"axis": p.axis, "a0": a0, "a1": a1, "c0": c0, "c1": c1})
     merged = True
@@ -293,11 +358,12 @@ def world_rows(pieces):
 
 
 # ── step 4: units ────────────────────────────────────────────────────────────
-def allocate(rows, end_geoms, obst, boxes, mix):
+def allocate(rows, end_geoms, obst, boxes, mix, end_plan=None, north_deg=0.0):
+    """Returns (units [[geom, kind, planned type]], frags [geom], cuts {row index: [along]}). `end_plan`: the
+    type planned for each end unit (rules 3-4); without it an end unit's type is the nearest by area."""
     allowed = tuple(t for t in TYPES if mix.get(t, 0) > 0)
-    """Returns (units [[geom, kind]], frags [geom], cuts {row index: [along]})."""
     ends = [g.difference(obst) for g in end_geoms]
-    end_types = [type_for(g.area, allowed) for g in ends]
+    end_types = list(end_plan) if end_plan else [type_for(g.area, allowed) for g in ends]
     free = [r["geom"].difference(obst) for r in rows]
     ok = [i for i, g in enumerate(free) if g.area >= MIN_UNIT - EPS]
     A = sum(free[i].area for i in ok)
@@ -314,17 +380,33 @@ def allocate(rows, end_geoms, obst, boxes, mix):
             t = max(mix, key=lambda t: want[t] - rem[t] + mix[t] * 1e-3); rem[t] += 1
         tgt = sum(_TY[t][1] * k for t, k in rem.items())
         err = abs(A - tgt) / max(A, 1) if n else (1.0 if A >= MIN_UNIT else 0.0)
+        # counts that miss the mix (planned end types + row types against `want`) weigh in, so that two
+        # near-equal area fits go to the one that keeps the mix
+        got = {t: rem.get(t, 0) + sum(1 for x in end_types if x == t) for t in want}
+        err += 0.05 * sum(abs(got[t] - want[t]) for t in want)
         if best is None or err < best[0] - 1e-9:
             best = (err, n, rem)
     _, n, rem = best
     types = sorted([t for t, k in rem.items() for _ in range(k)], key=lambda t: -_TY[t][1])
     k_r = _lr({i: free[i].area for i in ok}, n) if ok and n else {}
-    units = [[g, "end"] for g in ends if g.area > EPS]
+    units = [[g, "end", (end_plan[j] if end_plan else None)] for j, g in enumerate(ends) if g.area > EPS]
     frags, cuts_out = [], {}
     box_edges = {}
     for i, r in enumerate(rows):
         box_edges[i] = sorted({e for g in boxes for e in along(r["axis"], g)
                                if g.intersects(r["geom"]) and g.intersection(r["geom"]).area > 1e-3})
+    # rule 4 in rows: rows take their types from north to south (the first pick is the largest); in each row
+    # the larger types sit at the row's northern end (eastern when the row runs east-west of north)
+    nv, ev = north_east(north_deg)
+    picks = {}
+    for i in north_rank([r["geom"] for r in rows], north_deg):
+        k = k_r.get(i, 0)
+        mine = sorted([types.pop(0) if j % 2 == 0 else types.pop(-1) for j in range(k)], key=lambda t: -_TY[t][1])
+        d = (1.0, 0.0) if rows[i]["axis"] == "x" else (0.0, 1.0)
+        s_n, s_e = d[0] * nv[0] + d[1] * nv[1], d[0] * ev[0] + d[1] * ev[1]
+        if (s_n if abs(s_n) > 1e-6 else s_e) > 0:  # north lies towards a1
+            mine.reverse()
+        picks[i] = mine
     for i, r in enumerate(rows):
         k = k_r.get(i, 0)
         if k == 0:
@@ -335,7 +417,7 @@ def allocate(rows, end_geoms, obst, boxes, mix):
                     if x.area > 1e-3:
                         frags.append(x)
             continue
-        mine = [types.pop(0) if j % 2 == 0 else types.pop(-1) for j in range(k)]
+        mine = picks[i]
         tot = sum(_TY[t][1] for t in mine)
         cuts, acc = [r["a0"]], r["a0"]
         for t in mine[:-1]:
@@ -348,7 +430,7 @@ def allocate(rows, end_geoms, obst, boxes, mix):
             g = wrect(r["axis"], cuts[j], cuts[j + 1], r["c0"], r["c1"]).difference(obst)
             parts = sorted(getattr(g, "geoms", [g]), key=lambda x: -x.area)
             if parts and parts[0].area > EPS:
-                units.append([parts[0], "row"])
+                units.append([parts[0], "row", None])
                 frags += [x for x in parts[1:] if x.area > 1e-3]
     return units, frags, cuts_out
 
@@ -370,13 +452,97 @@ def merge_frags(units, frags, plate, obst, record=None):
     return units
 
 
-def evaluate(units, plate, circ, mix):
+# ── rule 4: orientation ──────────────────────────────────────────────────────
+RANK = {"3B2b": 4, "2B2b": 3, "2B1b": 2, "1B1b": 1}
+
+
+def north_east(north_deg):
+    """Canvas unit vectors (+y down) for north and east, from the bearing of north."""
+    th = math.radians(north_deg)
+    return (math.sin(th), -math.cos(th)), (math.cos(th), math.sin(th))
+
+
+def face_rank(faces, north_deg, tie=0.1):
+    """Rule 4 order of end units: indices from north to south by the most northern end of each outer face
+    (the slab end), to `tie` m; a tie goes to the more eastern point. The face does not move with the depth
+    rule 3 gives, so the order holds after sizing."""
+    n, e = north_east(north_deg)
+    dn = lambda q: q[0] * n[0] + q[1] * n[1]
+    de = lambda q: q[0] * e[0] + q[1] * e[1]
+    top = [max(f, key=lambda q: (round(dn(q) / tie), de(q))) for f in faces]
+    return sorted(range(len(faces)), key=lambda i: (-round(dn(top[i]) / tie), -de(top[i])))
+
+
+def north_rank(geoms, north_deg, tie=0.1):
+    """Rule 4 order: indices from the most northern unit to the most southern (centroid projected on north,
+    to `tie` m); a tie goes to the more eastern unit. At 0 deg the north-east corner unit leads, then the
+    north-west one; at 45 deg the units on the north-east facade lead."""
+    n, e = north_east(north_deg)
+    key = lambda i: (-round((geoms[i].centroid.x * n[0] + geoms[i].centroid.y * n[1]) / tie),
+                     -(geoms[i].centroid.x * e[0] + geoms[i].centroid.y * e[1]))
+    return sorted(range(len(geoms)), key=key)
+
+
+def _fits(t, area, fac):
+    return (_TY[t][0] - EPS <= area <= MAXF * _TY[t][1] + EPS) and fac >= max(P["facade_min"], _TY[t][2]) - 1e-6
+
+
+def assign_types(geoms, facs, plate, north_deg, mix, fixed=None):
+    """Rule 4. Labels each unit with a type: the counts follow the mix (`_lr`); of the units not fixed, the two
+    most northern (`north_rank`) take the largest types that fit, the rest are matched by area. Every label stays within the type's area and frontage limits; a unit no pooled type fits gets its
+    nearest type by area (`type_for`), which shows as mix error. `fixed` {index: type}: labels planned before
+    the geometry (end units, rules 3-4), kept when they fit; they leave the pool. Returns (labels, misses)."""
+    allowed = tuple(t for t in TYPES if mix.get(t, 0) > 0)
+    n = len(geoms)
+    if not n or not allowed:
+        return [type_for(g.area, allowed) for g in geoms], 0
+    want = _lr(mix, n)
+    pool = sorted([t for t in allowed for _ in range(want[t])], key=lambda t: -RANK[t])
+    full = list(pool)
+    areas = [g.area for g in geoms]
+    fixed = {i: t for i, t in (fixed or {}).items() if t and _fits(t, areas[i], facs[i])}
+    for t in fixed.values():
+        if t in pool:
+            pool.remove(t)
+    corners = [i for i in north_rank(geoms, north_deg) if i not in fixed][:2]
+    corner_all = corners
+    choices = [()]
+    for _ in corners:  # every type choice for the corner units, in order
+        choices = [c + (t,) for c in choices for t in dict.fromkeys(pool) if (c + (t,)).count(t) <= pool.count(t)]
+    best = None
+    for ch in choices:
+        labels, rest = [None] * n, list(pool)
+        for i, t in fixed.items():
+            labels[i] = t
+        for i, t in zip(corners, ch):
+            labels[i] = t
+            rest.remove(t)
+        idx = sorted((i for i in range(n) if labels[i] is None), key=lambda i: areas[i])
+        rest_s = sorted(rest, key=lambda t: _TY[t][1])
+        rest_s = rest_s[len(rest_s) - len(idx):] if len(rest_s) > len(idx) else rest_s
+        for i, t in zip(idx, rest_s):
+            labels[i] = t
+        labels = [t or type_for(areas[i], allowed) or allowed[0] for i, t in enumerate(labels)]
+        unfit = sum(1 for i in range(n) if not _fits(labels[i], areas[i], facs[i]))
+        ranked = sorted(pool, key=lambda t: -RANK[t])
+        miss = sum(abs(RANK[ranked[k]] - RANK[labels[i]]) for k, i in enumerate(corner_all) if k < len(ranked))
+        cost = sum(abs(areas[i] - _TY[labels[i]][1]) for i in range(n))
+        if best is None or (unfit, miss, cost) < best[0]:
+            best = ((unfit, miss, cost), labels)
+    (_, miss, _), labels = best
+    labels = [t if _fits(t, areas[i], facs[i]) else type_for(areas[i], allowed) for i, t in enumerate(labels)]
+    return labels, miss
+
+
+def evaluate(units, plate, circ, mix, north_deg=0.0):
     allowed = tuple(t for t in TYPES if mix.get(t, 0) > 0)
     out = []
     pb = plate.exterior
-    for g, kind in units:
-        t = type_for(g.area, allowed)
-        fac = g.exterior.intersection(pb.buffer(1e-3)).length if g.geom_type == "Polygon" else 0
+    geoms = [u[0] for u in units]
+    facs = [g.exterior.intersection(pb.buffer(1e-3)).length if g.geom_type == "Polygon" else 0 for g in geoms]
+    fixed = {i: u[2] for i, u in enumerate(units) if len(u) > 2 and u[2]}
+    labels, miss = assign_types(geoms, facs, plate, north_deg, mix, fixed)
+    for (g, kind, *_), t, fac in zip(units, labels, facs):
         door = g.buffer(1e-3).intersection(circ.buffer(1e-3)).area / 2e-3
         nv = nverts(g)
         faults = []
@@ -393,7 +559,7 @@ def evaluate(units, plate, circ, mix):
     counts = {t: sum(1 for u in out if u["type"] == t) for t in TYPES}
     want = _lr(mix, len(out))
     return out, {"units": len(out), "faults": sum(len(u["faults"]) for u in out),
-                 "mix_err": sum(abs(counts[t] - want[t]) for t in TYPES), "counts": counts}
+                 "mix_err": sum(abs(counts[t] - want[t]) for t in TYPES), "counts": counts, "orient_miss": miss}
 
 
 # ── step 3: core candidates on the tower corridor ────────────────────────────
@@ -434,18 +600,23 @@ def core_candidates(tower, rows, prov_cuts, plate, corridors):
             for la, lwhy in l_pos.items():
                 cands.append({"label": f"opposite, stair {s_side}, {why}, {lwhy}", "pos": abs(sc - mid),
                               "boxes": {"stair": put[s_side](sa, S, W), "lift": put[l_side](la, Lf, Lf)}})
+        # each side's own row span: end groups of different depth (rule 3) give the two sides different spans
+        side_span = {sd: tuple(sorted((tower.wu(tower.rows[j][2]), tower.wu(tower.rows[j][3]))))
+                     for sd, j in (("lo", 0), ("hi", 1))}
         for k in (0, 1):  # (b) stair at a corridor end that meets a cut
             if tower.free[k]:
                 continue
             for s_side in ("lo", "hi"):
                 l_side = "hi" if s_side == "lo" else "lo"
                 put = {"lo": lo_side, "hi": hi_side}
-                # the stair stretches to the corridor length when the slack is under the snap distance
-                S2 = (ha1 - ha0) if (ha1 - ha0) - S < P["snap"] else S
-                sa = ha0 if k == 0 else ha1 - S2
+                s0, s1 = side_span[s_side]
+                l0, l1 = side_span[l_side]
+                # the stair stretches to its side's row length when the slack is under the snap distance
+                S2 = (s1 - s0) if (s1 - s0) - S < P["snap"] else S
+                sa = s0 if k == 0 else s1 - S2
                 sc = sa + S2 / 2
                 for lwhy, la in (("lift opposite", sc - Lf / 2),
-                                 ("lift flush at cut", (ha0 if k == 0 else ha1 - Lf))):
+                                 ("lift flush at cut", (l0 if k == 0 else l1 - Lf))):
                     cands.append({"label": f"stair at cut end, stair {s_side}, {lwhy}", "pos": abs(sc - mid),
                                   "boxes": {"stair": put[s_side](sa, S2, W), "lift": put[l_side](la, Lf, Lf)}})
     else:
@@ -509,9 +680,13 @@ def _typed(g, ext_buf, circ_buf):
         cs = sorted(c for c in cuts if 0.0 <= c <= n)
         keep = [cs[0]]
         for c in cs[1:]:
-            if c - keep[-1] > 1e-3:
+            if c - keep[-1] > 2e-3:  # the contact buffers are 1 mm: closer splits are slivers
                 keep.append(c)
-        if n - keep[-1] > 1e-9:
+        if n - keep[-1] > 2e-3:
+            keep.append(n)
+        elif len(keep) > 1:
+            keep[-1] = n  # a split within 2 mm of the end would leave a sliver edge
+        else:
             keep.append(n)
         for i in range(len(keep) - 1):
             m = seg.interpolate((keep[i] + keep[i + 1]) / 2)
@@ -634,14 +809,15 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
         return _fail("unsupported", err, raw, props)
     boundary = [[_r(x), _r(y)] for x, y in pts]
     mixw = {t: float(mix.get(t, 0)) for t in TYPES}
-    plate, pieces, tower, cuts = setup_plate(pts, nd)
+    plate, pieces, tower, cuts = setup_plate(pts, nd, mixw)
     if tower.mode == "none" or tower.corr is None:
         return _fail("infeasible", "no piece is deep enough for a corridor and one row of units", boundary, props)
     corridors = unary_union([g for p in pieces for g in ([p.corr] if p.corr is not None else []) + p.corr_ext])
     landings = unary_union([g for p in pieces for g in p.landings]) if any(p.landings for p in pieces) else Polygon()
     ends_all = [g for p in pieces for g in p.end_units]
+    end_plan = [t for p in pieces for t in p.end_types]
     rows = world_rows(pieces)
-    _, _, prov = allocate(rows, ends_all, unary_union([corridors, landings]), [], mixw)
+    _, _, prov = allocate(rows, ends_all, unary_union([corridors, landings]), [], mixw, end_plan, nd)
     cands, bad = core_candidates(tower, rows, prov, plate, corridors)
     rejects = {k: 0 for k in REJECT_KEYS}
     for _, why in bad:
@@ -657,13 +833,13 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
         trun = _tower_run(tower, bx)
         circ = unary_union([corridors, land] + ([trun] if trun is not None else []))
         obst = unary_union([circ] + bx)
-        units, frags, _ = allocate(rows, ends_all, obst, bx, mixw)
+        units, frags, _ = allocate(rows, ends_all, obst, bx, mixw, end_plan, nd)
         mrec = []
         units = merge_frags(units, frags, plate, obst, mrec)
-        us, m = evaluate(units, plate, circ, mixw)
+        us, m = evaluate(units, plate, circ, mixw, nd)
         m["circ_share"] = unary_union([circ] + bx).area / plate.area
         c.update(units=us, m=m, circ=circ, land=land, merged=mrec, trun=trun)
-        scored.append(((m["faults"], m["mix_err"], round(c["pos"], 2)), c))
+        scored.append(((m["faults"], m["mix_err"], m["orient_miss"], round(c["pos"], 2)), c))
     scored.sort(key=lambda t: t[0])
     best = scored[0][1]
     if not best["units"]:
@@ -703,7 +879,7 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
         "core_facades": [], "core_sun_frontage_m": 0.0, "north_deg": nd,
         "candidates_tried": tried, "candidates_survived": len(cands),
         "layout": "circulation_first", "core_label": best["label"],
-        "unit_faults": sum(len(u["faults"]) for u in units), "circ_share": _r(best["m"]["circ_share"]),
+        "unit_faults": sum(len(u["faults"]) for u in units), "orient_miss": best["m"]["orient_miss"], "circ_share": _r(best["m"]["circ_share"]),
     }
     typology = []
     for k, p in enumerate(pieces):
