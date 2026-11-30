@@ -5,7 +5,10 @@
 Same result schema as `assembler.assemble_plate`. Rules (order of work):
   0. Cut the outline into rectangles at the shortest reflex cut; the most compact piece is the tower.
   1. Wings set their corridor first (single: darker facade; double: middle); the tower corridor follows the
-     wing corridor line. End units (7.5 m deep) at free corridor ends; a landing (2.4 x 1.5 m) between them.
+     wing corridor line. End units (7.5 m deep) at free corridor ends. Rule 2 (corridor end): single-loaded,
+     the corridor stops at the inner face of the full-depth end unit; double-loaded, the corridor keeps its
+     width and runs into the end units so that each has at least `end_run` (1.2 m) of corridor long side
+     clear of the core boxes for its door (`_tower_run`). No landing.
   2. Core on the tower corridor. Double: stair flat on the darker side, lift opposite; both can slide so a box
      edge sits on a unit cut. A tower corridor end that meets a cut also gets the stair flush at that end
      (stretched to the corridor when the slack is under 1 m), lift opposite or flush at the cut.
@@ -25,7 +28,7 @@ from shapely import affinity
 from .assembler import PARAMS as _AP, REJECT_KEYS, TYPES, _empty, _prepare, _proportions, _r
 
 P = dict(hall=1.5, min_depth=5.0, end_depth=7.5, end_max_w=9.75, min_corr=1.0,
-         stair_l=6.0, stair_w=3.2, lift=2.0, land_w=2.4, land_d=1.5,
+         stair_l=6.0, stair_w=3.2, lift=2.0, end_run=1.2,
          door=0.9, facade_min=2.4, snap=1.0, lift_reach=4.0)
 _TY = {t: (_AP["types"][t]["min_area"], _AP["types"][t]["target_area"], _AP["types"][t]["min_frontage"]) for t in TYPES}
 MAXF = _AP["max_area_factor"]
@@ -161,7 +164,7 @@ def wrect(axis, a0, a1, c0, c1):
     return box(a0, c0, a1, c1) if axis == "x" else box(c0, a0, c1, a1)
 
 
-# ── steps 1 and 2: end units, corridor, landings ─────────────────────────────
+# ── steps 1 and 2: end units and corridor (rule 2: corridor end) ─────────────
 def ends_and_corridor(s, band=None):
     nf = sum(s.free)
     e = min(P["end_depth"], (s.L - P["min_corr"]) / nf) if nf else 0.0
@@ -182,7 +185,8 @@ def ends_and_corridor(s, band=None):
             s.rows = [(0.0, a0), (a1, s.D)]
         else:
             s.rows = [(a1, s.D)] if a0 < EPS else [(0.0, a0)]
-        s.corr = s.rect(s.cu[0], s.cu[1], a0, a1)
+        run = [P["end_run"] if (fr and s.mode == "double") else 0.0 for fr in s.free]
+        s.corr = s.rect(s.cu[0] - run[0], s.cu[1] + run[1], a0, a1)
     for k, fr in enumerate(s.free):
         if not fr or s.mode == "none":
             continue
@@ -193,8 +197,6 @@ def ends_and_corridor(s, band=None):
                 n = max(1, math.ceil((hi - lo) / P["end_max_w"] - 1e-9))
                 for j in range(n):
                     s.end_units.append(s.rect(u0, u1, lo + (hi - lo) * j / n, lo + (hi - lo) * (j + 1) / n))
-            lu = (e - P["land_d"], e) if k == 0 else (s.L - e, s.L - e + P["land_d"])
-            s.landings.append(s.rect(lu[0], lu[1], c - P["land_w"] / 2, c + P["land_w"] / 2))
         else:
             n = max(1, math.ceil(s.D / P["end_max_w"] - 1e-9))
             for j in range(n):
@@ -594,6 +596,24 @@ def _corridor_records(pieces, landings_left):
     return out, unary_union(rects) if rects else Polygon()
 
 
+def _tower_run(tower, boxes):
+    """Rule 2, double-loaded tower: the corridor extended at each free end so that the end units keep at least
+    `end_run` of corridor long side between the corridor end and the nearer of their face or a core box."""
+    if tower.mode != "double" or tower.corr is None:
+        return tower.corr
+    ax = tower.axis
+    A0, A1 = along(ax, tower.corr)
+    c0, c1 = across(ax, tower.corr)
+    ha0, ha1 = sorted((tower.wu(tower.cu[0]), tower.wu(tower.cu[1])))
+    R = P["end_run"]
+    if tower.free[0]:
+        A0 = min(A0, min([ha0] + [along(ax, g)[0] for g in boxes]) - R)
+    if tower.free[1]:
+        A1 = max(A1, max([ha1] + [along(ax, g)[1] for g in boxes]) + R)
+    lo, hi = along(ax, box(*tower.r))
+    return wrect(ax, max(A0, lo), min(A1, hi), c0, c1)
+
+
 def _fail(status, reason, boundary, props, rejects=None, extra=None):
     return _empty(status, reason, boundary, props, extra, rejects)
 
@@ -634,14 +654,15 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
     for c in cands:
         bx = list(c["boxes"].values())
         land = landings.difference(unary_union(bx))
-        circ = unary_union([corridors, land])
+        trun = _tower_run(tower, bx)
+        circ = unary_union([corridors, land] + ([trun] if trun is not None else []))
         obst = unary_union([circ] + bx)
         units, frags, _ = allocate(rows, ends_all, obst, bx, mixw)
         mrec = []
         units = merge_frags(units, frags, plate, obst, mrec)
         us, m = evaluate(units, plate, circ, mixw)
         m["circ_share"] = unary_union([circ] + bx).area / plate.area
-        c.update(units=us, m=m, circ=circ, land=land, merged=mrec)
+        c.update(units=us, m=m, circ=circ, land=land, merged=mrec, trun=trun)
         scored.append(((m["faults"], m["mix_err"], round(c["pos"], 2)), c))
     scored.sort(key=lambda t: t[0])
     best = scored[0][1]
@@ -652,6 +673,8 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
     circ_buf = best["circ"].buffer(1e-3)
     units = [_unit_record(i, u, ext_buf, circ_buf) for i, u in enumerate(best["units"])]
     cores = _core_records(best["boxes"])
+    if best["trun"] is not None:
+        tower.corr = best["trun"]
     corr_recs, _ = _corridor_records(pieces, best["land"])
     covered = unary_union([u["geom"] for u in best["units"]] + [best["circ"]] + list(best["boxes"].values()))
     left = [g for g in _poly_list(plate.difference(covered)) if g.area > 1e-2]

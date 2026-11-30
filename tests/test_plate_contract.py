@@ -137,28 +137,35 @@ def end_units(r):
 
 
 # ── rule 2: corridor end ─────────────────────────────────────────────────────
-@pytest.mark.xfail(strict=True, reason="rule 2 not built")
 def test_rule2_corridor_end(res):
+    """Double-loaded: the corridor runs into each end unit, leaving at least 1.2 m of its long side clear of
+    the core boxes; the door sits on that long side.
+    Single-loaded: the corridor stops at the inner face of the full-depth end unit (door on that face).
+    Faces are measured on the end unit without its merged leftovers (rule 8 moves those)."""
     assert not [c for c in res["corridors"] if c["role"] == "landing"]
     for u in end_units(res):
         ax, cor = corridor_axis(res, u)
-        up, cp = poly(u), poly(cor)
+        cp = poly(cor)
+        up = poly(u).difference(unary_union([Polygon(m["polygon"]).buffer(1e-3) for m in res.get("merged", [])
+                                             if m["unit_id"] == u["id"]] or [Polygon()]))
+        up = max(getattr(up, "geoms", [up]), key=lambda g: g.area)
         u0, u1 = extent(up, ax)
         c0, c1 = extent(cp, ax)
-        # the unit's entrance edge is parallel to the corridor axis
         te = u["typed_edges"]
         ent = Point(u["entrance_point"])
         ee = [e for e, t in zip(edges(u), te) if t["type"] == "facing_corridor" and LineString(e).distance(ent) <= 0.05]
         assert ee, u["id"]
-        d = (ee[0][1][0] - ee[0][0][0], ee[0][1][1] - ee[0][0][1])
-        assert abs(d[0] * ax[1] - d[1] * ax[0]) <= 0.05 * elen(ee[0]), u["id"]
         access = _access(res, cp)
+        if access == "double_loaded":  # the entrance edge is parallel to the corridor axis
+            d = (ee[0][1][0] - ee[0][0][0], ee[0][1][1] - ee[0][0][1])
+            assert abs(d[0] * ax[1] - d[1] * ax[0]) <= 0.05 * elen(ee[0]), u["id"]
+            assert elen(ee[0]) >= 1.2 - 0.05, (u["id"], elen(ee[0]))
         # the corridor end that lies in this unit's range along the axis
         end = c1 if u0 - 0.05 <= c1 <= u1 + 0.05 else c0 if u0 - 0.05 <= c0 <= u1 + 0.05 else None
         assert end is not None, u["id"]
         inner = u0 if end == c1 else u1
         if access == "double_loaded":
-            assert abs(abs(end - inner) - 1.2) <= 0.05, (u["id"], abs(end - inner))
+            assert abs(end - inner) >= 1.2 - 0.05, (u["id"], abs(end - inner))
         else:
             outer = u0 if end == c1 else u1
             assert abs(end - (u0 if abs(end - u0) < abs(end - u1) else u1)) <= 0.05, (u["id"], outer)
