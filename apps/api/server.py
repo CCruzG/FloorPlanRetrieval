@@ -81,6 +81,7 @@ ROOM_TYPES_FILE = REPO_ROOT / "configs" / "room_types.json"
 DATA_FIXTURES_TEST_DIR = REPO_ROOT / "data" / "fixtures" / "plans" / "test_data"
 FIT_STEP1_BRIEF_PATH = REPO_ROOT / "docs" / "dev" / "design" / "fit-step1-brief.md"
 INDEX_STORE = None
+PLATE_ONLY = False   # set by --plate-only: no index, corpus or node-graph sidecar
 ALLOWED_STATIC_EXTS = {".html", ".js", ".json", ".bin", ".png", ".css"}
 WORKFLOW_STATIC_FILES = {
     "comfyui-flux-depth-workflow.json",
@@ -96,6 +97,22 @@ DEFAULT_PLAN_CACHE_KEY = "fp-plans-v1"
 
 app = Flask(__name__, static_folder=None)
 logger = logging.getLogger(__name__)
+
+
+# plate-only mode: routes that need the index, the corpus or the node-graph sidecar
+_PLATE_ONLY_BLOCKED = ("/retrieve", "/rplan", "/decompose", "/compose_plate/place",
+                       "/compose_plate/agent")
+
+
+@app.before_request
+def _plate_only_guard():
+    if not PLATE_ONLY:
+        return None
+    path = request.path
+    if (path == "/compose_plate" or path.startswith("/compose_plate/agent")
+            or any(path == b or path.startswith(b + "/") for b in _PLATE_ONLY_BLOCKED)):
+        return jsonify({"error": "plate-only mode"}), 503
+    return None
 
 
 # ── static routes ─────────────────────────────────────────────────────────────
@@ -129,6 +146,7 @@ def client_config():
             "security": {
                 "allow_remote_comfy": ALLOW_REMOTE_COMFY,
             },
+            "plate_only": bool(PLATE_ONLY),
         },
     })
 
@@ -2504,11 +2522,21 @@ if __name__ == "__main__":
     parser.add_argument("--allow-remote-comfy", action="store_true",
                         help="Allow comfy_url values that are not localhost/127.0.0.1")
     parser.add_argument("--debug",         action="store_true")
+    parser.add_argument("--plate-only",    action="store_true", dest="plate_only",
+                        help="Floor plate assembly only: skip the index, corpus and manifest; retrieval and composition routes return 503")
     args = parser.parse_args()
 
     ALLOW_REMOTE_COMFY = bool(args.allow_remote_comfy)
 
     print("Floor plan server starting…")
+
+    if args.plate_only:
+        PLATE_ONLY = True
+        print("  plate-only mode: index, corpus and node-graph sidecar not loaded")
+        print(f"  url:    http://{args.host}:{args.port}/")
+        print()
+        app.run(host=args.host, port=args.port, debug=args.debug)
+        sys.exit(0)
 
     # ── load index ────────────────────────────────────────────────────────────
     try:

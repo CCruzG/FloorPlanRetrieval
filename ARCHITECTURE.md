@@ -58,6 +58,7 @@ As built, first pass (2026-11-06), differing from the rules above: the core and 
 ## Entry points
 
 - **Backend:** `.venv/bin/python apps/api/server.py --host 127.0.0.1 --port 5002` (restart to load backend changes). **Port 5002, not 5001/5003.** New endpoints MUST be added to `API_ROUTES` in `apps/web/vite.config.js` (the dev proxy).
+- **Plate-only mode:** `server.py --plate-only` skips the index, corpus JSON, manifest and node-graph sidecar (`INDEX_STORE` stays None, `/config` reports `plate_only`); `/retrieve`, `/rplan*`, `/decompose` and `/compose_plate`, `/compose_plate/place`, `/compose_plate/agent*` return 503 `{"error": "plate-only mode"}`; assembly and the plate library work.
 - **Frontend:** `cd apps/web && npm run dev` → http://localhost:5173.
 - Key routes: `/retrieve` (retrieve + topo-rerank), `/topo_check` (topology-layer sensors), `/generate` (**Stage-0 node-driven solver** + Stage-1 sensors; `swap:[a,b]`, `connections:[{u,v,type}]`, `area_lift`), `/moves/propose` (Stage-2 candidates with predicted sensor deltas, rooms fixed/broken) — both share `_generate_plan` in `server.py`, `/rplan/<id>` + `/rplan/random` (raw RPlan plan) and `/decompose` (decompose + labels) for the decompose panel (`apps/web/src/decompose-panel.js`), `/swap_nodes` (swap move + re-arrange), `/rerank_unit` (arrangement viability rerank), `/fit*` + `/arap_*` (retired realiser), `/generate_floor_plate` + `/subdivide_floor_plate` (the DfMA track).
 

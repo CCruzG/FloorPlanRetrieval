@@ -341,6 +341,11 @@ export function createFloorPlateLibrary({
   // running / failed / not run). #fpl-step-status-N keeps the full line (dev mode). One primary
   // button clicks the button of the next step; one muted line under the list says what happened.
   const STEP_NAMES={1:'Assemble',2:'Generate all units',3:'Fix placement',4:'Generate 3D'};
+  let plateOnly=false;
+  fetch('/config').then((r)=>r.json()).then((j)=>{
+    plateOnly=!!(j&&j.config&&j.config.plate_only);
+    if(plateOnly){render();renderNote();}
+  }).catch(()=>{});
   const STEP_BTN={1:'fpl-btn-assemble',2:'fpl-btn-compose',3:'fpl-btn-place',4:'fpl-btn-build3d'};
   const stepState={1:'not run',2:'not run',3:'not run',4:'not run'};
   const notes={a:'',c:'',err:false};
@@ -379,9 +384,10 @@ export function createFloorPlateLibrary({
     });
     const dis=(n,v)=>set(STEP_BTN[n],(b)=>{if(b.disabled!==v)b.disabled=v;});
     dis(1,stepState[1]==='running');
-    dis(2,!assembledUnits.length||stepState[2]==='running');
-    dis(3,!composed||stepState[3]==='running');
-    dis(4,!composed||stepState[4]==='running');
+    dis(2,plateOnly||!assembledUnits.length||stepState[2]==='running');
+    dis(3,plateOnly||!composed||stepState[3]==='running');
+    dis(4,plateOnly||!composed||stepState[4]==='running');
+    if(plateOnly)[2,3,4].forEach((n)=>set(STEP_BTN[n],(b)=>{if(b.title!=='plate-only mode')b.title='plate-only mode';}));
     set('fpl-build-wrap',(e)=>{const v=composed?'flex':'none';if(e.style.display!==v)e.style.display=v;});
     set('fpl-btn-export',(e)=>{const v=composed?'':'none';if(e.style.display!==v)e.style.display=v;});
     set('fpl-btn-next',(b)=>{
@@ -398,7 +404,7 @@ export function createFloorPlateLibrary({
   function renderNote(){
     const el=$('fpl-steps-note');
     if(!el)return;
-    const txt=[notes.a,notes.c].filter(Boolean).join(' · ');
+    const txt=[plateOnly?'Plate-only mode: units are not generated.':'',notes.a,notes.c].filter(Boolean).join(' · ');
     if(el.textContent!==txt)el.textContent=txt;
     el.classList.toggle('err',!!notes.err&&!!txt);
   }
@@ -410,7 +416,7 @@ export function createFloorPlateLibrary({
     $('fpl-btn-place').addEventListener('click',placeAll);
     $('fpl-btn-build3d').addEventListener('click',buildBuilding);
     $('fpl-btn-export')?.addEventListener('click',exportComposed);
-    $('fpl-btn-next')?.addEventListener('click',()=>{$(STEP_BTN[firstOpenStep()||4])?.click();});
+    $('fpl-btn-next')?.addEventListener('click',()=>{$(STEP_BTN[plateOnly?1:(firstOpenStep()||4)])?.click();});
     $('fpl-btn-assemble-again')?.addEventListener('click',()=>$('fpl-btn-assemble')?.click());
     syncSteps();
   }
@@ -543,7 +549,8 @@ export function createFloorPlateLibrary({
     });
   }
 
-  const readLayout=()=>(document.querySelector('input[name="fpl-layout"]:checked')?.value)||'circulation_first';
+  // rule 1: rows hidden (radio markup kept in index.html); always circulation_first
+  const readLayout=()=>'circulation_first';
   function readMix(){
     const mix={};
     MIX_TYPES.forEach((t)=>{
