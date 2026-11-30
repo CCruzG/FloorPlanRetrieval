@@ -822,6 +822,7 @@ function contractCandidateToOverlayState(candidate, boundaryMm){
     // circulation-first layout: stair and lift boxes (a core entry can hold one or both)
     stair_polygon:core.stair_polygon?convertPolygonMToMm(core.stair_polygon):undefined,
     lift_polygon:core.lift_polygon?convertPolygonMToMm(core.lift_polygon):undefined,
+    lift_cars:core.lift_cars||0,
     centroid:core.centroid?[core.centroid[0]*1000,core.centroid[1]*1000]:[0,0],
     width:(core.width||0)*1000,
     depth:(core.depth||0)*1000,

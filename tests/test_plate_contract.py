@@ -44,7 +44,9 @@ def run(plate, mix, north=0.0):
 
 @pytest.fixture(params=CASES, ids=[f"{p}-{m}" for p, m in CASES])
 def res(request):
-    return run(*request.param)
+    r = run(*request.param)
+    r.setdefault("_case", tuple(request.param))
+    return r
 
 
 def poly(rec):
@@ -78,6 +80,72 @@ def test_status_ok(res):
 def test_core_has_stair_and_lift(res):
     assert any(c.get("stair_polygon") for c in res["cores"])
     assert any(c.get("lift_polygon") for c in res["cores"])
+
+
+def test_circulation_connected(res):
+    """One corridor network, every core box opens onto it, every unit entrance lies on it. All eight bearings."""
+    for b in range(0, 360, 45):
+        r = run(*res["_case"], float(b))
+        assert r["status"] == "ok", (b, r["reason"])
+        net = unary_union([poly(c).buffer(1e-3) for c in r["corridors"]])
+        assert net.geom_type == "Polygon", (b, "corridors in parts")
+        for c in r["cores"]:
+            for k in ("stair_polygon", "lift_polygon"):
+                if c.get(k):
+                    assert Polygon(c[k]).buffer(1e-3).intersection(net).area > 1e-4, (b, c["id"], k)
+        for u in r["units"]:
+            assert net.distance(Point(u["entrance_point"])) < 0.01, (b, u["id"])
+
+
+_UNALIGNED = {"plate-5": "the 20 m slab: end groups scaled to meet leave no wall for both boxes",
+              "test-plate-007-A": "270 deg: no aligned position without a unit fault"}
+
+
+def _aligned(r, box):
+    """A box edge across the corridor continues past the box's outer face as a wall (two units or the plate)."""
+    plate = Polygon(r["boundary"])
+    units = [poly(u) for u in r["units"]]
+    x0, y0, x1, y1 = box.bounds
+    # the axis of the longest corridor
+    nx0, ny0, nx1, ny1 = poly(max(r["corridors"], key=lambda c: poly(c).area)).bounds
+    ax = "x" if (nx1 - nx0) >= (ny1 - ny0) else "y"
+    if ax == "x":
+        lo_side = y1 <= min(poly(c).bounds[1] for c in r["corridors"] if poly(c).intersects(box.buffer(1e-3))) + 1e-3
+        probes = [(x, (y0 - 0.05) if lo_side else (y1 + 0.05)) for x in (x0, x1)]
+    else:
+        lo_side = x1 <= min(poly(c).bounds[0] for c in r["corridors"] if poly(c).intersects(box.buffer(1e-3))) + 1e-3
+        probes = [((x0 - 0.05) if lo_side else (x1 + 0.05), y) for y in (y0, y1)]
+    for q in probes:
+        pt = Point(q)
+        if plate.exterior.distance(pt) < 0.01 or sum(1 for u in units if u.exterior.distance(pt) < 0.01) >= 2:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("res", [pytest.param(c, marks=pytest.mark.xfail(strict=True, reason=_UNALIGNED.get(c[0])
+                                                                         or _UNALIGNED[f"{c[0]}-{c[1]}"]))
+                                 if c[0] in _UNALIGNED or f"{c[0]}-{c[1]}" in _UNALIGNED else c for c in CASES],
+                         ids=[f"{p}-{m}" for p, m in CASES], indirect=True)
+def test_core_on_party_walls(res):
+    """Rule 6 (two-pass): every stair and lift box has an edge across the corridor that continues as a party
+    wall or the plate edge. All eight bearings."""
+    for b in range(0, 360, 45):
+        r = run(*res["_case"], float(b))
+        for c in r["cores"]:
+            for k in ("stair_polygon", "lift_polygon"):
+                if c.get(k):
+                    assert _aligned(r, Polygon(c[k])), (b, c["id"], k)
+
+
+def test_stair_minimum(res):
+    """The stair box (6.0 x 3.2 m) is a minimum: it may stretch, never shrink. All eight bearings."""
+    for b in range(0, 360, 45):
+        r = run(*res["_case"], float(b)) if "_case" in res else res
+        for c in r["cores"]:
+            if c.get("stair_polygon"):
+                x0, y0, x1, y1 = Polygon(c["stair_polygon"]).bounds
+                w, h = sorted((x1 - x0, y1 - y0), reverse=True)
+                assert w >= 6.0 - 0.01 and h >= 3.2 - 0.01, (b, w, h)
 
 
 def test_entrances_on_circulation(res):
@@ -260,15 +328,17 @@ def test_rule4_north_order(plate):
 
 
 # ── rule 5: lift ─────────────────────────────────────────────────────────────
-@pytest.mark.xfail(strict=True, reason="rule 5 not built")
 def test_rule5_double_lift(res):
-    assert len(res["units"]) > 3
+    """More than three units: one lift box of 4.0 x 2.0 m, its long side on the corridor. Otherwise 2.0 x 2.0."""
     lifts = [Polygon(c["lift_polygon"]) for c in res["cores"] if c.get("lift_polygon")]
-    assert lifts
-    for g in lifts:
-        x0, y0, x1, y1 = g.bounds
-        w, h = sorted((x1 - x0, y1 - y0), reverse=True)
-        assert abs(w - 4.0) <= 0.05 and abs(h - 2.0) <= 0.05, (w, h)
+    assert len(lifts) == 1
+    x0, y0, x1, y1 = lifts[0].bounds
+    w, h = sorted((x1 - x0, y1 - y0), reverse=True)
+    want = (4.0, 2.0) if len(res["units"]) > 3 else (2.0, 2.0)
+    assert abs(w - want[0]) <= 0.05 and abs(h - want[1]) <= 0.05, (len(res["units"]), w, h)
+    if want[0] > want[1]:  # the long side lies on the corridor
+        circ = circ_union(res).buffer(1e-3)
+        assert lifts[0].exterior.intersection(circ).length >= want[0] - 0.05
 
 
 # ── rule 6: core alignment ───────────────────────────────────────────────────

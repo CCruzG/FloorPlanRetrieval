@@ -1353,18 +1353,23 @@ export function createCanvasRenderer({
       c.lineWidth=0.5;c.stroke();
       c.restore();
     };
-    const drawLiftBox=(poly)=>{
+    const drawLiftBox=(poly,cars)=>{
       const {L,W,P}=boxFrame(poly,null);
-      const w=0.2,doorW=0.9,d0=(L-doorW)/2;
+      // cars side by side along the long side (rule 5 double lift); without a count, a box 1.5x as long as deep has two
+      const n=cars||((L>=1.5*W-1e-6)?2:1);
+      const w=0.2,doorW=0.9,cl=(L-w*(n+1))/n;
       c.save();c.lineJoin='miter';
       fillQuad(P,0,0,L,W,PAL.ink);
-      fillQuad(P,w,w,L-w,W-w,PAL.ground);
-      fillQuad(P,d0,-0.01,d0+doorW,w+0.01,PAL.ground);      // door on the side facing the corridor
-      c.strokeStyle=PAL.ink;c.lineWidth=0.75;c.setLineDash([]);
-      c.beginPath();seg(P,d0,0,d0,w);seg(P,d0+doorW,0,d0+doorW,w);c.stroke();
-      const m=w+0.1;                                          // car outline with its cross
-      c.beginPath();[[m,m],[L-m,m],[L-m,W-m],[m,W-m],[m,m]].forEach(([u,v],i)=>{const [a,b]=P(u,v);i?c.lineTo(a,b):c.moveTo(a,b);});
-      seg(P,m,m,L-m,W-m);seg(P,L-m,m,m,W-m);c.stroke();
+      for(let k=0;k<n;k++){
+        const u0=w+k*(cl+w),d0=u0+(cl-doorW)/2;
+        fillQuad(P,u0,w,u0+cl,W-w,PAL.ground);
+        fillQuad(P,d0,-0.01,d0+doorW,w+0.01,PAL.ground);    // door on the side facing the corridor
+        c.strokeStyle=PAL.ink;c.lineWidth=0.75;c.setLineDash([]);
+        c.beginPath();seg(P,d0,0,d0,w);seg(P,d0+doorW,0,d0+doorW,w);c.stroke();
+        const m=0.1,a0=u0+m,a1=u0+cl-m,b0=w+m,b1=W-w-m;     // car outline with its cross
+        c.beginPath();[[a0,b0],[a1,b0],[a1,b1],[a0,b1],[a0,b0]].forEach(([u,v],i)=>{const [x,y]=P(u,v);i?c.lineTo(x,y):c.moveTo(x,y);});
+        seg(P,a0,b0,a1,b1);seg(P,a1,b0,a0,b1);c.stroke();
+      }
       c.restore();
     };
     if(showCommonAreas){
@@ -1384,7 +1389,7 @@ export function createCanvasRenderer({
             drawLabel(c,'STAIR',scx,scy+4/curZoom);
           }
           if(core.lift_polygon){
-            drawLiftBox(core.lift_polygon);
+            drawLiftBox(core.lift_polygon,core.lift_cars);
             const lx=core.lift_polygon.map(([x])=>x),ly=core.lift_polygon.map(([,y])=>y);
             const [,b0]=t([Math.min(...lx),Math.min(...ly)]),[,b1]=t([Math.max(...lx),Math.max(...ly)]);
             const [cx,cy]=t(polyCentre(core.lift_polygon));
