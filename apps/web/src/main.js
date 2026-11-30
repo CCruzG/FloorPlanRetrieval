@@ -3119,6 +3119,8 @@ function loadAssembledPlate(res){
   const boundaryMm=(res.boundary||[]).map(([x,y])=>[x*1000,y*1000]);
   floorPlateState=contractCandidateToOverlayState(response,boundaryMm);
   floorPlateState.floor_plate.id='fp-assembler';
+  // Leftover pieces merged into units (circulation-first): drawn hatched in the overlay.
+  floorPlateState.floor_plate.merged=(res.merged||[]).map((m)=>({id:m.unit_id,area:m.area,polygon:convertPolygonMToMm(m.polygon)}));
   // The overlay fits the plate to the canvas itself; drop the pan/zoom set when the outline was loaded.
   viewport.zoom=1;viewport.panX=0;viewport.panY=0;
   floorPlateState.floor_plate.typology={type:'slab',sub_type:'assembler',confidence:'high',reasoning:'Plate assembler'};

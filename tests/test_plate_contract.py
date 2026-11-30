@@ -1,0 +1,281 @@
+"""Stage 1 floor-plate contract (handover-rebuild-plan.md, "Stage 1 - Floor plate").
+General tests must pass on current code. Rule tests are strict xfail until the rule is built.
+Canvas coordinates, +y down. north_deg is the bearing of north, clockwise from canvas up."""
+import math
+import sys
+from pathlib import Path
+
+import pytest
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from packages.floor_plate_design.assembler import PARAMS  # noqa: E402
+from packages.floor_plate_design.circulation_first import assemble_circulation_first  # noqa: E402
+
+PLATES = {
+    "plate-5": [[3.0838535049439324, 2.9323765398000328], [23.083053637518642, 2.9323765398000328],
+                [23.083053637518642, 18.934210489974035], [3.0838535049439324, 18.934210489974035]],
+    "test-plate-006": [[3.064484339612221, 14.859402645970285], [3.064484339612221, 5.849175567585483],
+                       [28.034687289399553, 5.849175567585483], [28.034687289399553, 14.859402645970285]],
+    "test-plate-007": [[3.1927160074215837, 3.0453269046512697], [39.17480177291383, 3.0453269046512697],
+                       [39.17480177291383, 19.03527186734298], [3.1927160074215837, 19.03527186734298]],
+    "test-plate-008": [[4.908067141899342, 2.5599428413360146], [34.91604815401891, 2.5599428413360146],
+                       [34.91604815401891, 10.52676464361042], [18.89144357550743, 10.52676464361042],
+                       [18.89144357550743, 18.53906693286616], [4.908067141899342, 18.53906693286616]],
+}
+MIXES = {"A": {"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 0}, "B": {"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 1}}
+TYPES = ("1B1b", "2B1b", "2B2b", "3B2b")
+RANK = {"3B2b": 4, "2B2b": 3, "2B1b": 2, "1B1b": 1}
+LIM = PARAMS["types"]
+MAXF = PARAMS["max_area_factor"]
+CASES = [(p, m) for p in sorted(PLATES) for m in sorted(MIXES)]
+_cache = {}
+
+
+def run(plate, mix, north=0.0):
+    key = (plate, mix, north)
+    if key not in _cache:
+        _cache[key] = assemble_circulation_first(PLATES[plate], MIXES[mix], north_deg=north)
+    return _cache[key]
+
+
+@pytest.fixture(params=CASES, ids=[f"{p}-{m}" for p, m in CASES])
+def res(request):
+    return run(*request.param)
+
+
+def poly(rec):
+    return Polygon(rec["polygon"])
+
+
+def edges(rec):
+    pts = rec["polygon"]
+    return [(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+
+
+def elen(e):
+    return math.hypot(e[1][0] - e[0][0], e[1][1] - e[0][1])
+
+
+def circ_union(r):
+    return unary_union([poly(c) for c in r["corridors"]])
+
+
+def all_parts(r):
+    parts = [poly(u) for u in r["units"]] + [poly(c) for c in r["corridors"]] + [poly(c) for c in r["cores"]]
+    parts += [Polygon(v if isinstance(v, list) else v["polygon"]) for v in r.get("voids", [])]
+    return parts
+
+
+# ── general contract ─────────────────────────────────────────────────────────
+def test_status_ok(res):
+    assert res["status"] == "ok", res["reason"]
+
+
+def test_core_has_stair_and_lift(res):
+    assert any(c.get("stair_polygon") for c in res["cores"])
+    assert any(c.get("lift_polygon") for c in res["cores"])
+
+
+def test_entrances_on_circulation(res):
+    circ = circ_union(res)
+    for u in res["units"]:
+        assert circ.distance(Point(u["entrance_point"])) <= 0.05, u["id"]
+
+
+def test_covers_plate_no_overlap(res):
+    plate = Polygon(res["boundary"])
+    parts = all_parts(res)
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts)):
+            assert parts[i].intersection(parts[j]).area <= 0.01, (i, j)
+    uncovered = plate.difference(unary_union(parts)).area
+    assert abs(uncovered - res["metrics"]["residual_m2"]) <= 0.05, (uncovered, res["metrics"]["residual_m2"])
+
+
+def test_unit_record_fields(res):
+    for u in res["units"]:
+        assert u["type"] in TYPES, u["id"]
+        assert len(u["polygon"]) >= 3
+        te = u["typed_edges"]
+        assert len(te) == len(u["polygon"]), u["id"]
+        assert all(t["type"] in ("external", "facing_corridor", "shared_wall") for t in te), u["id"]
+        ent = Point(u["entrance_point"])
+        fc = [LineString(e) for e, t in zip(edges(u), te) if t["type"] == "facing_corridor"]
+        assert fc and min(g.distance(ent) for g in fc) <= 0.05, u["id"]
+        assert u["kind"] in ("end", "row"), u["id"]
+
+
+def test_unit_limits(res):
+    for u in res["units"]:
+        lim = LIM[u["type"]]
+        a = poly(u).area
+        assert lim["min_area"] - 1e-6 <= a <= MAXF * lim["target_area"] + 1e-6, (u["id"], u["type"], a)
+        fr = sum(elen(e) for e, t in zip(edges(u), u["typed_edges"]) if t["type"] == "external")
+        assert fr >= lim["min_frontage"] - 1e-6, (u["id"], u["type"], fr)
+
+
+# ── helpers for rule tests ───────────────────────────────────────────────────
+def corridor_axis(r, unit):
+    """Unit vector along the long side of the corridor that touches the unit most."""
+    up = poly(unit)
+    best = max((c for c in r["corridors"]), key=lambda c: up.buffer(0.05).intersection(poly(c)).area)
+    x0, y0, x1, y1 = poly(best).bounds
+    return ((1.0, 0.0) if (x1 - x0) >= (y1 - y0) else (0.0, 1.0)), best
+
+
+def extent(p, ax):
+    ds = [q[0] * ax[0] + q[1] * ax[1] for q in p.exterior.coords]
+    return min(ds), max(ds)
+
+
+def end_units(r):
+    return [u for u in r["units"] if u.get("kind") == "end"]
+
+
+# ── rule 2: corridor end ─────────────────────────────────────────────────────
+@pytest.mark.xfail(strict=True, reason="rule 2 not built")
+def test_rule2_corridor_end(res):
+    assert not [c for c in res["corridors"] if c["role"] == "landing"]
+    for u in end_units(res):
+        ax, cor = corridor_axis(res, u)
+        up, cp = poly(u), poly(cor)
+        u0, u1 = extent(up, ax)
+        c0, c1 = extent(cp, ax)
+        # the unit's entrance edge is parallel to the corridor axis
+        te = u["typed_edges"]
+        ent = Point(u["entrance_point"])
+        ee = [e for e, t in zip(edges(u), te) if t["type"] == "facing_corridor" and LineString(e).distance(ent) <= 0.05]
+        assert ee, u["id"]
+        d = (ee[0][1][0] - ee[0][0][0], ee[0][1][1] - ee[0][0][1])
+        assert abs(d[0] * ax[1] - d[1] * ax[0]) <= 0.05 * elen(ee[0]), u["id"]
+        access = _access(res, cp)
+        # the corridor end that lies in this unit's range along the axis
+        end = c1 if u0 - 0.05 <= c1 <= u1 + 0.05 else c0 if u0 - 0.05 <= c0 <= u1 + 0.05 else None
+        assert end is not None, u["id"]
+        inner = u0 if end == c1 else u1
+        if access == "double_loaded":
+            assert abs(abs(end - inner) - 1.2) <= 0.05, (u["id"], abs(end - inner))
+        else:
+            outer = u0 if end == c1 else u1
+            assert abs(end - (u0 if abs(end - u0) < abs(end - u1) else u1)) <= 0.05, (u["id"], outer)
+
+
+def _access(r, corr_poly):
+    for t in r["typology"]:
+        x0, y0, x1, y1 = t["rect"]
+        if Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]).buffer(0.05).intersects(corr_poly.representative_point()):
+            return t["access"]
+    return "double_loaded"
+
+
+# ── rule 3: end-unit depth ───────────────────────────────────────────────────
+@pytest.mark.xfail(strict=True, reason="rule 3 not built")
+def test_rule3_end_unit_depth(res):
+    ends = end_units(res)
+    assert ends
+    for u in ends:
+        ax, _ = corridor_axis(res, u)
+        perp = (-ax[1], ax[0])
+        a0, a1 = extent(poly(u), ax)
+        p0, p1 = extent(poly(u), perp)
+        width, depth = p1 - p0, a1 - a0
+        assert abs(depth - LIM[u["type"]]["target_area"] / width) <= 0.1, (u["id"], depth, width)
+
+
+# ── rule 4: orientation ──────────────────────────────────────────────────────
+def _corner_unit(r, plate, vec):
+    v = max(plate, key=lambda p: p[0] * vec[0] + p[1] * vec[1])
+    pt = Point(v)
+    hit = [u for u in r["units"] if poly(u).distance(pt) <= 0.05]
+    return hit[0] if hit else None
+
+
+@pytest.mark.xfail(strict=True, reason="rule 4 not built")
+@pytest.mark.parametrize("plate", sorted(PLATES))
+def test_rule4_orientation(plate):
+    """All four bearings in one test: one bearing can pass by chance."""
+    for bearing in (0, 90, 180, 270):
+        r = run(plate, "B", float(bearing))
+        assert r["status"] == "ok"
+        th = math.radians(bearing)
+        n, e = (math.sin(th), -math.cos(th)), (math.cos(th), math.sin(th))
+        ne = (n[0] + e[0], n[1] + e[1])
+        nw = (n[0] - e[0], n[1] - e[1])
+        present = sorted({u["type"] for u in r["units"]}, key=lambda t: -RANK[t])
+        ru = _corner_unit(r, r["boundary"], ne)
+        assert ru is not None and ru["type"] == present[0], (bearing, ru and ru["type"], present)
+        rw = _corner_unit(r, r["boundary"], nw)
+        assert rw is not None and len(present) > 1 and rw["type"] == present[1], (bearing, rw and rw["type"], present)
+
+
+# ── rule 5: lift ─────────────────────────────────────────────────────────────
+@pytest.mark.xfail(strict=True, reason="rule 5 not built")
+def test_rule5_double_lift(res):
+    assert len(res["units"]) > 3
+    lifts = [Polygon(c["lift_polygon"]) for c in res["cores"] if c.get("lift_polygon")]
+    assert lifts
+    for g in lifts:
+        x0, y0, x1, y1 = g.bounds
+        w, h = sorted((x1 - x0, y1 - y0), reverse=True)
+        assert abs(w - 4.0) <= 0.05 and abs(h - 2.0) <= 0.05, (w, h)
+
+
+# ── rule 6: core alignment ───────────────────────────────────────────────────
+def party_walls(r):
+    """Axis-aligned party-wall segments between two units: (orientation, coordinate)."""
+    out = []
+    polys = [poly(u) for u in r["units"]]
+    for i, u in enumerate(r["units"]):
+        for e, t in zip(edges(u), u["typed_edges"]):
+            if t["type"] != "shared_wall" or elen(e) < 0.5:
+                continue
+            seg = LineString(e)
+            if not any(j != i and polys[j].buffer(0.02).contains(seg.interpolate(0.5, normalized=True)) for j in range(len(polys))):
+                continue
+            if abs(e[0][0] - e[1][0]) < 1e-6:
+                out.append(("x", e[0][0]))
+            elif abs(e[0][1] - e[1][1]) < 1e-6:
+                out.append(("y", e[0][1]))
+    return out
+
+
+@pytest.mark.xfail(strict=True, reason="rule 6 not built")
+def test_rule6_core_alignment():
+    """All cases in one test: single plates can align by chance."""
+    for plate, mix in CASES:
+        res = run(plate, mix)
+        walls = party_walls(res)
+        assert walls, (plate, mix)
+        for c in res["cores"]:
+            for key in ("stair_polygon", "lift_polygon"):
+                if not c.get(key):
+                    continue
+                x0, y0, x1, y1 = Polygon(c[key]).bounds
+                ok = any(min(abs(lo - v), abs(hi - v), abs((lo + hi) / 2 - v)) <= 0.05
+                         for o, v in walls for lo, hi in [(x0, x1) if o == "x" else (y0, y1)])
+                assert ok, (plate, mix, c["id"], key)
+        for u in res["units"]:
+            fc = sum(elen(e) for e, t in zip(edges(u), u["typed_edges"]) if t["type"] == "facing_corridor")
+            assert fc >= 1.2 - 1e-6, (plate, mix, u["id"], fc)
+
+
+# ── rule 8: leftovers ────────────────────────────────────────────────────────
+@pytest.mark.xfail(strict=True, reason="rule 8 not built")
+def test_rule8_leftovers(res):
+    assert isinstance(res.get("voids"), list)
+    units = {u["id"]: poly(u) for u in res["units"]}
+    for m in res.get("merged", []):
+        piece = Polygon(m["polygon"])
+        rest = units[m["unit_id"]].difference(piece)
+        shared = piece.boundary.intersection(rest.buffer(1e-3)).length
+        assert shared >= 1.0 - 1e-6, (m["unit_id"], shared)
+    for u in res["units"]:
+        lim = LIM[u["type"]]
+        a = poly(u).area
+        assert lim["min_area"] - 1e-6 <= a <= MAXF * lim["target_area"] + 1e-6, (u["id"], a)
+        fr = sum(elen(e) for e, t in zip(edges(u), u["typed_edges"]) if t["type"] == "external")
+        assert fr >= lim["min_frontage"] - 1e-6, (u["id"], fr)

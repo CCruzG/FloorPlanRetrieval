@@ -351,7 +351,9 @@ def allocate(rows, end_geoms, obst, boxes, mix):
     return units, frags, cuts_out
 
 
-def merge_frags(units, frags, plate, obst):
+def merge_frags(units, frags, plate, obst, record=None):
+    """Merges each leftover piece into the unit it shares most edge with. `record`, when a list, receives
+    {"polygon", "area", "index"} per piece merged (index into `units`); the merge itself is unchanged."""
     covered = unary_union([u[0] for u in units] + frags + [obst])
     left = plate.difference(covered)
     pool = list(frags) + [x for x in getattr(left, "geoms", [left]) if x.area > 1e-2]
@@ -360,6 +362,8 @@ def merge_frags(units, frags, plate, obst):
         sh = [x for x in sh if x[0] > 1e-5]
         if sh:
             i = max(sh)[1]
+            if record is not None:
+                record.append({"polygon": f, "area": f.area, "index": i})
             units[i][0] = unary_union([units[i][0], f]).buffer(1e-4, join_style=2).buffer(-1e-4, join_style=2)
     return units
 
@@ -539,7 +543,7 @@ def _unit_record(i, u, ext_buf, circ_buf):
         "entrance_point": [_r(ent[0]), _r(ent[1])],
         "depth": _r(_unit_depth(g)), "area": _r(g.area),
         "shape": "rect" if nv == 4 else "L" if nv == 6 else "polygon",
-        "faults": list(u["faults"]),
+        "faults": list(u["faults"]), "kind": u["kind"],
     }
 
 
@@ -633,10 +637,11 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
         circ = unary_union([corridors, land])
         obst = unary_union([circ] + bx)
         units, frags, _ = allocate(rows, ends_all, obst, bx, mixw)
-        units = merge_frags(units, frags, plate, obst)
+        mrec = []
+        units = merge_frags(units, frags, plate, obst, mrec)
         us, m = evaluate(units, plate, circ, mixw)
         m["circ_share"] = unary_union([circ] + bx).area / plate.area
-        c.update(units=us, m=m, circ=circ, land=land)
+        c.update(units=us, m=m, circ=circ, land=land, merged=mrec)
         scored.append(((m["faults"], m["mix_err"], round(c["pos"], 2)), c))
     scored.sort(key=lambda t: t[0])
     best = scored[0][1]
@@ -682,6 +687,8 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
         typology.append({"id": f"w{k + 1}", "rect": [_r(v) for v in p.r], "length": _r(p.L), "depth": _r(p.D),
                          "access": {"double": "double_loaded", "single": "single_loaded", "none": "through"}[p.mode],
                          "host": p is tower})
+    merged = [{"polygon": _ring_out(x["polygon"]), "area": _r(x["area"]), "unit_id": f"u{x['index'] + 1}"}
+              for x in best["merged"] if x["polygon"].geom_type == "Polygon"]
     return {"status": "ok", "reason": "", "boundary": boundary, "typology": typology, "cores": cores,
-            "corridors": corr_recs, "units": units, "residual": [_ring_out(g) for g in left],
+            "corridors": corr_recs, "units": units, "residual": [_ring_out(g) for g in left], "merged": merged,
             "metrics": metrics, "rejects": rejects}

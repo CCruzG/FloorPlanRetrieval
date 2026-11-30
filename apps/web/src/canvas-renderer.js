@@ -1599,6 +1599,13 @@ export function createCanvasRenderer({
       });
     }
 
+    if(showUnitBoundaries){
+      // Leftover pieces merged into a unit (rule 8): semi-transparent orange with a thin outline, above the unit fill.
+      (floorPlate.merged||[]).forEach((piece)=>{
+        drawPoly(piece.polygon,{fill:'rgba(240,140,30,0.45)',stroke:'rgb(220,110,0)',lineWidth:0.75});
+      });
+    }
+
     if(showCommonAreas){
       (floorPlate.unresolved_regions||[]).forEach((region)=>{
         drawPoly(region,{fill:PAL.inkA(0.12),stroke:PAL.ink,lineWidth:1.5,dash:[4,3]});
