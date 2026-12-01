@@ -117,7 +117,18 @@ def type_for(area, allowed=TYPES):
     return min(ok)[1] if ok else None
 
 
+def _one_piece(g, neck=0.1):
+    """H0: one polygon, no holes, and no neck thinner than `neck` (two parts joined by a line or a sliver,
+    e.g. across a corridor, are two pieces)."""
+    if g.geom_type != "Polygon" or len(g.interiors):
+        return False
+    core = g.buffer(-neck / 2, join_style=2)
+    return core.is_empty or core.geom_type == "Polygon"
+
+
 def nverts(g):
+    if not _one_piece(g):
+        return 99
     g = g.simplify(0.01)
     if g.geom_type != "Polygon" or len(g.interiors):
         return 99
@@ -740,7 +751,7 @@ def repair_units(units, us, plate, circ, mix, north_deg=0.0, record=None, evalua
                 if g.boundary.intersection(units[j][0].buffer(1e-3)).length < P["adj_min"] - 1e-6:
                     continue
                 h = unary_union([g, units[j][0]]).buffer(1e-4, join_style=2).buffer(-1e-4, join_style=2)
-                if h.geom_type != "Polygon" or h.area < a_min - EPS:
+                if not _one_piece(h) or h.area < a_min - EPS:
                     continue
                 if h.exterior.intersection(pb).length < P["facade_min"] - 1e-6:
                     continue
@@ -801,7 +812,7 @@ def split_oversize(units, us, plate, circ, mix, north_deg=0.0, evaluate_fn=None)
             ha = box(lo - 1, -big, a, big) if ax == "x" else box(-big, lo - 1, big, a)
             hb = box(a, -big, hi + 1, big) if ax == "x" else box(-big, a, big, hi + 1)
             pa, pb_ = g.intersection(ha), g.intersection(hb)
-            ok = all(p.geom_type == "Polygon" and p.area >= a_min - EPS
+            ok = all(_one_piece(p) and p.area >= a_min - EPS
                      and p.boundary.intersection(cb).length >= P["end_run"] - 1e-6
                      and p.exterior.intersection(pb).length >= P["facade_min"] - 1e-6 for p in (pa, pb_))
             if ok:

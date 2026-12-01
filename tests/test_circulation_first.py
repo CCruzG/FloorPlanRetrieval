@@ -145,3 +145,24 @@ def test_split_oversize_unit(north):
     assert len(r["units"]) == 3
     assert not [u["id"] for u in r["units"] if "oversize" in u["faults"]]
     assert not [f for u in r["units"] for f in u["faults"] if f in ("facade", "door", "small", "split")]
+
+
+def test_one_piece_rejects_thin_neck():
+    """H0: two rectangles joined only by a line (or a sliver under 0.1 m) are two pieces."""
+    from shapely.geometry import Polygon, box
+    from packages.floor_plate_design.circulation_first import _one_piece
+    ring = [(14.4, 15.0), (9.2, 15.0), (9.2, 10.751), (9.2, 9.249), (9.2, 0.0), (16.1333, 0.0), (16.1333, 9.25),
+            (9.2, 9.25), (9.2, 10.75), (10.4, 10.75), (10.4, 12.75), (14.4, 12.75)]  # sweep 2026-12-01, rect_45x20
+    assert not _one_piece(Polygon(ring).buffer(0)) and not _one_piece(Polygon(ring))
+    assert _one_piece(box(0, 0, 6, 10)) and _one_piece(box(0, 0, 6, 10).union(box(6, 0, 9, 4)))
+
+
+def test_units_one_piece_rect_45x20():
+    """The 2026-12-01 sweep case: rect 45 x 20, mix A, north 180 returned a unit joined across the corridor."""
+    from shapely.geometry import Polygon
+    from packages.floor_plate_design.circulation_first import assemble_circulation_first, _one_piece
+    r = assemble_circulation_first([[0, 0], [45, 0], [45, 20], [0, 20]],
+                                   {"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 0}, north_deg=180)
+    assert r["status"] == "ok"
+    for u in r["units"]:
+        assert _one_piece(Polygon(u["polygon"])), u["id"]
