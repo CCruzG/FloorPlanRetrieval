@@ -1517,7 +1517,12 @@ def _assemble(boundary_m, mix, street_edges=(), north_deg=0.0, host=None, spur=N
     units = [_unit_record(i, u, ext_buf, circ_buf) for i, u in enumerate(best["units"])]
     cores = _core_records(best["boxes"], best["circ"])
     if best["trun"] is not None:
-        tower.corr = best["trun"]
+        # keep the corridor as scored: the run adds to it (the run is clipped to the tower; `connect` may have
+        # carried the tower corridor beyond it to meet a spur or wing)
+        if tower.corr is None:
+            tower.corr = best["trun"]
+        else:
+            tower.corr_ext = tower.corr_ext + _poly_list(best["trun"].difference(tower.corr))
     corr_recs, _ = _corridor_records(pieces, best["land"])
     covered = unary_union([u["geom"] for u in best["units"]] + [best["circ"]] + list(best["boxes"].values()))
     left = [g for g in _poly_list(pe.difference(covered)) if g.area > 1e-2]
