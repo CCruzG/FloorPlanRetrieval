@@ -127,11 +127,13 @@ def nverts(g):
 
 # ── pieces ───────────────────────────────────────────────────────────────────
 class Piece:
-    def __init__(s, poly, plate, north):
+    def __init__(s, poly, plate, north, axis=None):
         s.poly, s.plate, s.north = poly, plate, north
         s.r = poly.bounds
         w, h = s.r[2] - s.r[0], s.r[3] - s.r[1]
-        s.setup("x" if w >= h else "y")
+        s.axis0 = axis or ("x" if w >= h else "y")  # own axis (long side, or forced for a spur arm)
+        s.spur = axis is not None
+        s.setup(s.axis0)
         s.area = poly.area
 
     def setup(s, axis):
@@ -285,7 +287,7 @@ def _continuation(tower, w):
         return None
     # each side keeps a row of units (min_depth). A tower too shallow to be double-loaded may instead carry the
     # corridor along its own outer edge, single-loaded, with no row on that side (F3, 2026-12-01)
-    edge = tower.mode != "double"
+    edge = tower.mode != "double" or getattr(tower, "spur_edge", False)
     lo_ok = v0 >= P["min_depth"] - EPS or (edge and v0 <= EPS)
     hi_ok = tower.D - v1 >= P["min_depth"] - EPS or (edge and tower.D - v1 <= EPS)
     if lo_ok and hi_ok and (v0 > EPS or tower.D - v1 > EPS):
@@ -293,15 +295,18 @@ def _continuation(tower, w):
     return None
 
 
-def _build_pieces(tower, wings, depths):
-    """Steps 1-2 for every piece. The junction comes first: the wing that shares most edge with the tower (the
+def _build_pieces(tower, wings, depths, own=False):
+    """Steps 1-2 for every piece. `own` (spur variant "own"): the tower keeps its own long axis and default band;
+    the wing corridors join it through `connect` (an L or T corridor). A spur arm (`Piece.spur`) is never the
+    main wing. The junction comes first: the wing that shares most edge with the tower (the
     main wing) may only take a corridor side the tower corridor can continue. A single-loaded main wing takes its
     darker side when both sides continue, else the side that does (it gives up that facade for access). When no
     side continues, the darker side stays and the candidate check in `assemble_circulation_first` rejects the
     split circulation."""
-    main = max(wings, key=lambda w: shared_len(tower, w)) if wings else None
+    cand = [w for w in wings if not w.spur]
+    main = max(cand, key=lambda w: shared_len(tower, w)) if cand else None
     for w in wings:
-        if w is main and w.mode == "single":
+        if w is main and w.mode == "single" and not own:
             h = P["hall"]
             sides = [(0.0, h), (w.D - h, w.D)]
             if w.dark_side() == 1:
@@ -314,7 +319,13 @@ def _build_pieces(tower, wings, depths):
                 ends_and_corridor(w, band=sides[0], depths=depths.get(id(w)))
         else:
             ends_and_corridor(w, depths=depths.get(id(w)))
+    if own:
+        tower.setup(tower.axis0)
+        ends_and_corridor(tower, None, depths.get(id(tower)))
+        return
     band = _continuation(tower, main) if main is not None else None
+    if band is not None and tower.mode == "double" and (band[0] <= EPS or band[1] >= tower.D - EPS):
+        tower.mode = "single"  # the band on an edge (spur rest piece): one row, on the other side
     ends_and_corridor(tower, band, depths.get(id(tower)))
 
 
@@ -393,18 +404,66 @@ def plan_ends(pieces, plate, nd, mix):
     return depths, out_types
 
 
-def setup_plate(pts, nd, mix=None, host=None):
-    """`host`: index of the piece that carries the core (the tower); default the most compact piece."""
+# "own" is not in the candidate set: the wing corridor crosses the host rows and splits units (2026-12-01 test)
+SPURS = (None, 0, 1)
+
+
+def _spur_split(tower, wings, cuts, plate, nd, j):
+    """Spur variant j (0: the tower side v < band, 1: v > band). With the tower on the main wing's axis, the
+    tower part beyond the cross corridor on side j (an arm) becomes its own piece with its corridor across the
+    tower axis (a spur), joined to the cross corridor by `connect`. The rest of the tower keeps the cross
+    corridor on its edge and stays the tower. None when the arm is shorter than `end_depth` or narrower than a
+    single-loaded slab, or when the tower carries no cross corridor."""
+    if tower.band is None:
+        return None
+    a0, a1 = tower.band
+    lo, hi = (0.0, a0) if j == 0 else (a1, tower.D)
+    if hi - lo < P["end_depth"] - EPS or tower.L < P["min_depth"] + P["hall"] - EPS:
+        return None
+    arm_g = tower.rect(0.0, tower.L, lo, hi)
+    rest_g = tower.rect(0.0, tower.L, a1, tower.D) if j == 0 else tower.rect(0.0, tower.L, 0.0, a0)
+    if rest_g.area < EPS:
+        return None
+    perp = "y" if tower.axis == "x" else "x"
+    arm = Piece(arm_g, plate, nd, axis=perp)
+    rest = Piece(rest_g.union(tower.rect(0.0, tower.L, a0, a1)), plate, nd)
+    rest.spur_edge = True
+    cut = arm_g.exterior.intersection(rest.poly.buffer(1e-6))
+    return rest, wings + [arm], cuts + [cut]
+
+
+def setup_plate(pts, nd, mix=None, host=None, spur=None):
+    """`host`: index of the piece that carries the core (the tower); default the most compact piece.
+    `spur` (rule 9, L and T corridors): None, the tower on the main wing's axis (cross corridor); "own", the tower
+    keeps its own long axis and the wing corridors join it; 0 or 1, a spur into that arm of the tower
+    (`_spur_split`). Returns None when the variant does not apply (same layout as None, or no arm)."""
     plate = Polygon(pts).buffer(0)
     rects, cuts = decompose(plate)
     pieces = [Piece(g, plate, nd) for g in rects]
     tower = (pieces[host] if host is not None and 0 <= host < len(pieces)
              else min(pieces, key=lambda p: (max(p.L, p.D) / min(p.L, p.D), -p.area)))
     wings = [p for p in pieces if p is not tower]
-    _build_pieces(tower, wings, {})
+    own = spur == "own"
+    _build_pieces(tower, wings, {}, own)
+    if spur is not None and not wings:
+        return None
+    if spur in (0, 1):
+        sp = _spur_split(tower, wings, cuts, plate, nd, spur)
+        if sp is None:
+            return None
+        tower, wings, cuts = sp
+        pieces = [tower] + wings
+        _build_pieces(tower, wings, {})
+        if tower.band is None or tower.corr is None:
+            return None
+    elif own:
+        ref = Piece(tower.poly, plate, nd)
+        _build_pieces(ref, [Piece(w.poly, plate, nd) for w in wings], {})
+        if ref.axis == tower.axis0:
+            return None  # the tower already runs on its own axis: same layout as spur None
     depths, types = plan_ends(pieces, plate, nd, mix) if mix else ({}, {})
     if depths:
-        _build_pieces(tower, wings, depths)
+        _build_pieces(tower, wings, depths, own)
     for p in pieces:
         p.end_types = types.get(id(p), [None] * len(p.end_slots))
         by = getattr(p, "depth_by", {})
@@ -420,6 +479,9 @@ def setup_plate(pts, nd, mix=None, host=None):
                 u0, u1 = (0.0, dd) if sl["k"] == 0 else (p.L - dd, p.L)
                 p.end_planned.append(p.rect(u0, u1, *sl["v"]))
     connect(pieces, cuts)
+    if spur in (0, 1):
+        # the core goes in the spur arm, beside the spur (rule 2's corridor run takes the spur past the boxes)
+        tower = next(w for w in wings if w.spur)
     return plate, pieces, tower, cuts
 
 
@@ -1104,12 +1166,12 @@ def _box_aligned(tower, g, geoms, plate, others=()):
     probe_c = c0 - 0.05 if side == "lo" else c1 + 0.05
     for a_ in (a0, a1):
         pt = Point(a_, probe_c) if ax == "x" else Point(probe_c, a_)
-        if plate.exterior.distance(pt) < 0.01 or not plate.contains(pt):  # outside: the box reaches the facade
+        if plate.boundary.distance(pt) < 0.01 or not plate.contains(pt):  # outside: the box reaches the facade
             return True
-        if sum(1 for u in geoms if u.exterior.distance(pt) < 0.01) >= 2:
+        if sum(1 for u in geoms if u.boundary.distance(pt) < 0.01) >= 2:
             return True
-        if any(o.exterior.distance(pt) < 0.01 for o in others if o is not g) \
-                and any(u.exterior.distance(pt) < 0.01 for u in geoms):
+        if any(o.boundary.distance(pt) < 0.01 for o in others if o is not g) \
+                and any(u.boundary.distance(pt) < 0.01 for u in geoms):
             return True
     return False
 
@@ -1232,19 +1294,35 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
     units may still carry preference faults (sides, oversize).
     Host fallback (F3): the core goes in the most compact piece; when that gives no feasible layout, every other
     piece is tried as host and the best feasible layout by the preference key is returned."""
-    r = _assemble(boundary_m, mix, street_edges, north_deg, None)
+    def run(host):
+        best, first = None, None
+        for sp in SPURS:
+            rr = _assemble(boundary_m, mix, street_edges, north_deg, host, sp)
+            if sp is None:
+                first = rr
+            if rr["status"] == "ok":
+                rr["metrics"]["spur"] = sp
+                # a spur wins only on the main preferences (residual to unit count, key[:7]); on a tie, no spur
+                k = rr["_key"]
+                rr["_key"] = tuple(k[:7]) + (0 if sp is None else 1,) + tuple(k[7:])
+                if best is None or rr["_key"] < best["_key"]:
+                    best = rr
+        return best, first
+
+    best, r = run(None)
+    if best is not None:
+        best.pop("_key", None)
+        return best
     if r["status"] != "infeasible":
-        r.pop("_key", None)
         return r
     try:
         pts, _ = _prepare(boundary_m)
         n = len(decompose(Polygon(pts).buffer(0))[0]) if pts is not None else 0
     except (TypeError, ValueError, IndexError):
         n = 0
-    best = None
     for h in range(n):
-        rr = _assemble(boundary_m, mix, street_edges, north_deg, h)
-        if rr["status"] == "ok" and (best is None or rr["_key"] < best["_key"]):
+        rr, _ = run(h)
+        if rr is not None and (best is None or rr["_key"] < best["_key"]):
             best = rr
     if best is None:
         return r
@@ -1253,9 +1331,10 @@ def assemble_circulation_first(boundary_m, mix, street_edges=(), north_deg=0.0):
     return best
 
 
-def _assemble(boundary_m, mix, street_edges=(), north_deg=0.0, host=None):
-    """One assembly with the core in piece `host` (None: the most compact piece). The ok result carries the
-    preference key as "_key" for the host fallback; `assemble_circulation_first` removes it."""
+def _assemble(boundary_m, mix, street_edges=(), north_deg=0.0, host=None, spur=None):
+    """One assembly with the core in piece `host` (None: the most compact piece) and corridor variant `spur`
+    (`setup_plate`). The ok result carries the preference key as "_key" for the host and spur choice;
+    `assemble_circulation_first` removes it. A variant that does not apply returns status "n/a"."""
     props = _proportions(mix)
     nd = 0.0 if north_deg is None else float(north_deg)
     try:
@@ -1267,7 +1346,10 @@ def _assemble(boundary_m, mix, street_edges=(), north_deg=0.0, host=None):
         return _fail("unsupported", err, raw, props)
     boundary = [[_r(x), _r(y)] for x, y in pts]
     mixw = {t: float(mix.get(t, 0)) for t in TYPES}
-    plate, pieces, tower, cuts = setup_plate(pts, nd, mixw, host)
+    setup = setup_plate(pts, nd, mixw, host, spur)
+    if setup is None:
+        return _fail("n/a", "spur variant does not apply", boundary, props)
+    plate, pieces, tower, cuts = setup
     if tower.mode == "none" or tower.corr is None:
         return _fail("infeasible", "no piece is deep enough for a corridor and one row of units", boundary, props)
     corridors = unary_union([g for p in pieces for g in ([p.corr] if p.corr is not None else []) + p.corr_ext])
