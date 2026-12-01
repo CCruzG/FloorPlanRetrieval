@@ -1050,7 +1050,7 @@ export function createFloorPlateLibrary({
       if(selectedUnit&&!assembledUnits.some((u)=>u.id===selectedUnit))selectedUnit=null;
       const counts=MIX_TYPES.filter((t)=>(m.achieved_counts||{})[t]).map((t)=>`${m.achieved_counts[t]}×${t}`).join(' ');
       showAssembleResult(
-        `status: ok\n${m.units} units: ${counts}\ncommons ${m.commons_pct}% · farthest walk ${m.max_walk_m} m · residual ${m.residual_m2} m² · merged ${(res.merged||[]).reduce((a,x)=>a+x.area,0).toFixed(1)} m²`);
+        `status: ok\n${m.units} units: ${counts}\ncommons ${m.commons_pct}% · farthest walk ${m.max_walk_m} m · residual ${m.residual_m2} m² · merged ${(res.merged||[]).reduce((a,x)=>a+x.area,0).toFixed(1)} m² · voids ${(res.voids||[]).reduce((a,x)=>a+x.area,0).toFixed(1)} m²`);
       renderUnits();
       notes.a=`${m.units} units: ${counts}`;notes.err=false;renderNote();
       setStep(1,`ok · ${m.units} units: ${counts}`);

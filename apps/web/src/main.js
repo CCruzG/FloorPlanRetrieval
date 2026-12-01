@@ -823,6 +823,7 @@ function contractCandidateToOverlayState(candidate, boundaryMm){
     stair_polygon:core.stair_polygon?convertPolygonMToMm(core.stair_polygon):undefined,
     lift_polygon:core.lift_polygon?convertPolygonMToMm(core.lift_polygon):undefined,
     lift_cars:core.lift_cars||0,
+    stair_turned:!!core.stair_turned,   // rule 5: stair short side on the corridor, door on that short side
     centroid:core.centroid?[core.centroid[0]*1000,core.centroid[1]*1000]:[0,0],
     width:(core.width||0)*1000,
     depth:(core.depth||0)*1000,
@@ -3122,6 +3123,8 @@ function loadAssembledPlate(res){
   floorPlateState.floor_plate.id='fp-assembler';
   // Leftover pieces merged into units (circulation-first): drawn hatched in the overlay.
   floorPlateState.floor_plate.merged=(res.merged||[]).map((m)=>({id:m.unit_id,area:m.area,polygon:convertPolygonMToMm(m.polygon)}));
+  // Voids cut from the plate behind a turned stair (rule 7); the boundary is unchanged.
+  floorPlateState.floor_plate.voids=(res.voids||[]).map((v)=>({id:v.id,area:v.area,polygon:convertPolygonMToMm(v.polygon)}));
   // The overlay fits the plate to the canvas itself; drop the pan/zoom set when the outline was loaded.
   viewport.zoom=1;viewport.panX=0;viewport.panY=0;
   floorPlateState.floor_plate.typology={type:'slab',sub_type:'assembler',confidence:'high',reasoning:'Plate assembler'};

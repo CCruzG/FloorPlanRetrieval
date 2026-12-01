@@ -50,6 +50,9 @@ def test_no_zero_weight_type(case):
 def test_covers_plate_without_overlap(case):
     _, r = case
     plate = Polygon(r["boundary"])
+    vds = [Polygon(v["polygon"]) for v in r.get("voids", [])]
+    if vds:  # rule 7 voids are cut from the plate
+        plate = plate.difference(unary_union(vds))
     parts = [Polygon(u["polygon"]) for u in r["units"]] + [Polygon(c["polygon"]) for c in r["corridors"]] \
         + [Polygon(c["polygon"]) for c in r["cores"]]
     for i in range(len(parts)):
@@ -89,3 +92,56 @@ def test_verify_result_runs(case):
     _, r = case
     v = verify_result(r, ("1B1b", "2B1b", "2B2b"))
     assert v["overlap"] == 0 and v["outside_outline"] == 0 and v["unit_no_door"] == 0 and v["hall_disconnected"] == 0
+
+
+def test_rule8_merge_needs_adj_min():
+    """Rule 8 v1: a leftover piece merges only into a unit it shares at least 1.0 m of edge with."""
+    from shapely.geometry import box
+    from packages.floor_plate_design.circulation_first import merge_frags
+    plate = box(0, 0, 10, 10)
+    unit = box(0, 0, 6, 10)
+    near = box(6, 0, 7, 3)          # 3.0 m of shared edge: merged
+    corner = box(6.5, 9.5, 7.5, 10)  # touches the unit along nothing: stays out
+    rec = []
+    from shapely.ops import unary_union
+    obst = plate.difference(unary_union([unit, near, corner]))  # everything else is taken
+    units = merge_frags([[unit, "row", None, None]], [near, corner], plate, obst, rec)
+    assert len(rec) == 1 and abs(rec[0]["area"] - 3.0) < 1e-6
+    assert abs(units[0][0].area - 63.0) < 1e-3
+
+
+L_FLUSH = [[0, 0], [31.9, 0], [31.9, 9.4], [10.8, 9.4], [10.8, 6.8], [0, 6.8]]  # wings flush on the north edge
+
+
+@pytest.mark.parametrize("north", [0.0, 90.0, 180.0])
+def test_f3_shallow_host_carries_corridor_on_its_edge(north):
+    """F3: a host too shallow for a double-loaded corridor (6.8 m) may carry the main wing's corridor along its
+    own outer edge, so the corridors meet at the junction. Every unit meets the requirements."""
+    r = assemble_circulation_first(L_FLUSH, {"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 0}, north_deg=north)
+    assert r["status"] == "ok", r["reason"]
+    assert not [f for u in r["units"] for f in u["faults"] if f in ("facade", "door", "small", "split")]
+
+
+@pytest.mark.parametrize("mix", [{"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 0}, {"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 1}],
+                         ids=["A", "B"])
+def test_f2_repair_makes_l_flush_feasible(mix):
+    """F2: a unit cut off from the corridor by a core box joins a neighbour that keeps its access, so the flush L
+    plate is feasible at all eight bearings and every unit meets the requirements."""
+    for north in range(0, 360, 45):
+        r = assemble_circulation_first(L_FLUSH, mix, north_deg=float(north))
+        assert r["status"] == "ok", (north, r["reason"])
+        assert not [f for u in r["units"] for f in u["faults"] if f in ("facade", "door", "small", "split")], north
+
+
+L_SHALLOW = [[0, 0], [31.1, 0], [31.1, 9.3], [9.0, 9.3], [9.0, 6.3], [0, 6.3]]  # 6.3 m wing: no corridor of its own
+
+
+@pytest.mark.parametrize("north", [45.0, 90.0])
+def test_split_oversize_unit(north):
+    """Split: the wing unit joined to a slab unit (F2) made one 140 m2 unit; a unit over 1.4 x target is cut in two
+    when both parts meet the requirements. No oversize unit remains on this plate."""
+    r = assemble_circulation_first(L_SHALLOW, {"1B1b": 1, "2B1b": 1, "2B2b": 1, "3B2b": 0}, north_deg=north)
+    assert r["status"] == "ok", r["reason"]
+    assert len(r["units"]) == 3
+    assert not [u["id"] for u in r["units"] if "oversize" in u["faults"]]
+    assert not [f for u in r["units"] for f in u["faults"] if f in ("facade", "door", "small", "split")]

@@ -53,6 +53,13 @@ def poly(rec):
     return Polygon(rec["polygon"])
 
 
+def net_plate(r):
+    """The plate less its rule 7 voids (the strip behind a turned stair). The boundary itself is unchanged."""
+    plate = Polygon(r["boundary"])
+    vds = [poly(v) for v in r.get("voids", [])]
+    return plate.difference(unary_union(vds)) if vds else plate
+
+
 def edges(rec):
     pts = rec["polygon"]
     return [(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
@@ -97,13 +104,13 @@ def test_circulation_connected(res):
             assert net.distance(Point(u["entrance_point"])) < 0.01, (b, u["id"])
 
 
-_UNALIGNED = {"plate-5": "the 20 m slab: end groups scaled to meet leave no wall for both boxes",
-              "test-plate-007-A": "270 deg: no aligned position without a unit fault"}
+_UNALIGNED = {"plate-5-A": "the 20 m slab, 90 deg: end groups scaled to meet leave no wall for both boxes"}
 
 
 def _aligned(r, box):
-    """A box edge across the corridor continues past the box's outer face as a wall (two units or the plate)."""
-    plate = Polygon(r["boundary"])
+    """A box edge across the corridor continues past the box's outer face as a wall (two units, the plate, or a
+    unit and another core box)."""
+    plate = net_plate(r)
     units = [poly(u) for u in r["units"]]
     x0, y0, x1, y1 = box.bounds
     # the axis of the longest corridor
@@ -115,9 +122,15 @@ def _aligned(r, box):
     else:
         lo_side = x1 <= min(poly(c).bounds[0] for c in r["corridors"] if poly(c).intersects(box.buffer(1e-3))) + 1e-3
         probes = [((x0 - 0.05) if lo_side else (x1 + 0.05), y) for y in (y0, y1)]
+    others = [poly({"polygon": c[k]}) for c in r["cores"] for k in ("stair_polygon", "lift_polygon")
+              if c.get(k) and not poly({"polygon": c[k]}).equals(box)]
     for q in probes:
         pt = Point(q)
-        if plate.exterior.distance(pt) < 0.01 or sum(1 for u in units if u.exterior.distance(pt) < 0.01) >= 2:
+        if plate.exterior.distance(pt) < 0.01 or not plate.contains(pt) \
+                or sum(1 for u in units if u.exterior.distance(pt) < 0.01) >= 2:
+            return True
+        # the wall between a unit and another core box (a lift beside a turned stair)
+        if any(o.exterior.distance(pt) < 0.01 for o in others) and any(u.exterior.distance(pt) < 0.01 for u in units):
             return True
     return False
 
@@ -135,6 +148,62 @@ def test_core_on_party_walls(res):
             for k in ("stair_polygon", "lift_polygon"):
                 if c.get(k):
                     assert _aligned(r, Polygon(c[k])), (b, c["id"], k)
+
+
+def test_stair_turned(res):
+    """Rule 5, turned stair: a stair flagged `stair_turned` has its short side (3.2 m) on the corridor and its
+    long side at least 6.0 m, running from the corridor to the row's far face. All eight bearings."""
+    for b in range(0, 360, 45):
+        r = run(*res["_case"], float(b))
+        corr = unary_union([poly(c) for c in r["corridors"]]).buffer(0.02)
+        for c in r["cores"]:
+            if not c.get("stair_polygon"):
+                continue
+            g = Polygon(c["stair_polygon"])
+            x0, y0, x1, y1 = g.bounds
+            dx, dy = x1 - x0, y1 - y0
+            short = [LineString([(x0, y0), (x1, y0)]), LineString([(x0, y1), (x1, y1)])] if dx < dy else \
+                [LineString([(x0, y0), (x0, y1)]), LineString([(x1, y0), (x1, y1)])]
+            on = [s.intersection(corr).length > 0.5 for s in short]
+            assert c["stair_turned"] == any(on), (b, c["id"])
+            if c["stair_turned"]:
+                assert min(dx, dy) >= 3.2 - 0.01 and max(dx, dy) >= 6.0 - 0.01, (b, dx, dy)
+
+
+def test_stair_void(res):
+    """Rule 7: a turned stair keeps its 6.0 m length when the row is deeper by 1.0 m or more; the strip behind
+    it to the facade is a void, and unit edges along the void are external. Otherwise it reaches the facade."""
+    for b in range(0, 360, 45):
+        r = run(*res["_case"], float(b))
+        plate = Polygon(r["boundary"])
+        vds = [poly(v) for v in r.get("voids", [])]
+        for c in r["cores"]:
+            if not c.get("stair_turned"):
+                continue
+            g = Polygon(c["stair_polygon"])
+            x0, y0, x1, y1 = g.bounds
+            long_ = max(x1 - x0, y1 - y0)
+            mine = [v for v in vds if v.intersection(g.buffer(0.01)).length > 3.0 or v.buffer(0.01).intersects(g)]
+            if mine:
+                v = mine[0]
+                assert abs(long_ - 6.0) < 0.01, (b, long_)
+                vx0, vy0, vx1, vy1 = v.bounds
+                assert min(vx1 - vx0, vy1 - vy0) >= 1.0 - 0.01, (b, v.bounds)
+                assert plate.exterior.intersection(v.buffer(0.01)).length >= 3.2 - 0.01, (b, "void off the facade")
+                for u in r["units"]:
+                    pts = u["polygon"]
+                    for k, e in enumerate(u["typed_edges"]):
+                        seg = LineString([pts[k], pts[(k + 1) % len(pts)]])
+                        if seg.length > 0.2 and v.buffer(0.01).contains(seg):
+                            assert e["type"] == "external", (b, u["id"], k, e["type"])
+            else:
+                assert plate.exterior.distance(Point(g.centroid)) < long_ / 2 + 0.6, (b, "turned stair short of the facade")
+        assert abs(sum(v.area for v in vds) - r["metrics"]["voids_m2"]) <= 0.05
+
+
+def test_stair_turned_used():
+    """The turned stair is chosen where the rows are deep enough: 006 (rows about 7.5 m) at its library bearing."""
+    assert any(c.get("stair_turned") for c in run("test-plate-006", "A")["cores"])
 
 
 def test_stair_minimum(res):
@@ -155,7 +224,7 @@ def test_entrances_on_circulation(res):
 
 
 def test_covers_plate_no_overlap(res):
-    plate = Polygon(res["boundary"])
+    plate = net_plate(res)
     parts = all_parts(res)
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):
@@ -381,8 +450,10 @@ def test_rule6_core_alignment():
 
 
 # ── rule 8: leftovers ────────────────────────────────────────────────────────
-@pytest.mark.xfail(strict=True, reason="rule 8 not built")
 def test_rule8_leftovers(res):
+    """Rule 8 contract on the output: a `voids` list, merged pieces sharing at least 1.0 m with their unit, and
+    every unit within its type's area and frontage limits. It passes on current output (2026-12-01, voids from
+    rule 7); rule 8's own steps (R1a-R3) are not built and not tested here."""
     assert isinstance(res.get("voids"), list)
     units = {u["id"]: poly(u) for u in res["units"]}
     for m in res.get("merged", []):

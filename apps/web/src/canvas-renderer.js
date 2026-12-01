@@ -1328,13 +1328,32 @@ export function createCanvasRenderer({
       c.closePath();c.fillStyle=color;c.fill();
     };
     const seg=(P,u0,v0,u1,v1)=>{const [a,b]=P(u0,v0),[d,e]=P(u1,v1);c.moveTo(a,b);c.lineTo(d,e);};
-    const drawStairBox=(poly,awayFrom)=>{
-      const {L,W,P}=boxFrame(poly,awayFrom);
+    // Turned stair (rule 5): short side on the corridor. Frame origin on that short side; u runs inward along
+    // the long side, v across the short side.
+    const turnedFrame=(poly)=>{
+      const xs=poly.map(([x])=>x),ys=poly.map(([,y])=>y);
+      const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+      const alongX=(x1-x0)>=(y1-y0);
+      const probe=0.15/unitM,corr=(floorPlate.corridors||[]).map((k)=>k.polygon).filter(Boolean);
+      const cx=(x0+x1)/2,cy=(y0+y1)/2;
+      const ends=alongX?[{n:[-1,0],mid:[x0,cy],O:[x0,y0]},{n:[1,0],mid:[x1,cy],O:[x1,y0]}]
+                       :[{n:[0,-1],mid:[cx,y0],O:[x0,y0]},{n:[0,1],mid:[cx,y1],O:[x0,y1]}];
+      const end=ends.find((sd)=>corr.some((cp)=>inPoly([sd.mid[0]+sd.n[0]*probe,sd.mid[1]+sd.n[1]*probe],cp)))||ends[0];
+      const eu=[-end.n[0],-end.n[1]];                      // inward, along the long side
+      const ev=alongX?[0,1]:[1,0];                         // across the short side
+      const L=(alongX?x1-x0:y1-y0)*unitM,W=(alongX?y1-y0:x1-x0)*unitM;
+      const O=end.O;
+      const P=(u,v)=>t([O[0]+(eu[0]*u+ev[0]*v)/unitM,O[1]+(eu[1]*u+ev[1]*v)/unitM]);
+      return {L,W,P};
+    };
+    const drawStairBox=(poly,awayFrom,turned)=>{
+      const {L,W,P}=turned?turnedFrame(poly):boxFrame(poly,awayFrom);
       const w=0.2,tread=0.3,doorU0=0.4,doorU1=1.4;
       c.save();c.lineJoin='miter';
       fillQuad(P,0,0,L,W,PAL.ink);                          // outer wall, outer size
       fillQuad(P,w,w,L-w,W-w,PAL.ground);                   // inside
-      fillQuad(P,doorU0,-0.01,doorU1,w+0.01,PAL.ground);    // door opening in the wall
+      if(turned)fillQuad(P,-0.01,doorU0,w+0.01,doorU1,PAL.ground); // door opening in the short wall on the corridor
+      else fillQuad(P,doorU0,-0.01,doorU1,w+0.01,PAL.ground);    // door opening in the wall
       const n=Math.max(2,Math.floor((L-2*w-2*1.45)/tread+1e-6)),flight=n*tread,land=(L-2*w-flight)/2;
       const f0=w+land,f1=f0+flight,vm=W/2,h=(W-2*w)/2;
       c.strokeStyle=PAL.ink;c.lineWidth=0.75;c.setLineDash([]);
@@ -1345,12 +1364,23 @@ export function createCanvasRenderer({
       c.beginPath();seg(P,f0,v2c,uT,v2c);seg(P,uT,v2c,uT,v1c);seg(P,uT,v1c,f0,v1c);
       seg(P,f0,v2c,f0+0.6,W-w);seg(P,f0,v2c,f0+0.6,vm);c.stroke();
       // Door: jambs, leaf and swing (1.0 m opening, 0.4 m from the end, leaf open to 85 deg inside).
-      c.beginPath();seg(P,doorU0,0,doorU0,w);seg(P,doorU1,0,doorU1,w);c.stroke();
-      const hu=doorU0+0.01,hv=0.14,lenL=0.98;
-      fillQuad(P,hu,hv,hu+0.08,hv+lenL,PAL.ink);
-      c.beginPath();
-      for(let i=0;i<=16;i++){const a=(85.3*Math.PI/180)*i/16;const [x,y]=P(hu+lenL*Math.cos(a),hv+lenL*Math.sin(a));i?c.lineTo(x,y):c.moveTo(x,y);}
-      c.lineWidth=0.5;c.stroke();
+      const lenL=0.98;
+      if(turned){
+        // Door on the short side: jambs across the short wall, leaf open inward along the long side.
+        c.beginPath();seg(P,0,doorU0,w,doorU0);seg(P,0,doorU1,w,doorU1);c.stroke();
+        const hu=0.14,hv=doorU0+0.01;
+        fillQuad(P,hu,hv,hu+lenL,hv+0.08,PAL.ink);
+        c.beginPath();
+        for(let i=0;i<=16;i++){const a=(85.3*Math.PI/180)*i/16;const [x,y]=P(hu+lenL*Math.sin(a),hv+lenL*Math.cos(a));i?c.lineTo(x,y):c.moveTo(x,y);}
+        c.lineWidth=0.5;c.stroke();
+      }else{
+        c.beginPath();seg(P,doorU0,0,doorU0,w);seg(P,doorU1,0,doorU1,w);c.stroke();
+        const hu=doorU0+0.01,hv=0.14;
+        fillQuad(P,hu,hv,hu+0.08,hv+lenL,PAL.ink);
+        c.beginPath();
+        for(let i=0;i<=16;i++){const a=(85.3*Math.PI/180)*i/16;const [x,y]=P(hu+lenL*Math.cos(a),hv+lenL*Math.sin(a));i?c.lineTo(x,y):c.moveTo(x,y);}
+        c.lineWidth=0.5;c.stroke();
+      }
       c.restore();
     };
     const drawLiftBox=(poly,cars)=>{
@@ -1384,7 +1414,7 @@ export function createCanvasRenderer({
           // Circulation-first layout: stair and lift boxes drawn as the vertical-core reference (ref-docs/vertical-core-refs.dxf).
           const liftPolyAll=(floorPlate.cores||[]).map((k)=>k.lift_polygon).find(Boolean)||null;
           if(core.stair_polygon){
-            drawStairBox(core.stair_polygon,liftPolyAll?polyCentre(liftPolyAll):null);
+            drawStairBox(core.stair_polygon,liftPolyAll?polyCentre(liftPolyAll):null,!!core.stair_turned);
             const [scx,scy]=t(polyCentre(core.stair_polygon));
             drawLabel(c,'STAIR',scx,scy+4/curZoom);
           }
@@ -1610,6 +1640,13 @@ export function createCanvasRenderer({
         drawPoly(piece.polygon,{fill:'rgba(240,140,30,0.45)',stroke:'rgb(220,110,0)',lineWidth:0.75});
       });
     }
+
+    // Voids behind a turned stair (rule 7): open to the sky, drawn as ground with a dashed outline.
+    (floorPlate.voids||[]).forEach((v)=>{
+      drawPoly(v.polygon,{fill:PAL.ground,stroke:PAL.ink,lineWidth:0.75,dash:[3,2]});
+      const [vx,vy]=t(polyCentre(v.polygon));
+      drawLabel(c,'VOID',vx,vy);
+    });
 
     if(showCommonAreas){
       (floorPlate.unresolved_regions||[]).forEach((region)=>{
