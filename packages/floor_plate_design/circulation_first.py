@@ -1519,8 +1519,9 @@ def _assemble(boundary_m, mix, street_edges=(), north_deg=0.0, host=None, spur=N
     if best["trun"] is not None:
         # keep the corridor as scored: the run adds to it (the run is clipped to the tower; `connect` may have
         # carried the tower corridor beyond it to meet a spur or wing)
-        if tower.corr is None:
-            tower.corr = best["trun"]
+        u = best["trun"] if tower.corr is None else unary_union([tower.corr, best["trun"]])
+        if u.geom_type == "Polygon" and abs(u.envelope.area - u.area) < 1e-6:
+            tower.corr = u.envelope  # one rectangle: one corridor record
         else:
             tower.corr_ext = tower.corr_ext + _poly_list(best["trun"].difference(tower.corr))
     corr_recs, _ = _corridor_records(pieces, best["land"])
