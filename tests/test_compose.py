@@ -33,9 +33,11 @@ def gen_result(ok=True):
     }
 
 
-@pytest.mark.parametrize("typ,beds", [("1B1b", 1), ("2B1b", 2), ("2B2b", 2), ("3B2b", 3)])
-def test_requirements_per_type(typ, beds):
-    assert C.requirements_for({"type": typ}) == {"bedrooms": beds, "bathrooms": 1, "balcony": False}
+@pytest.mark.parametrize("typ,beds,baths", [("1B1b", 1, 1), ("2B1b", 2, 1), ("2B2b", 2, 2), ("3B2b", 3, 2),
+                                           ("", 1, 1), ("studio", 1, 1)])
+def test_requirements_per_type(typ, beds, baths):
+    """Stage 2 rule 1: bedrooms and bathrooms from the type."""
+    assert C.requirements_for({"type": typ}) == {"bedrooms": beds, "bathrooms": baths, "balcony": False}
 
 
 def test_requirements_unknown_type_defaults_to_one_bedroom():

@@ -13,6 +13,7 @@ generated | edited | placed -> placed (placement fixed by rule and search, place
 """
 from __future__ import annotations
 
+import re
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -75,12 +76,18 @@ class ComposedPlate:
 
 # ── requirements ─────────────────────────────────────────────────────────────
 
+def type_counts(t: Any) -> tuple:
+    """(bedrooms, bathrooms) from a unit type "<n>B<m>b" ("2B2b" -> (2, 2)); (1, 1) when it does not parse.
+    Stage 2 rule 1 (2026-12-01)."""
+    m = re.fullmatch(r"(\d+)B(\d+)b", str(t or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (1, 1)
+
+
 def requirements_for(unit: Dict[str, Any], balcony: bool = False) -> Dict[str, Any]:
-    """Retrieval requirements for an assembled unit: bedrooms from the first digit of the
-    type ("2B1b" -> 2), one bathroom, balcony from the argument (the compose block checkbox)."""
-    t = str(unit.get("type") or "")
-    bedrooms = int(t[0]) if t[:1].isdigit() else 1
-    return {"bedrooms": bedrooms, "bathrooms": 1, "balcony": bool(balcony)}
+    """Retrieval requirements for an assembled unit (stage 2 rule 1): bedrooms and bathrooms from the type
+    ("2B2b" -> 2 and 2), balcony from the argument (the compose block checkbox)."""
+    bedrooms, bathrooms = type_counts(unit.get("type"))
+    return {"bedrooms": bedrooms, "bathrooms": bathrooms, "balcony": bool(balcony)}
 
 
 # ── slots ────────────────────────────────────────────────────────────────────

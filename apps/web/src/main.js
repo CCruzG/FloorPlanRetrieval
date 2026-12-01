@@ -1404,11 +1404,14 @@ async function retrieveAllFloorPlateUnits(){
     const entMm=unit.entrance_point;
     const entrance_point=Array.isArray(entMm)?[entMm[0]/MM_PER_UNIT,entMm[1]/MM_PER_UNIT]:null;
     const typeStr=unit.type||'';
-    const bedrooms=typeStr.startsWith('3')?3:typeStr.startsWith('2')?2:1;
+    // stage 2 rule 1: bedrooms and bathrooms from the type "<n>B<m>b" (as compose.type_counts)
+    const tm=/^(\d+)B(\d+)b$/.exec(typeStr);
+    const bedrooms=tm?Number(tm[1]):1;
+    const bathrooms=tm?Number(tm[2]):1;
     const body={
       boundary:boundary_,
       entrance_point,
-      requirements:{bedrooms,bathrooms:1},
+      requirements:{bedrooms,bathrooms},
       topn:3,
       shape_w:params.shape_w,
       ent_w:params.ent_w,
