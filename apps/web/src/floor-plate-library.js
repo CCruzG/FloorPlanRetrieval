@@ -31,6 +31,7 @@ export function createFloorPlateLibrary({
   showBuilding,    // (building|null) => void: sets the composed building and, when given, shows the 3D tab
   plateHit,        // (logicalX, logicalY) => unit id | null (hit-test on the drawn plate)
   prepareUnitTab,  // () => void: clears generated overlay, cards and sensor panels of the previous unit
+  setUnitBrief,    // (requirements) => void: sets bedrooms, bathrooms and the four brief checkboxes of the Unit tab
   enterSlot,       // (slot) => void: sets requirements, result cards, selection and generated overlay from a slot
   captureSlot,     // () => Promise<{requirements,candidates,chosen,plan,sensors,options}|null>
 }) {
@@ -44,6 +45,7 @@ export function createFloorPlateLibrary({
   // packages/floor_plate_design/compose.py), the units of the last assemble, the unit open in
   // the Unit tab, and the plate outline to restore when the Floor plate tab shows again.
   let composed=null;
+  let preBriefs={};   // before composition: {unit_id: {type, requirements, brief_notes, brief_suggestion, edited}}
   let assembledUnits=[];
   let lastAssembleBody=null; // body of the last successful /assemble_floor_plate, reused by the brief call
   let selectedUnit=null;   // id of the unit selected on the plate (cyan halo); kept across tab switches
@@ -476,6 +478,10 @@ export function createFloorPlateLibrary({
     if(slot){
       enterSlot?.(slot);
       $('canvas-hint').textContent=`unit ${u.id} from the plate · pick a rank, generate, then back to plate`;
+    }else{
+      // No composition yet: the unit's pre-slot brief sets the controls, never the last unit's state.
+      const pb=preBriefs[u.id];
+      setUnitBrief?.(pb?pb.requirements:{});
     }
     syncReturn();
     renderAgentRun(null);
@@ -487,7 +493,7 @@ export function createFloorPlateLibrary({
   const SLOT_DONE=['generated','failed','edited','placed'];
 
   function resetComposition(){
-    composed=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
+    composed=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;preBriefs={};
     setComposedView?.(null);
     setPlateBriefs?.(null);
     lastAssembleBody=null;
@@ -543,6 +549,7 @@ export function createFloorPlateLibrary({
 
   function pushView(){
     setComposedView?.(composed,viewFromRecord);
+    pushSlotBriefs();
     syncFixButtons();
   }
 
@@ -595,6 +602,7 @@ export function createFloorPlateLibrary({
         layout:readLayout(),
         main_entrance_m:getState().entrance?[getState().entrance.x*k,getState().entrance.y*k]:null,
         balcony:!!$('fpl-chk-balcony')?.checked,
+        briefs:editedBriefs(),
         options:{realiser:$('fpl-sel-realiser')?.value||'relative'},
       });
       if(res.status!=='ok'||!res.record)throw new Error(`${res.status||'no result'}: ${res.reason||''}`);
@@ -881,9 +889,55 @@ export function createFloorPlateLibrary({
     };
   }
 
+  // Stage 2 rule 3, gate note after a brief edit. Mirror of compose.apply_brief_edit (brain; the write-back
+  // is browser-only, so the rule runs here too). From the note text alone: balcony on turns
+  // "balcony off: X" into "balcony on by edit (gate: X)"; balcony off restores it.
+  const GATE_OFF='balcony off: ',GATE_ON='balcony on by edit (gate: ';
+  function applyBriefEdit(slot){
+    const on=!!(slot.requirements&&slot.requirements.balcony);
+    slot.brief_notes=(slot.brief_notes||[]).map((n)=>{
+      if(on&&n.startsWith(GATE_OFF))return `${GATE_ON}${n.slice(GATE_OFF.length)})`;
+      if(!on&&n.startsWith(GATE_ON)&&n.endsWith(')'))return `${GATE_OFF}${n.slice(GATE_ON.length,-1)}`;
+      return n;
+    });
+  }
+
+  // Pre-slot briefs: before "generate all units" a unit has no slot. Its brief (requirements, notes) comes from
+  // /compose_plate/brief and lives here. `edited` marks a unit whose flags the user changed in the Unit tab.
+  const BRIEF_FLAGS=['balcony','study','storage','dining'];
+  function writePreBrief(id){
+    const pb=preBriefs[id];
+    if(!pb)return;
+    const now={};
+    BRIEF_FLAGS.forEach((k)=>{const el=$(`chk-${k}`);now[k]=!!el?.checked;});
+    if(BRIEF_FLAGS.every((k)=>!!pb.requirements[k]===now[k]))return;
+    pb.requirements={...pb.requirements,...now};
+    applyBriefEdit(pb);
+    pb.edited=true;
+    pushPreBriefs();
+  }
+  // The edited briefs for the /compose_plate body: {unit_id: {balcony, study, storage, dining}}.
+  function editedBriefs(){
+    const out={};
+    Object.entries(preBriefs).forEach(([id,pb])=>{
+      if(!pb.edited)return;
+      out[id]={};BRIEF_FLAGS.forEach((k)=>{out[id][k]=!!pb.requirements[k];});
+    });
+    return out;
+  }
+  function pushPreBriefs(){
+    const map={},sug={};
+    Object.entries(preBriefs).forEach(([id,pb])=>{
+      map[id]=briefText(pb);
+      if(pb.brief_suggestion)sug[id]=pb.brief_suggestion.replace(' above target','');
+    });
+    setPlateBriefs?.(map,sug);
+  }
+
   // The unit tab's work written into a slot (status edited).
   function writeWork(slot,work){
     slot.requirements=work.requirements;
+    applyBriefEdit(slot);
     slot.candidates=work.candidates;
     slot.chosen=work.chosen;
     slot.plan=work.plan;
@@ -904,6 +958,9 @@ export function createFloorPlateLibrary({
       if(slot){
         const work=await captureSlot?.();
         if(work)writeWork(slot,work);
+      }else if(activeUnit&&!composed){
+        // No composition: nothing is generated. The four flags go into the unit's pre-slot brief.
+        writePreBrief(activeUnit);
       }
       activeUnit=null;
       pushView();
@@ -1027,7 +1084,21 @@ export function createFloorPlateLibrary({
   function briefText(b){
     const r=b.requirements||{};
     const note=(b.brief_notes||[])[0];
-    return `${b.type} · ${note?note.replace(/^balcony /,'bal '):(r.balcony?'bal':'no bal')}`;
+    const extra=['study','storage','dining'].filter((k)=>r[k]).map((k)=>` · ${k}`).join('');
+    return `${b.type} · ${note?note.replace(/^balcony /,'bal '):(r.balcony?'bal':'no bal')}${extra}`;
+  }
+  // With a composition the badge text comes from each slot's current requirements and notes, so an
+  // edited unit shows its edited brief. Without one, loadBriefs sets the plate default.
+  function pushSlotBriefs(){
+    if(!composed?.slots)return;
+    const map={},sug={};
+    assembledUnits.forEach((u)=>{
+      const s=composed.slots[u.id];
+      if(!s)return;
+      map[u.id]=briefText({type:u.type,requirements:s.requirements,brief_notes:s.brief_notes});
+      if(s.brief_suggestion)sug[u.id]=s.brief_suggestion.replace(' above target','');
+    });
+    setPlateBriefs?.(map,sug);
   }
   async function loadBriefs(){
     if(!lastAssembleBody)return;
@@ -1035,14 +1106,24 @@ export function createFloorPlateLibrary({
     try{
       const res=await api('POST','/compose_plate/brief',{...lastAssembleBody,balcony:!!$('fpl-chk-balcony')?.checked});
       if(seq!==briefSeq||res.status!=='ok'||!Array.isArray(res.briefs))return;
-      const map={};
-      const sug={};
+      if(composed?.slots){
+        // Rule 3: only pending slots follow the plate setting. A generated, placed or edited slot keeps
+        // the brief its plan was made from; the new setting applies at the next "generate all units".
+        res.briefs.forEach((b)=>{
+          const s=composed.slots[b.unit_id];
+          if(!s||s.status!=='pending')return;
+          s.requirements={...s.requirements,...b.requirements};
+          s.brief_notes=b.brief_notes||[];
+        });
+        pushSlotBriefs();
+        return;
+      }
+      // No composition: the plate setting sets every unit's pre-slot brief, except units the user edited.
       res.briefs.forEach((b)=>{
-        map[b.unit_id]=briefText(b);
-        // rule 5 advice, short form on the badge: "+9 m² above target: study?" -> "+9 m²: study?"
-        if(b.brief_suggestion)sug[b.unit_id]=b.brief_suggestion.replace(' above target','');
+        if(preBriefs[b.unit_id]?.edited)return;
+        preBriefs[b.unit_id]={type:b.type,requirements:b.requirements||{},brief_notes:b.brief_notes||[],brief_suggestion:b.brief_suggestion,edited:false};
       });
-      setPlateBriefs?.(map,sug);
+      pushPreBriefs();
     }catch(err){console.warn('brief failed',err);}
   }
 

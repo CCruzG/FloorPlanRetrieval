@@ -129,7 +129,6 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       for (const [t, v] of [['1B1b', '1'], ['2B1b', '1'], ['2B2b', '1'], ['3B2b', '1']]) await page.fill(`#fpl-mix-${t}`, v);
       const bv0 = await page.textContent('#s-bv');
       asmRes = null;
-      await page.check('#fpl-layout-rows'); // rows layout (the UI default is circulation first)
       await page.click('#fpl-btn-assemble');
       for (let i = 0; i < 100 && !asmRes; i++) await sleep(100);
       await sleep(500);
@@ -184,6 +183,10 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       check(tag('back-to-plate button visible'), await page.isVisible('#btn-back-to-plate'));
       await page.screenshot({ path: path.join(SHOT_DIR, `compose_${pid}_unit_u1.png`) });
 
+      // stage 2 rule 3: study on for this unit only
+      check(tag('study unchecked on open (slot brief)'), !(await page.isChecked('#chk-study')));
+      await page.evaluate(() => { const e = document.getElementById('chk-study'); e.checked = true; e.dispatchEvent(new Event('change', { bubbles: true })); });
+
       // choose rank 2, generate
       await page.locator('.result-card').nth(1).click();
       await sleep(500);
@@ -204,6 +207,9 @@ const BADGE = /^(u\d+) (\S+) (\d+\/\d+|failed)( edited)?$/;
       check(tag('u1 badge shows edited'), !!u1b && / edited$/.test(u1b), JSON.stringify(b));
       check(tag('other badges unchanged'), units.filter((u) => u.id !== 'u1').every((u) => b.some((t) => t === summary[pid].before.find((x) => x.startsWith(`${u.id} `)))), JSON.stringify(b));
       check(tag('still one badge per unit'), b.length === units.length, JSON.stringify(b));
+      const tx2 = await texts();
+      check(tag('rule 3: u1 brief shows study after back to plate'), tx2.some((t) => / · study$/.test(t)), JSON.stringify(tx2.filter((t) => / · /.test(t))));
+      check(tag('rule 3: only one brief line shows study'), tx2.filter((t) => / · study$/.test(t)).length === 1, JSON.stringify(tx2.filter((t) => / · /.test(t))));
       summary[pid].after = b.slice();
       await page.screenshot({ path: path.join(SHOT_DIR, `compose_${pid}_after.png`) });
 

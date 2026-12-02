@@ -336,3 +336,80 @@ def test_rule5_record_round_trip_keeps_suggestion():
     assert comp.slots["u1"].brief_suggestion == "+10 m\u00b2 above target: study?"
     back = C.from_record(json.loads(json.dumps(C.to_record(comp))))
     assert back.slots["u1"].brief_suggestion == comp.slots["u1"].brief_suggestion
+
+
+# ── stage 2 rule 3: per-unit brief edits ─────────────────────────────────────
+
+def two_slot_plate(balcony=True):
+    u2 = rect_unit(6, 4.0)
+    u2["id"] = "u2"
+    asm = {"units": [rect_unit(6, 4.0), u2], "boundary": SQ}
+    return C.new_composed(asm, balcony=balcony)
+
+
+def test_brief_edit_study_on_one_slot_only():
+    comp = two_slot_plate(balcony=False)
+    C.apply_brief_edit(comp.slots["u1"], {"study": True})
+    assert comp.slots["u1"].requirements["study"] is True
+    assert comp.slots["u2"].requirements["study"] is False
+    assert comp.slots["u1"].requirements["storage"] is False and comp.slots["u1"].requirements["dining"] is False
+
+
+def test_brief_edit_balcony_over_gate_note_and_back():
+    comp = two_slot_plate(balcony=True)
+    s = comp.slots["u1"]
+    assert s.requirements["balcony"] is False and s.brief_notes == ["balcony off: 4.0 m deep"]
+    C.apply_brief_edit(s, {"balcony": True})
+    assert s.requirements["balcony"] is True
+    assert s.brief_notes == ["balcony on by edit (gate: 4.0 m deep)"]
+    C.apply_brief_edit(s, {"balcony": True, "study": True})  # idempotent
+    assert s.brief_notes == ["balcony on by edit (gate: 4.0 m deep)"]
+    C.apply_brief_edit(s, {"balcony": False})
+    assert s.brief_notes == ["balcony off: 4.0 m deep"]
+    assert comp.slots["u2"].brief_notes == ["balcony off: 4.0 m deep"]
+
+
+def test_brief_edit_without_gate_note_leaves_notes():
+    comp = two_slot_plate(balcony=False)
+    C.apply_brief_edit(comp.slots["u1"], {"balcony": True})
+    assert comp.slots["u1"].requirements["balcony"] is True and comp.slots["u1"].brief_notes == []
+
+
+def test_brief_edit_round_trip_keeps_edits():
+    comp = two_slot_plate(balcony=True)
+    C.apply_brief_edit(comp.slots["u1"], {"balcony": True, "dining": True})
+    back = C.from_record(json.loads(json.dumps(C.to_record(comp))))
+    assert back.slots["u1"].requirements["balcony"] is True and back.slots["u1"].requirements["dining"] is True
+    assert back.slots["u1"].brief_notes == ["balcony on by edit (gate: 4.0 m deep)"]
+    assert back.slots["u2"].requirements["dining"] is False
+
+
+def test_brief_edits_argument_edits_only_that_slot_and_reaches_retrieve():
+    u2 = rect_unit(6, 5.0)
+    u2["id"] = "u2"
+    asm = {"units": [rect_unit(6, 5.0), u2], "boundary": SQ}
+    seen = {}
+
+    def retrieve(b, e, t, req, topn):
+        seen[len(seen)] = dict(req)
+        return [server_plan(7)]
+
+    def generate(fp, b, e, t, req, opts):
+        return gen_result()
+
+    comp = C.new_composed(asm, balcony=False, brief_edits={"u1": {"study": True}, "zz": {"study": True}})
+    assert comp.slots["u1"].requirements["study"] is True and comp.slots["u2"].requirements["study"] is False
+    assert comp.slots["u1"].status == C.PENDING
+    full = C.compose_plate(asm, retrieve, generate, balcony=True, brief_edits={"u1": {"study": True, "balcony": False}})
+    assert seen[0]["study"] is True and seen[0]["balcony"] is False
+    assert seen[1]["study"] is False and seen[1]["balcony"] is True
+    assert full.slots["u1"].requirements["study"] is True and full.slots["u2"].requirements["study"] is False
+
+
+def test_brief_edits_argument_rewrites_gate_note():
+    comp = C.new_composed({"units": [rect_unit(6, 2.0)], "boundary": SQ}, balcony=True)
+    off = comp.slots["u1"].brief_notes
+    assert off and off[0].startswith("balcony off: ")
+    comp2 = C.new_composed({"units": [rect_unit(6, 2.0)], "boundary": SQ}, balcony=True, brief_edits={"u1": {"balcony": True}})
+    assert comp2.slots["u1"].brief_notes[0].startswith("balcony on by edit (gate: ")
+    assert comp2.slots["u1"].requirements["balcony"] is True

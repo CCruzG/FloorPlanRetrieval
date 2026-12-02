@@ -246,6 +246,37 @@ def new_slot(unit: Dict[str, Any], balcony: bool = False) -> Slot:
                 brief_suggestion=spare_area_suggestion(unit))
 
 
+_EDIT_FLAGS = ("balcony", "study", "storage", "dining")
+_GATE_OFF = "balcony off: "
+_GATE_ON_PRE = "balcony on by edit (gate: "
+
+
+def apply_brief_edit(slot: Slot, edits: Dict[str, Any]) -> Slot:
+    """Stage 2 rule 3: a per-unit brief edit. Merges `edits` (bedrooms, bathrooms, balcony, study,
+    storage, dining) into slot.requirements; other slots are untouched. Keeps the rule 4 gate note
+    honest, from the note text alone: balcony on while the note reads "balcony off: 4.0 m deep"
+    gives "balcony on by edit (gate: 4.0 m deep)"; balcony off again restores the first form.
+    Does not change the slot status (mark_edited, or the browser write-back, does that)."""
+    req = dict(slot.requirements or {})
+    for k in ("bedrooms", "bathrooms"):
+        if k in edits and edits[k] is not None:
+            req[k] = int(edits[k])
+    for k in _EDIT_FLAGS:
+        if k in edits and edits[k] is not None:
+            req[k] = bool(edits[k])
+    slot.requirements = req
+    on = bool(req.get("balcony"))
+    notes = []
+    for n in slot.brief_notes:
+        if on and n.startswith(_GATE_OFF):
+            n = f"{_GATE_ON_PRE}{n[len(_GATE_OFF):]})"
+        elif not on and n.startswith(_GATE_ON_PRE) and n.endswith(")"):
+            n = f"{_GATE_OFF}{n[len(_GATE_ON_PRE):-1]}"
+        notes.append(n)
+    slot.brief_notes = notes
+    return slot
+
+
 def _move(slot: Slot, status: str) -> None:
     if status not in _ALLOWED.get(slot.status, set()):
         raise ValueError(f"slot {slot.unit_id}: cannot go from {slot.status} to {status}")
@@ -337,12 +368,18 @@ def now_iso() -> str:
 
 
 def new_composed(assembler: Dict[str, Any], options: Optional[Dict[str, Any]] = None,
-                 created: Optional[str] = None, balcony: bool = False) -> ComposedPlate:
+                 created: Optional[str] = None, balcony: bool = False,
+                 brief_edits: Optional[Dict[str, Dict[str, Any]]] = None) -> ComposedPlate:
     """`balcony` goes to every slot's requirements and is kept in `options["balcony"]` so the
     record carries it. compose_unit passes `options` to the generator, so the key is dropped
-    there (generator options and requirements stay separate)."""
+    there (generator options and requirements stay separate).
+    `brief_edits` ({unit_id: flags}) are per-unit edits made before any slot existed (stage 2 rule 3).
+    Each goes through apply_brief_edit on its own slot; ids with no unit are ignored. The slot stays pending."""
     opts = {**DEFAULT_OPTIONS, **(options or {}), "balcony": bool(balcony)}
     slots = {str(u["id"]): new_slot(u, balcony) for u in assembler.get("units", [])}
+    for uid, edits in (brief_edits or {}).items():
+        if str(uid) in slots:
+            apply_brief_edit(slots[str(uid)], edits)
     return ComposedPlate(assembler=assembler, slots=slots, options=opts, created=created or now_iso())
 
 
@@ -434,8 +471,9 @@ def compose_unit(unit: Dict[str, Any], slot: Slot, options: Dict[str, Any],
 
 
 def compose_plate(assembler: Dict[str, Any], retrieve, generate,
-                  options: Optional[Dict[str, Any]] = None, balcony: bool = False) -> ComposedPlate:
-    composed = new_composed(assembler, options, balcony=balcony)
+                  options: Optional[Dict[str, Any]] = None, balcony: bool = False,
+                  brief_edits: Optional[Dict[str, Dict[str, Any]]] = None) -> ComposedPlate:
+    composed = new_composed(assembler, options, balcony=balcony, brief_edits=brief_edits)
     gen_opts = {k: v for k, v in composed.options.items() if k != "balcony"}
     for u in assembler.get("units", []):
         compose_unit(u, composed.slots[str(u["id"])], gen_opts, retrieve, generate)

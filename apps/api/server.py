@@ -2200,7 +2200,14 @@ def compose_plate_route():
     balcony = body.get("balcony", False)
     if not isinstance(balcony, bool):
         return jsonify({"error": "balcony must be a boolean"}), 400
-    composed = compose.compose_plate(asm, retrieve, generate, allowed, balcony=balcony)
+    briefs = body.get("briefs")
+    if briefs is not None:
+        # {unit_id: {balcony|study|storage|dining: bool}}: briefs edited in the browser before generation
+        if not (isinstance(briefs, dict) and all(
+                isinstance(e, dict) and all(k in ("balcony", "study", "storage", "dining") and isinstance(v, bool)
+                                            for k, v in e.items()) for e in briefs.values())):
+            return jsonify({"error": "briefs must map unit ids to objects of booleans (balcony, study, storage, dining)"}), 400
+    composed = compose.compose_plate(asm, retrieve, generate, allowed, balcony=balcony, brief_edits=briefs)
     entrance = body.get("main_entrance_m")
     if entrance is not None:
         if not (isinstance(entrance, (list, tuple)) and len(entrance) == 2 and all(

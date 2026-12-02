@@ -3006,6 +3006,7 @@ fpLib=createFloorPlateLibrary({
   plateHit:(lx,ly)=>plateUnitAt(lx,ly),
   prepareUnitTab:()=>prepareUnitTab(),
   enterSlot:(slot)=>enterUnitSlot(slot),
+  setUnitBrief:(rq)=>setUnitControls(rq||{}),   // no slot yet: the unit's pre-slot brief sets the controls
   captureSlot:()=>captureUnitWork(),
 });
 
@@ -3064,12 +3065,18 @@ function setRangeControl(id,value){
 
 // Drill-down: requirements, result cards (rank chosen selected) and generated overlay come from
 // the slot. Nothing is retrieved or generated.
-function enterUnitSlot(slot){
-  const rq=slot.requirements||{};
+function setUnitControls(rq){
   if(Number.isFinite(rq.bedrooms))setRangeControl('rng-bedrooms',rq.bedrooms);
   if(Number.isFinite(rq.bathrooms))setRangeControl('rng-bathrooms',rq.bathrooms);
-  const bal=document.getElementById('chk-balcony');
-  if(bal){bal.checked=!!rq.balcony;bal.dispatchEvent(new Event('change',{bubbles:true}));}
+  // balcony, study, storage and dining are per-unit briefs; the change event sets req.* (stage 2 rule 3)
+  ['balcony','study','storage','dining'].forEach((k)=>{
+    const el=document.getElementById(`chk-${k}`);
+    if(el){el.checked=!!rq[k];el.dispatchEvent(new Event('change',{bubbles:true}));}
+  });
+}
+
+function enterUnitSlot(slot){
+  setUnitControls(slot.requirements||{});
   const rsel=document.getElementById('sel-realiser');   // the slot keeps its realiser through open, regenerate and back to plate
   const rv=slot.options&&slot.options.realiser;
   if(rsel&&(rv==='grid'||rv==='relative'))rsel.value=rv;
@@ -3094,7 +3101,7 @@ async function captureUnitWork(){
   if(!generatedRooms)await runGenerate(false);
   if(!generatedRooms||!lastGenResp)return null;
   return {
-    requirements:{bedrooms:req.bedrooms,bathrooms:req.bathrooms,balcony:!!req.balcony},
+    requirements:{bedrooms:req.bedrooms,bathrooms:req.bathrooms,balcony:!!req.balcony,study:!!req.study,storage:!!req.storage,dining:!!req.dining},
     candidates:results.map((r,i)=>({
       plan_id:r.fp?.id??r.retrieval?.source_id??null,rank:i+1,dist:r.retrieval?.dist??null,plan:r.fp,
     })),
