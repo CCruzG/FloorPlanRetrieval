@@ -26,7 +26,7 @@ export function createFloorPlateLibrary({
   clearAssembled,  // () => void: drops an assembled result from floorPlateState
   showUnitTab,     // () => void: switches to the Unit tab
   showPlateTab,    // () => void: switches to the Floor plate tab
-  setPlateBriefs,  // ({unitId: text}|null) => void: puts the slot brief text in floorPlateState and renders
+  setPlateBriefs,  // ({unitId: text}|null, {unitId: spare-area text}|null) => void: puts the slot brief text in floorPlateState and renders
   setComposedView, // (view|null) => void: puts the composed drawing data in floorPlateState and renders
   showBuilding,    // (building|null) => void: sets the composed building and, when given, shows the 3D tab
   plateHit,        // (logicalX, logicalY) => unit id | null (hit-test on the drawn plate)
@@ -1036,8 +1036,13 @@ export function createFloorPlateLibrary({
       const res=await api('POST','/compose_plate/brief',{...lastAssembleBody,balcony:!!$('fpl-chk-balcony')?.checked});
       if(seq!==briefSeq||res.status!=='ok'||!Array.isArray(res.briefs))return;
       const map={};
-      res.briefs.forEach((b)=>{map[b.unit_id]=briefText(b);});
-      setPlateBriefs?.(map);
+      const sug={};
+      res.briefs.forEach((b)=>{
+        map[b.unit_id]=briefText(b);
+        // rule 5 advice, short form on the badge: "+9 m² above target: study?" -> "+9 m²: study?"
+        if(b.brief_suggestion)sug[b.unit_id]=b.brief_suggestion.replace(' above target','');
+      });
+      setPlateBriefs?.(map,sug);
     }catch(err){console.warn('brief failed',err);}
   }
 

@@ -2214,7 +2214,7 @@ def compose_plate_route():
 def compose_plate_brief():
     """Stage 2 slot briefs, no retrieval or generation (works in plate-only mode). Body: as
     /assemble_floor_plate plus balcony (bool, else 400). Response: {status:"ok", briefs:[{unit_id, type,
-    requirements, brief_notes}]} or the assembler result when its status is not ok."""
+    requirements, brief_notes, brief_suggestion}]} or the assembler result when its status is not ok."""
     from packages.floor_plate_design import compose
     body = request.get_json(silent=True)
     asm, err = _assemble_from_body(body)
@@ -2228,7 +2228,8 @@ def compose_plate_brief():
     composed = compose.new_composed(asm, balcony=balcony)
     types = {str(u["id"]): u.get("type") for u in asm.get("units", [])}
     return jsonify({"status": "ok", "briefs": [
-        {"unit_id": uid, "type": types.get(uid), "requirements": s.requirements, "brief_notes": s.brief_notes}
+        {"unit_id": uid, "type": types.get(uid), "requirements": s.requirements, "brief_notes": s.brief_notes,
+         "brief_suggestion": s.brief_suggestion}
         for uid, s in composed.slots.items()]})
 
 

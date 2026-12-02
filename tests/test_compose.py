@@ -288,3 +288,51 @@ def test_record_round_trip_keeps_brief_notes():
     back = C.from_record(json.loads(json.dumps(C.to_record(comp))))
     assert back.slots["u1"].brief_notes == comp.slots["u1"].brief_notes
     assert back.slots["u1"].requirements["balcony"] is False
+
+
+# Rule 5, spare-area suggestion (target area of 2B1b is 65.0 m2 in assembler.PARAMS)
+def area_unit(area, typ="2B1b", poly=True):
+    u = {"id": "u1", "type": typ, "area": area}
+    if poly:
+        u["polygon"] = [[0, 0], [10, 0], [10, 7], [0, 7]]
+    return u
+
+
+@pytest.mark.parametrize("area,expected", [
+    (65.0, None), (60.0, None), (67.9, None),
+    (68.0, "+3 m\u00b2 above target: storage?"),
+    (72.9, "+8 m\u00b2 above target: storage?"),
+    (72.99, "+8 m\u00b2 above target: storage?"),
+    (73.0, "+8 m\u00b2 above target: study?"),
+    (80.4, "+15 m\u00b2 above target: study?"),
+])
+def test_rule5_thresholds(area, expected):
+    # 72.9 is excess 7.9 (storage); 73.0 is excess 8.0 (study)
+    assert C.spare_area_suggestion(area_unit(area)) == expected
+
+
+def test_rule5_requirements_unchanged():
+    for area in (65.0, 68.0, 73.0):
+        plain = C.new_slot({"id": "u1", "type": "2B1b"}, balcony=True)
+        s = C.new_slot(area_unit(area, poly=False), balcony=True)
+        assert s.requirements == plain.requirements and s.brief_notes == []
+
+
+def test_rule5_polygon_area_when_no_area_field():
+    u = area_unit(None)
+    u.pop("area")
+    u["polygon"] = [[0, 0], [10, 0], [10, 7.5], [0, 7.5]]  # 75.0 m2: excess 10
+    assert C.spare_area_suggestion(u) == "+10 m\u00b2 above target: study?"
+
+
+def test_rule5_unknown_type_gives_none():
+    assert C.spare_area_suggestion(area_unit(200.0, typ="studio")) is None
+    assert C.new_slot(area_unit(200.0, typ=""), balcony=True).brief_suggestion is None
+
+
+def test_rule5_record_round_trip_keeps_suggestion():
+    asm = {"units": [area_unit(75.0)], "boundary": SQ}
+    comp = C.new_composed(asm)
+    assert comp.slots["u1"].brief_suggestion == "+10 m\u00b2 above target: study?"
+    back = C.from_record(json.loads(json.dumps(C.to_record(comp))))
+    assert back.slots["u1"].brief_suggestion == comp.slots["u1"].brief_suggestion

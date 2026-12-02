@@ -66,6 +66,8 @@ class Slot:
     placement: Optional[Dict[str, Any]] = None
     # Why a brief rule changed the requirements (rule 4: "balcony off: 4.0 m deep").
     brief_notes: List[str] = field(default_factory=list)
+    # Rule 5 advice ("+9 m² above target: study?"). Does not change the requirements.
+    brief_suggestion: Optional[str] = None
 
 
 @dataclass
@@ -201,6 +203,36 @@ def brief_for(unit: Dict[str, Any], balcony: bool = False) -> tuple:
     return req, notes
 
 
+# Rule 5, spare-area suggestion (stage 2, 2026-12-02). PROVISIONAL values, to be reviewed.
+SPARE_STUDY_M2 = 8.0    # provisional: excess over target area at or above this suggests a study
+SPARE_STORAGE_M2 = 3.0  # provisional: excess at or above this (and below the study value) suggests storage
+
+
+def spare_area_suggestion(unit: Dict[str, Any]) -> Optional[str]:
+    """Advice only. Excess = unit area minus the assembler's target area for its type
+    (`assembler.PARAMS["types"][type]["target_area"]`). Area = the unit's `area` field, else the polygon
+    area. Excess >= SPARE_STUDY_M2: "+N m² above target: study?"; >= SPARE_STORAGE_M2: "... storage?";
+    else, an unknown type or an unknown area: None. N is the excess rounded to the nearest m²."""
+    from packages.floor_plate_design.assembler import PARAMS
+    spec = PARAMS["types"].get(str(unit.get("type") or ""))
+    if not spec:
+        return None
+    area = unit.get("area")
+    if area is None:
+        poly = unit.get("polygon") or []
+        if len(poly) < 3:
+            return None
+        area = abs(_signed_area([tuple(map(float, q[:2])) for q in poly]))
+    excess = float(area) - float(spec["target_area"])
+    if excess >= SPARE_STUDY_M2 - 1e-9:
+        use = "study"
+    elif excess >= SPARE_STORAGE_M2 - 1e-9:
+        use = "storage"
+    else:
+        return None
+    return f"+{int(math.floor(excess + 0.5))} m\u00b2 above target: {use}?"
+
+
 def requirements_for(unit: Dict[str, Any], balcony: bool = False) -> Dict[str, Any]:
     """Retrieval requirements for an assembled unit (rules 1, 2 and 4 of stage 2; see brief_for)."""
     return brief_for(unit, balcony)[0]
@@ -210,7 +242,8 @@ def requirements_for(unit: Dict[str, Any], balcony: bool = False) -> Dict[str, A
 
 def new_slot(unit: Dict[str, Any], balcony: bool = False) -> Slot:
     req, notes = brief_for(unit, balcony)
-    return Slot(unit_id=str(unit["id"]), requirements=req, brief_notes=notes)
+    return Slot(unit_id=str(unit["id"]), requirements=req, brief_notes=notes,
+                brief_suggestion=spare_area_suggestion(unit))
 
 
 def _move(slot: Slot, status: str) -> None:
@@ -439,6 +472,7 @@ def slot_to_dict(slot: Slot, full: bool = True) -> Dict[str, Any]:
         "chosen": slot.chosen, "plan": slot.plan, "options": slot.options,
         "sensors": slot.sensors, "status": slot.status, "error": slot.error,
         "placement": slot.placement, "brief_notes": list(slot.brief_notes),
+        "brief_suggestion": slot.brief_suggestion,
     }
     return _jsonable(d)
 
@@ -462,7 +496,8 @@ def from_record(rec: Dict[str, Any]) -> ComposedPlate:
             unit_id=str(d.get("unit_id", uid)), requirements=d.get("requirements") or {},
             candidates=list(d.get("candidates") or []), chosen=d.get("chosen"), plan=d.get("plan"),
             options=d.get("options") or {}, sensors=d.get("sensors"), status=status, error=d.get("error"),
-            placement=d.get("placement"), brief_notes=list(d.get("brief_notes") or []))
+            placement=d.get("placement"), brief_notes=list(d.get("brief_notes") or []),
+            brief_suggestion=d.get("brief_suggestion"))
     return ComposedPlate(assembler=rec.get("assembler") or {}, slots=slots,
                          options=rec.get("options") or {}, created=rec.get("created") or now_iso())
 
