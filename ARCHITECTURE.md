@@ -1,6 +1,6 @@
 # ARCHITECTURE — project-44 : floor-plan retrieval + agent harness
 
-Last mapped: 2026-12-01, after `graphify update .` (AST-only: 4422 nodes / 9763 edges / 187 communities; previous stamp 2026-11-09: 2786 / 5765 / 130; sections since 2026-11-09 added by hand in the same sessions; community labels not refreshed; design docs not graph-extracted — read directly). Re-stamp from `graphify update .` at milestones.
+Last mapped: 2026-12-02, after `graphify update .` (AST-only: 4534 nodes / 9976 edges / 184 communities; previous stamp 2026-12-01: 4422 / 9763 / 187; stage 2 brief paragraph in "Plate composition" added by hand the same day; community labels not refreshed; design docs not graph-extracted — read directly). Re-stamp from `graphify update .` at milestones.
 
 ## What this repo is
 
