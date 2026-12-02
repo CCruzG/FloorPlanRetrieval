@@ -1519,6 +1519,11 @@ export function createCanvasRenderer({
             drawLabel(c,tag.score?`${name} ${tag.score}`:name,anchor[0],anchor[1]-4/curZoom,{size:11});
             if(living)drawLabel(c,'LIV',anchor[0],anchor[1]+10/curZoom,{weight:400,fill:PAL.inkA(0.6)});
           }
+          const briefTxt=floorPlate.briefs?.[unit.id];
+          if(briefTxt){
+            const anchor=living?labelPoint(living.px).p:[ux,uy];
+            drawLabel(c,briefTxt,anchor[0],anchor[1]+24/curZoom,{weight:400,size:9.5,fill:PAL.inkA(0.75)});
+          }
         }
 
         if(showEdgeIndices&&Array.isArray(unit.typed_edges)){
@@ -1540,6 +1545,8 @@ export function createCanvasRenderer({
           drawLabel(c,unitLabel,ux,uy-2/curZoom,{size:11});
           const area=resolveUnitAreaM2(unit,poly);
           drawLabel(c,`${area.toFixed(1)} m²`,ux,uy+12/curZoom,{weight:400,fill:PAL.inkA(0.6)});
+          const briefTxt=floorPlate.briefs?.[unit.id];
+          if(briefTxt)drawLabel(c,briefTxt,ux,uy+24/curZoom,{weight:400,size:9.5,fill:PAL.inkA(0.75)});
         }
 
         // Retrieved plan id, when a layout has been retrieved for this unit.

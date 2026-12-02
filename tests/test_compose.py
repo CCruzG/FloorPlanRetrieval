@@ -14,7 +14,8 @@ SQ = [[0, 0], [9, 0], [9, 9], [0, 9]]  # plate metres
 
 def unit(uid="u1", typ="2B1b"):
     return {"id": uid, "type": typ, "polygon": SQ, "entrance_point": [4.5, 0.0],
-            "typed_edges": [{"edge_index": 0, "type": "facing_corridor"}], "area": 81.0}
+            "typed_edges": [{"edge_index": 0, "type": "facing_corridor"}, {"edge_index": 2, "type": "external"}],
+            "area": 81.0}
 
 
 def server_plan(pid=7):
@@ -37,7 +38,8 @@ def gen_result(ok=True):
                                            ("", 1, 1), ("studio", 1, 1)])
 def test_requirements_per_type(typ, beds, baths):
     """Stage 2 rule 1: bedrooms and bathrooms from the type."""
-    assert C.requirements_for({"type": typ}) == {"bedrooms": beds, "bathrooms": baths, "balcony": False}
+    assert C.requirements_for({"type": typ}) == {
+        "bedrooms": beds, "bathrooms": baths, "balcony": False, "study": False, "storage": False, "dining": False}
 
 
 def test_requirements_unknown_type_defaults_to_one_bedroom():
@@ -96,7 +98,7 @@ def test_compose_plate_continues_after_a_failure():
     assert comp.slots["u1"].status == C.GENERATED and comp.slots["u2"].status == C.FAILED
     assert comp.slots["u2"].error == "no index"
     assert seen[0][0][1] == [0.5, 0.0] and seen[0][1] == [0.25, 0.0] and seen[0][3] == 5
-    assert seen[0][2] == {"bedrooms": 2, "bathrooms": 1, "balcony": False}
+    assert seen[0][2] == {"bedrooms": 2, "bathrooms": 1, "balcony": False, "study": False, "storage": False, "dining": False}
     assert [c["rank"] for c in comp.slots["u1"].candidates] == [1, 2]
     ch = comp.slots["u1"].chosen
     assert (ch["rank"], ch["mirror"]) == (1, False)
@@ -213,3 +215,76 @@ def test_all_candidates_raise_fails_with_first_error():
 
 def test_no_sensor_result_ranks_last():
     assert C.realised_score(None) < C.realised_score({"summary": {"gates_pass": False, "passed": 0}})
+
+
+# ── stage 2 rules 2 and 4 (2026-12-02) ───────────────────────────────────────
+
+def rect_unit(w, d, ext=(2,)):
+    """Rectangle w x d (m), facade on the edges in `ext` (edge 2 is the top, y = d)."""
+    poly = [[0, 0], [w, 0], [w, d], [0, d]]
+    return {"id": "u1", "type": "2B1b", "polygon": poly,
+            "typed_edges": [{"edge_index": k, "type": "external" if k in ext else "shared_wall"} for k in range(4)]}
+
+
+def l_unit(leg_w, deep_w):
+    """L, counter-clockwise: a shallow leg (3.0 m deep, `leg_w` wide) beside a deep part (6.0 m, `deep_w`
+    wide). Both top edges are external."""
+    w = leg_w + deep_w
+    # edges: 0 bottom, 1 right, 2 top of the deep part (y = 6), 3 step, 4 top of the shallow leg (y = 3), 5 left
+    poly = [[0, 0], [w, 0], [w, 6], [leg_w, 6], [leg_w, 3], [0, 3]]
+    return {"id": "u1", "type": "2B1b", "polygon": poly,
+            "typed_edges": [{"edge_index": 2, "type": "external"}, {"edge_index": 4, "type": "external"}]}
+
+
+def test_rule2_defaults_and_keys_retrieval_reads():
+    req = C.requirements_for({"type": "2B2b"}, balcony=True)
+    assert (req["study"], req["storage"], req["dining"]) == (False, False, False)
+    from packages.floorplan_core.retrieval import _req_to_room_desc
+    import numpy as np
+    base = {"bedrooms": 2, "bathrooms": 2, "balcony": True}
+    assert np.array_equal(_req_to_room_desc(base), _req_to_room_desc(req))
+
+
+def test_gate_not_applied_when_plate_balcony_off():
+    s = C.new_slot(rect_unit(6, 3.0, ext=(0,)), balcony=False)
+    assert s.requirements["balcony"] is False and s.brief_notes == []
+
+
+def test_gate_rectangle_5m_deep_passes():
+    s = C.new_slot(rect_unit(6, 5.0), balcony=True)
+    assert s.requirements["balcony"] is True and s.brief_notes == []
+
+
+def test_gate_l_unit_shallow_leg_deep_stretch_passes():
+    # top edge: 4.0 m over a 3.0 m deep leg (edge 4, y = 3), 3.0 m over the 6.0 m deep part (edge 2)
+    s = C.new_slot(l_unit(4.0, 3.0), balcony=True)
+    assert s.requirements["balcony"] is True and s.brief_notes == []
+
+
+def test_gate_deep_stretch_narrower_than_gate_fails_with_reason():
+    s = C.new_slot(l_unit(8.0, 2.0), balcony=True)  # deep part only 2.0 m wide
+    assert s.requirements["balcony"] is False
+    assert s.brief_notes == ["balcony off: 3.0 m deep"]
+
+
+def test_gate_every_stretch_shallow_fails():
+    s = C.new_slot(rect_unit(6, 4.0), balcony=True)
+    assert s.requirements["balcony"] is False
+    assert s.brief_notes == ["balcony off: 4.0 m deep"]
+
+
+def test_gate_merges_collinear_external_edges():
+    u = rect_unit(6, 5.0, ext=())
+    u["polygon"] = [[0, 0], [6, 0], [6, 5], [3, 5], [0, 5]]  # top split in two 3.0 m edges
+    u["typed_edges"] = [{"edge_index": 2, "type": "external"}, {"edge_index": 3, "type": "external"}]
+    assert C.balcony_best_depth(u) == pytest.approx(5.0)
+    assert C.balcony_best_depth(rect_unit(6, 5.0, ext=())) == 0.0
+
+
+def test_record_round_trip_keeps_brief_notes():
+    asm = {"units": [rect_unit(6, 4.0)], "boundary": SQ}
+    comp = C.new_composed(asm, balcony=True)
+    assert comp.slots["u1"].brief_notes
+    back = C.from_record(json.loads(json.dumps(C.to_record(comp))))
+    assert back.slots["u1"].brief_notes == comp.slots["u1"].brief_notes
+    assert back.slots["u1"].requirements["balcony"] is False

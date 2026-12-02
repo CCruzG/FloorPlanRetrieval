@@ -26,6 +26,7 @@ export function createFloorPlateLibrary({
   clearAssembled,  // () => void: drops an assembled result from floorPlateState
   showUnitTab,     // () => void: switches to the Unit tab
   showPlateTab,    // () => void: switches to the Floor plate tab
+  setPlateBriefs,  // ({unitId: text}|null) => void: puts the slot brief text in floorPlateState and renders
   setComposedView, // (view|null) => void: puts the composed drawing data in floorPlateState and renders
   showBuilding,    // (building|null) => void: sets the composed building and, when given, shows the 3D tab
   plateHit,        // (logicalX, logicalY) => unit id | null (hit-test on the drawn plate)
@@ -44,6 +45,7 @@ export function createFloorPlateLibrary({
   // the Unit tab, and the plate outline to restore when the Floor plate tab shows again.
   let composed=null;
   let assembledUnits=[];
+  let lastAssembleBody=null; // body of the last successful /assemble_floor_plate, reused by the brief call
   let selectedUnit=null;   // id of the unit selected on the plate (cyan halo); kept across tab switches
   let activeUnit=null;
   let plateStash=null;
@@ -412,6 +414,7 @@ export function createFloorPlateLibrary({
   function buildAssembleBlock(){
     if(!$('fpl-btn-assemble'))return;
     $('fpl-btn-assemble').addEventListener('click',assemble);
+    $('fpl-chk-balcony')?.addEventListener('change',loadBriefs);
     $('fpl-btn-compose').addEventListener('click',composeAll);
     $('fpl-btn-place').addEventListener('click',placeAll);
     $('fpl-btn-build3d').addEventListener('click',buildBuilding);
@@ -486,6 +489,8 @@ export function createFloorPlateLibrary({
   function resetComposition(){
     composed=null;assembledUnits=[];activeUnit=null;plateStash=null;selectedUnit=null;
     setComposedView?.(null);
+    setPlateBriefs?.(null);
+    lastAssembleBody=null;
     showBuilding?.(null);
     [2,3,4].forEach((n)=>setStep(n,'not run'));
     syncReturn();
@@ -1016,6 +1021,26 @@ export function createFloorPlateLibrary({
     if(u)openUnit(u);
   }
 
+  // Slot briefs (stage 2 rules 2 and 4): POST /compose_plate/brief, no retrieval or generation. The short form
+  // per unit is "2B2b · bal" or "2B2b · bal off: 4.0 m deep"; it is drawn under the unit label.
+  let briefSeq=0;
+  function briefText(b){
+    const r=b.requirements||{};
+    const note=(b.brief_notes||[])[0];
+    return `${b.type} · ${note?note.replace(/^balcony /,'bal '):(r.balcony?'bal':'no bal')}`;
+  }
+  async function loadBriefs(){
+    if(!lastAssembleBody)return;
+    const seq=++briefSeq;
+    try{
+      const res=await api('POST','/compose_plate/brief',{...lastAssembleBody,balcony:!!$('fpl-chk-balcony')?.checked});
+      if(seq!==briefSeq||res.status!=='ok'||!Array.isArray(res.briefs))return;
+      const map={};
+      res.briefs.forEach((b)=>{map[b.unit_id]=briefText(b);});
+      setPlateBriefs?.(map);
+    }catch(err){console.warn('brief failed',err);}
+  }
+
   async function assemble(){
     const btn=$('fpl-btn-assemble');
     try{
@@ -1029,13 +1054,14 @@ export function createFloorPlateLibrary({
       resetComposition();
       showAssembleResult('assembling…');
       setStep(1,'assembling…');
-      const res=await api('POST','/assemble_floor_plate',{
+      const asmBody={
         boundary_m:boundary.map(({x,y})=>[x*k,y*k]),
         mix,
         street_edges:streetEdges.filter((e)=>e<n),
         north_deg:northDeg(),
         layout:readLayout(),
-      });
+      };
+      const res=await api('POST','/assemble_floor_plate',asmBody);
       const m=res.metrics||{};
       const mset=(id,v)=>{const e=$(id);if(e)e.textContent=(v===undefined||v===null)?'—':String(v);};
       mset('fpl-m-tried',m.candidates_tried);mset('fpl-m-surv',m.candidates_survived);
@@ -1047,6 +1073,8 @@ export function createFloorPlateLibrary({
       }
       loadAssembled(res);
       assembledUnits=res.units||[];
+      lastAssembleBody=asmBody;
+      loadBriefs();
       if(selectedUnit&&!assembledUnits.some((u)=>u.id===selectedUnit))selectedUnit=null;
       const counts=MIX_TYPES.filter((t)=>(m.achieved_counts||{})[t]).map((t)=>`${m.achieved_counts[t]}×${t}`).join(' ');
       showAssembleResult(

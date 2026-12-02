@@ -2998,6 +2998,7 @@ fpLib=createFloorPlateLibrary({
   showUnitTab:()=>setViewTab('2d'),
   showPlateTab:()=>setViewTab('fp'),
   setComposedView:(rec,build)=>applyComposedView(rec,build),
+  setPlateBriefs:(map)=>applyPlateBriefs(map),
   showBuilding:(b)=>{
     composedBuilding=b||null;
     if(b){buildingSeq++;setViewTab('3d',{triggerBuild:true});}
@@ -3015,6 +3016,15 @@ function applyComposedView(record,build){
   const fp={...floorPlateState.floor_plate};
   if(record&&build)fp.composed=build(record,fp.units||[]);
   else delete fp.composed;
+  floorPlateState={...floorPlateState,floor_plate:fp};
+  render();
+}
+
+// Slot brief text per unit id ({u1: "2B2b · bal off: 4.0 m deep"}), drawn under each unit label.
+function applyPlateBriefs(map){
+  if(!floorPlateState?.floor_plate)return;
+  const fp={...floorPlateState.floor_plate};
+  if(map)fp.briefs=map;else delete fp.briefs;
   floorPlateState={...floorPlateState,floor_plate:fp};
   render();
 }

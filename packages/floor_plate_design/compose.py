@@ -64,6 +64,8 @@ class Slot:
     # Result of the last placement run (place_units.py): status placed | needs_model | error,
     # steps, sensors before and after, and, once placed, the pre-fix plan and sensors.
     placement: Optional[Dict[str, Any]] = None
+    # Why a brief rule changed the requirements (rule 4: "balcony off: 4.0 m deep").
+    brief_notes: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -83,17 +85,132 @@ def type_counts(t: Any) -> tuple:
     return (int(m.group(1)), int(m.group(2))) if m else (1, 1)
 
 
-def requirements_for(unit: Dict[str, Any], balcony: bool = False) -> Dict[str, Any]:
-    """Retrieval requirements for an assembled unit (stage 2 rule 1): bedrooms and bathrooms from the type
-    ("2B2b" -> 2 and 2), balcony from the argument (the compose block checkbox)."""
+# Rule 4, balcony gate (stage 2, 2026-12-02). PROVISIONAL values, to be reviewed.
+BALCONY_GATE_WIDTH_M = 2.4   # provisional: narrowest external stretch that can carry a balcony
+BALCONY_DEPTH_M = 1.2        # provisional: balcony depth
+BALCONY_ROOM_MIN_M = 3.0     # provisional: minimum room depth behind the balcony
+BALCONY_MIN_UNIT_DEPTH_M = BALCONY_DEPTH_M + BALCONY_ROOM_MIN_M  # 4.2 m
+_GATE_STEP_M = 0.1           # sample spacing along a facade
+
+
+def _signed_area(poly) -> float:
+    return 0.5 * sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
+                     for i in range(len(poly)))
+
+
+def _ray_depth(p, n, poly) -> float:
+    """Distance from point p along unit vector n to the first polygon edge it meets (0 when none)."""
+    best = None
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        den = n[0] * ey - n[1] * ex
+        if abs(den) < 1e-12:
+            continue
+        wx, wy = a[0] - p[0], a[1] - p[1]
+        t = (wx * ey - wy * ex) / den
+        u = (wx * n[1] - wy * n[0]) / den
+        if t > 1e-6 and -1e-9 <= u <= 1 + 1e-9 and (best is None or t < best):
+            best = t
+    return best or 0.0
+
+
+def _external_runs(poly, typed_edges):
+    """Runs of consecutive collinear external edges, as lists of (start, end) points."""
+    ext = {int(e["edge_index"]) for e in typed_edges or [] if e.get("type") == "external"}
+    n = len(poly)
+    edges = [(poly[k], poly[(k + 1) % n]) if k in ext else None for k in range(n)]
+
+    def cont(e1, e2):
+        d1 = (e1[1][0] - e1[0][0], e1[1][1] - e1[0][1])
+        d2 = (e2[1][0] - e2[0][0], e2[1][1] - e2[0][1])
+        cross = d1[0] * d2[1] - d1[1] * d2[0]
+        return abs(cross) < 1e-6 * max(1.0, math.hypot(*d1) * math.hypot(*d2)) and d1[0] * d2[0] + d1[1] * d2[1] > 0
+
+    # start at an edge that does not continue the previous one, so a run never wraps
+    start = next((k for k in range(n) if edges[k] and not (edges[k - 1] and cont(edges[k - 1], edges[k]))), None)
+    if start is None:
+        return []
+    runs, cur = [], []
+    for j in range(n):
+        e = edges[(start + j) % n]
+        if e is None:
+            if cur:
+                runs.append(cur)
+            cur = []
+        elif cur and cont(cur[-1], e):
+            cur.append(e)
+        else:
+            if cur:
+                runs.append(cur)
+            cur = [e]
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def balcony_best_depth(unit: Dict[str, Any]) -> float:
+    """Best depth (m) a balcony stretch can reach on this unit: the largest D such that some stretch of an
+    external facade, at least BALCONY_GATE_WIDTH_M wide, has unit depth >= D everywhere along it.
+    Depth at a point = distance from the facade, inward and perpendicular, to where that ray leaves the
+    unit polygon. Method: sampled. Each run of collinear external edges is cut into cells of
+    _GATE_STEP_M (0.1 m); the depth is taken at each cell midpoint; a stretch is a window of
+    consecutive cells covering the gate width, and its depth is the window minimum. Exact for
+    orthogonal units when step edges sit on the 0.1 m grid, and within 0.1 m of the width otherwise.
+    Returns 0.0 when the unit has no external stretch that wide."""
+    poly = [tuple(map(float, q[:2])) for q in unit.get("polygon") or []]
+    if len(poly) < 3:
+        return 0.0
+    sign = 1.0 if _signed_area(poly) > 0 else -1.0
+    need = int(math.ceil(BALCONY_GATE_WIDTH_M / _GATE_STEP_M - 1e-9))
+    best = 0.0
+    for run in _external_runs(poly, unit.get("typed_edges")):
+        depths = []
+        for a, b in run:
+            length = math.hypot(b[0] - a[0], b[1] - a[1])
+            if length < 1e-9:
+                continue
+            d = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+            nrm = (-d[1] * sign, d[0] * sign)  # inward: left of a CCW ring, right of a CW ring
+            cells = max(1, int(round(length / _GATE_STEP_M)))
+            for c in range(cells):
+                t = (c + 0.5) * length / cells
+                depths.append(_ray_depth((a[0] + d[0] * t, a[1] + d[1] * t), nrm, poly))
+        for i in range(0, len(depths) - need + 1):
+            best = max(best, min(depths[i:i + need]))
+    return best
+
+
+def brief_for(unit: Dict[str, Any], balcony: bool = False) -> tuple:
+    """(requirements, brief_notes) for an assembled unit.
+    Rule 1: bedrooms and bathrooms from the type ("2B2b" -> 2 and 2).
+    Rule 2 (2026-12-02): balcony from the plate setting; study, storage and dining False
+    (the key names `_req_to_room_desc` reads; a missing key and False give the same descriptor).
+    Rule 4 (2026-12-02): when the plate balcony is on, turn the slot's balcony off unless an external
+    stretch at least BALCONY_GATE_WIDTH_M wide is at least BALCONY_MIN_UNIT_DEPTH_M deep everywhere
+    (see balcony_best_depth); the reason goes in the notes. A unit with no polygon is not gated."""
     bedrooms, bathrooms = type_counts(unit.get("type"))
-    return {"bedrooms": bedrooms, "bathrooms": bathrooms, "balcony": bool(balcony)}
+    req = {"bedrooms": bedrooms, "bathrooms": bathrooms, "balcony": bool(balcony),
+           "study": False, "storage": False, "dining": False}
+    notes: List[str] = []
+    if balcony and unit.get("polygon"):
+        best = balcony_best_depth(unit)
+        if best < BALCONY_MIN_UNIT_DEPTH_M - 1e-6:
+            req["balcony"] = False
+            notes.append(f"balcony off: {math.floor(best * 10 + 1e-9) / 10:.1f} m deep")
+    return req, notes
+
+
+def requirements_for(unit: Dict[str, Any], balcony: bool = False) -> Dict[str, Any]:
+    """Retrieval requirements for an assembled unit (rules 1, 2 and 4 of stage 2; see brief_for)."""
+    return brief_for(unit, balcony)[0]
 
 
 # ── slots ────────────────────────────────────────────────────────────────────
 
 def new_slot(unit: Dict[str, Any], balcony: bool = False) -> Slot:
-    return Slot(unit_id=str(unit["id"]), requirements=requirements_for(unit, balcony))
+    req, notes = brief_for(unit, balcony)
+    return Slot(unit_id=str(unit["id"]), requirements=req, brief_notes=notes)
 
 
 def _move(slot: Slot, status: str) -> None:
@@ -321,7 +438,7 @@ def slot_to_dict(slot: Slot, full: bool = True) -> Dict[str, Any]:
         "candidates": [c if full else {k: v for k, v in c.items() if k != "plan"} for c in slot.candidates],
         "chosen": slot.chosen, "plan": slot.plan, "options": slot.options,
         "sensors": slot.sensors, "status": slot.status, "error": slot.error,
-        "placement": slot.placement,
+        "placement": slot.placement, "brief_notes": list(slot.brief_notes),
     }
     return _jsonable(d)
 
@@ -345,7 +462,7 @@ def from_record(rec: Dict[str, Any]) -> ComposedPlate:
             unit_id=str(d.get("unit_id", uid)), requirements=d.get("requirements") or {},
             candidates=list(d.get("candidates") or []), chosen=d.get("chosen"), plan=d.get("plan"),
             options=d.get("options") or {}, sensors=d.get("sensors"), status=status, error=d.get("error"),
-            placement=d.get("placement"))
+            placement=d.get("placement"), brief_notes=list(d.get("brief_notes") or []))
     return ComposedPlate(assembler=rec.get("assembler") or {}, slots=slots,
                          options=rec.get("options") or {}, created=rec.get("created") or now_iso())
 
